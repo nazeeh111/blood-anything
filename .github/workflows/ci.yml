@@ -3,9 +3,18 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      measurements:
+        description: Run the three performance experiments on each host
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: migration-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -44,7 +53,29 @@ jobs:
           python3 scripts/toolchain.py --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
+      - name: Collect and independently audit measurements
+        if: inputs.measurements
+        run: |
+          set -eu
+          sink="$RUNNER_TEMP/measurements"
+          mkdir -p "$sink"
+          python3 scripts/benchmarks.py --out "$sink/benchmarks"
+          python3 scripts/benchmarks.py --fixed --out "$sink/sweep"
+          python3 scripts/boundary.py --out "$sink/boundary"
+          for suite in benchmarks sweep boundary; do
+            python3 scripts/audit.py "$sink/$suite"
+          done
+          printf '%s\n' "$GITHUB_SHA" > "$sink/revision"
+          node -v > "$sink/node-version"
+      - name: Retain raw performance samples
+        if: inputs.measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: measurements-${{ runner.os }}
+          path: ${{ runner.temp }}/measurements
+          if-no-files-found: error
       - name: Compile real callers and replay both targets
+        if: inputs.measurements != true
         run: |
           ./bin/blood-anything doctor
           (cd examples/pixelmatch/port && blood test && blood lint)
@@ -59,10 +90,12 @@ jobs:
           python3 scripts/demo.py "$RUNNER_TEMP/replay" --out "$RUNNER_TEMP/replay.html"
           node scripts/check_demo.mjs "$RUNNER_TEMP/replay.html"
       - name: Run upstream tests without modifying the oracle
+        if: inputs.measurements != true
         run: |
           bundle=$(python3 -c 'import json,os; print(os.environ["RUNNER_TEMP"] + "/replay/" + json.load(open(os.environ["RUNNER_TEMP"] + "/replay/replay.json"))["fixed"]["directory"])')
           python3 scripts/upstream.py --cache "$RUNNER_TEMP/upstreams" --bundle "$bundle"
       - name: Exercise the actual release packages offline
+        if: inputs.measurements != true
         run: python3 scripts/release.py --full --out "$RUNNER_TEMP/local-release"
 
       - name: Retain the checked packages for this exact commit

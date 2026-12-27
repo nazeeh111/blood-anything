@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 from pathlib import Path
 import shutil
 import sys
@@ -69,4 +71,8 @@ if __name__ == "__main__":
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--fresh", type=int, default=10)
     args = p.parse_args()
-    replay(args.out.resolve(), args.fresh)
+    # Keep both compilations in the same private store. The retained outputs
+    # are the fixtures, manifests and builds in --out, never compiler caches.
+    with tempfile.TemporaryDirectory(prefix="ba-pixels-") as tmp:
+        os.environ["BLOOD_DB"] = str(Path(tmp) / "store")
+        replay(args.out.resolve(), args.fresh)

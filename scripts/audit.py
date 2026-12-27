@@ -173,9 +173,8 @@ def audit_compilers():
     print("Compiler replay   two binaries, same trace on", ", ".join(a["targets"]))
 
 
-def audit_boundary():
+def audit_boundary(saved):
     root = ROOT / "examples/boundary"
-    saved = EVIDENCE / "boundary"
     shared = document(EVIDENCE / "profiles.json")
     check(shared["workload"] == (root/"tasks.py").read_text(), "different competitor input")
     profile = document(saved/"profile.json")
@@ -209,10 +208,14 @@ def audit_boundary():
 if __name__ == "__main__":
     audit_pixelmatch()
     audit_compilers()
-    audit_boundary()
     if len(sys.argv) > 1:
-        audit_bench(Path(sys.argv[1]))
+        directory = Path(sys.argv[1])
+        if (directory / "group.json").is_file():
+            audit_boundary(directory)
+        else:
+            audit_bench(directory)
     else:
+        audit_boundary(EVIDENCE / "boundary")
         audit_bench(EVIDENCE / "benchmarks")
         audit_bench(EVIDENCE / "sweep")
     print("Evidence is internally consistent. Run the workloads to test behavior on your machine.")

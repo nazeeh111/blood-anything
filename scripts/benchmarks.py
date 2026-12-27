@@ -17,11 +17,13 @@ def benchmark(out, cli, pairs, fixed=False):
     runs = [("python", "blood-anything.json"), ("leven", "leven.json")]
     if fixed:
         runs = [("sweep", "sweep.json")]
-    for experiment, plan in runs:
-        with tempfile.TemporaryDirectory(prefix="ba-benchmark-") as tmp:
-            folder = Path(tmp) / "caller"
-            shutil.copytree(ROOT / "examples/distance", folder, ignore=shutil.ignore_patterns(
-                ".blood-anything", "__pycache__", ".DS_Store"))
+    with tempfile.TemporaryDirectory(prefix="ba-benchmark-") as tmp:
+        folder = Path(tmp) / "caller"
+        # Temporary checkout identities must not leave compiler stores behind.
+        env = {**os.environ, "BLOOD_DB": str(Path(tmp) / "store")}
+        shutil.copytree(ROOT / "examples/distance", folder, ignore=shutil.ignore_patterns(
+            ".blood-anything", "__pycache__", ".DS_Store"))
+        for experiment, plan in runs:
             if fixed:
                 spec = json.loads((folder / "blood-anything.json").read_text())
                 spec["benchmark"] = [
@@ -35,11 +37,11 @@ def benchmark(out, cli, pairs, fixed=False):
                 (out / "plan.json").write_text(json.dumps(spec,ensure_ascii=False,indent=2)+"\n")
             print("Measuring", experiment, "load", os.getloadavg(), flush=True)
             command = [cli, "bench", "--json", "--pairs", str(pairs), "--plan", plan]
-            result = subprocess.run(command, capture_output=True, cwd=folder)
+            result = subprocess.run(command, capture_output=True, cwd=folder, env=env)
             if result.returncode:
                 raise SystemExit((result.stderr + result.stdout).decode(errors="replace")[:1500])
             data = json.loads(result.stdout)
-            audit = subprocess.check_output([cli, "audit", "--json", "--plan", plan], cwd=folder)
+            audit = subprocess.check_output([cli, "audit", "--json", "--plan", plan], cwd=folder, env=env)
             if json.loads(audit) != data:
                 raise SystemExit("audit drifted")
             (out / f"{experiment}.json").write_bytes(result.stdout)

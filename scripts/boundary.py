@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -16,8 +17,10 @@ def run(out, pairs):
         project = Path(tmp) / "boundary"
         shutil.copytree(ROOT / "examples/boundary",project,ignore=shutil.ignore_patterns(
             ".blood-anything","__pycache__"))
+        # Both callers share the same source checkout and compatible store.
+        env = {**os.environ, "BLOOD_DB": str(Path(tmp) / "store")}
         def cli(*args):
-            p = subprocess.run([ROOT / "bin/blood-anything", *args],cwd=project,
+            p = subprocess.run([ROOT / "bin/blood-anything", *args],cwd=project, env=env,
                                capture_output=True, text=True)
             if p.returncode:
                 raise SystemExit((p.stderr + p.stdout)[:1400])

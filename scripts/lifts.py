@@ -2,6 +2,7 @@
 """Exercise the same restricted function through each real source toolchain and its caller."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,13 +21,14 @@ SOURCES = {
 
 def test(cli, lang, both):
     def invoke(*args, data=None, status=0):
-        p = subprocess.run([cli, *args], cwd=root, input=data, text=True, capture_output=True, timeout=3000)
+        p = subprocess.run([cli, *args], cwd=root, env=env, input=data, text=True, capture_output=True, timeout=3000)
         if p.returncode != status:
             raise SystemExit(f"{lang} {args[0]} returned {p.returncode}: {(p.stderr+p.stdout)[:850]}")
         return p.stdout
 
     with tempfile.TemporaryDirectory(prefix="ba-lift-") as tmp:
         root = Path(tmp)
+        env = {**os.environ, "BLOOD_DB": str(root / "store")}
         source = root / ("bill." + lang)
         source.write_text(SOURCES[lang])
         flags = ["--target","both"] if both else []
@@ -38,7 +40,7 @@ def test(cli, lang, both):
         observed = {tuple(row["input"]): row["expected"]["stdout"] for row in report["observations"]}
         if observed != {(i,j): i*j-3 for i in range(2,5) for j in range(2,5)}:
             raise SystemExit(f"did not exercise the full nine point grid for {lang}")
-        subprocess.run(["blood","test"],cwd=root/"calc/port",check=True,timeout=900)
+        subprocess.run(["blood","test"],cwd=root/"calc/port",env=env,check=True,timeout=900)
         if json.loads(invoke("audit","--plan","calc.json","--json")) != report:
             raise SystemExit("audit changed")
         for target in expected:

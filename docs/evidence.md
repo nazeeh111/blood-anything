@@ -21,6 +21,27 @@ of verification. Wall time includes scheduler delay and runtime startup. Absolut
 ratios on another machine will differ. The local evidence supports a decision on these inputs
 under these conditions. It is unsuitable as a general compiler speed claim.
 
+## Repeat on GitHub Actions
+
+In a checkout with Actions enabled, open **Migration checks** and select **Run workflow**.
+Check **Run the three performance experiments on each host**. The workflow runs the
+distance suite, fixed-call sweep and boundary experiment in sequence. It uploads raw
+measurements only after the standard-library audit passes. A normal push runs the compiler,
+upstream and package checks instead. Each job uses a fresh hosted runner.
+
+Download and unpack the measurements for one host. From the corresponding source
+revision recorded in `revision`, replace `results` with the unpacked directory and run
+
+```sh
+python3 scripts/audit.py results/benchmarks
+python3 scripts/audit.py results/sweep
+python3 scripts/audit.py results/boundary
+```
+
+The local reproductions below use temporary compiler stores. Each store is shared by
+compatible builds in the same experiment and goes away when the process finishes.
+The raw samples remain in your chosen output directory.
+
 ## The wrong image
 
 The input has 16 columns and 12 rows. Exactly 38 pixels differ, forming the digits 38. A
