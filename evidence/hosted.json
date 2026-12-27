@@ -1,0 +1,495 @@
+{
+  "revision": "ca71b830768a5ac113acbaa85b53ea42833962b6",
+  "measurements": 52147318451,
+  "source": "GitHub Actions job logs. Each suite passed the independent audit on its runner. Speedup is the median of original wall time divided by candidate wall time within each pair.",
+  "hosts": {
+    "Linux": {
+      "os": "ubuntu-24.04",
+      "job": 161256295031,
+      "artifact": 17991826527,
+      "digest": "sha256:536137d6c8b8cadca68dc59de0334713a58da03036a1ffb4c2bad49d8982cd3e",
+      "python": "3.14.10",
+      "node": "24.22.3",
+      "load_1min": {
+        "python": 0.75830078125,
+        "leven": 0.8125,
+        "sweep": 1.3974609375
+      },
+      "rows": [
+        {
+          "experiment": "python/native",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.6405684367591138,
+          "interval": [
+            0.6261542097172246,
+            0.6498666940114848
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "python/native",
+          "label": "8 × 1",
+          "pairs": 11,
+          "speedup": 0.6444168783757154,
+          "interval": [
+            0.6269705457101901,
+            0.6519886814882959
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "python/native",
+          "label": "128 × 32",
+          "pairs": 11,
+          "speedup": 2.0693440750522214,
+          "interval": [
+            2.055307431519764,
+            2.108454303605594
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "python/native",
+          "label": "384 × 16",
+          "pairs": 11,
+          "speedup": 6.9440493870338456,
+          "interval": [
+            6.885525801533091,
+            7.156213616091553
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.8188372033020693,
+          "interval": [
+            0.7254204001506592,
+            0.8738681860112031
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 1",
+          "pairs": 11,
+          "speedup": 0.7810276827884496,
+          "interval": [
+            0.7724860679953969,
+            0.8201766863176414
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 1000",
+          "pairs": 11,
+          "speedup": 0.7809528510727209,
+          "interval": [
+            0.7564963023477094,
+            0.8132728358930083
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 100000",
+          "pairs": 11,
+          "speedup": 0.36252972650255927,
+          "interval": [
+            0.34825311173980344,
+            0.3777854662554998
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.7616169282321563,
+          "interval": [
+            0.7346300675683665,
+            0.7945654912452378
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 1",
+          "pairs": 11,
+          "speedup": 0.7613576177196025,
+          "interval": [
+            0.6710747619028395,
+            0.828233488578835
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 1000",
+          "pairs": 11,
+          "speedup": 0.6906568388485023,
+          "interval": [
+            0.6753347490641863,
+            0.7257258256682289
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 100000",
+          "pairs": 11,
+          "speedup": 0.26480978644888925,
+          "interval": [
+            0.25112747007196334,
+            0.2742675738984875
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "0 × 16",
+          "pairs": 11,
+          "speedup": 0.6424230501614573,
+          "interval": [
+            0.6277875206024481,
+            0.6549448822821415
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "8 × 16",
+          "pairs": 11,
+          "speedup": 0.6479638048650906,
+          "interval": [
+            0.6379626944699572,
+            0.6530808997188946
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "32 × 16",
+          "pairs": 11,
+          "speedup": 0.6943545866355111,
+          "interval": [
+            0.6690399901736529,
+            0.7050557670362809
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "64 × 16",
+          "pairs": 11,
+          "speedup": 0.8362726536675047,
+          "interval": [
+            0.8075088421871246,
+            0.8471166719535366
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "128 × 16",
+          "pairs": 11,
+          "speedup": 1.3754647246635952,
+          "interval": [
+            1.3589621038166575,
+            1.406842501972145
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "256 × 16",
+          "pairs": 11,
+          "speedup": 3.30770427403827,
+          "interval": [
+            3.2568003880621696,
+            3.36107600195748
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "384 × 16",
+          "pairs": 11,
+          "speedup": 6.949653774660367,
+          "interval": [
+            6.6953653063003,
+            7.134933028602712
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "boundary/group",
+          "calls": 1,
+          "speedup": 0.6949844248822632,
+          "interval": [
+            0.6843062397425211,
+            0.7047190956732327
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "boundary/split",
+          "calls": 150000,
+          "speedup": 0.08937203307731882,
+          "interval": [
+            0.08772227743911697,
+            0.0907019976220457
+          ],
+          "decision": "keep"
+        }
+      ]
+    },
+    "macOS": {
+      "os": "macos-15",
+      "job": 161256295481,
+      "artifact": 17992013446,
+      "digest": "sha256:baa1cb9d35a6e633047b4b7e1bbe51a48f621597e84c153a775e2ebbb4b8330f",
+      "python": "3.14.11",
+      "node": "24.24.0",
+      "load_1min": {
+        "python": 47.47265625,
+        "leven": 41.150390625,
+        "sweep": 28.47216796875
+      },
+      "rows": [
+        {
+          "experiment": "python/native",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.6887793350722078,
+          "interval": [
+            0.622300357328355,
+            0.7474500360141129
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "python/native",
+          "label": "8 × 1",
+          "pairs": 11,
+          "speedup": 0.6916258324753102,
+          "interval": [
+            0.6535383967912342,
+            0.7260272342219846
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "python/native",
+          "label": "128 × 32",
+          "pairs": 11,
+          "speedup": 2.0019223234110854,
+          "interval": [
+            1.7685986851374007,
+            2.1872988323215443
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "python/native",
+          "label": "384 × 16",
+          "pairs": 11,
+          "speedup": 6.310745915853369,
+          "interval": [
+            6.069566648833285,
+            6.571671356565767
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.8588568989409087,
+          "interval": [
+            0.836186048578293,
+            0.8986236416936103
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 1",
+          "pairs": 11,
+          "speedup": 0.8541454477517493,
+          "interval": [
+            0.7446222129643724,
+            0.9025414874619883
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 1000",
+          "pairs": 11,
+          "speedup": 0.8549626180899815,
+          "interval": [
+            0.8218490097113202,
+            0.8982711882768664
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/native",
+          "label": "6 × 100000",
+          "pairs": 11,
+          "speedup": 0.44543698912721247,
+          "interval": [
+            0.4285941744773229,
+            0.4695043799488496
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "empty",
+          "pairs": 11,
+          "speedup": 0.886890505785308,
+          "interval": [
+            0.8464215894146719,
+            0.9320144011685063
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 1",
+          "pairs": 11,
+          "speedup": 0.8855141489043913,
+          "interval": [
+            0.8446083028465133,
+            0.9618903793482937
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 1000",
+          "pairs": 11,
+          "speedup": 0.8386592158288548,
+          "interval": [
+            0.8004933668932463,
+            0.8907858348924441
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "leven/wasm",
+          "label": "6 × 100000",
+          "pairs": 11,
+          "speedup": 0.37142407367849406,
+          "interval": [
+            0.35654824575130667,
+            0.3833952778488692
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "0 × 16",
+          "pairs": 11,
+          "speedup": 0.6847856502110055,
+          "interval": [
+            0.6456605498348406,
+            0.7036937220769263
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "8 × 16",
+          "pairs": 11,
+          "speedup": 0.6889191404451266,
+          "interval": [
+            0.6468500987045923,
+            0.7069138948675981
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "32 × 16",
+          "pairs": 11,
+          "speedup": 0.7396220883540687,
+          "interval": [
+            0.7294963927795584,
+            0.7950827645549512
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "64 × 16",
+          "pairs": 11,
+          "speedup": 0.8797827392560134,
+          "interval": [
+            0.8406715660030936,
+            0.9033243093291369
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "128 × 16",
+          "pairs": 11,
+          "speedup": 1.458863977412943,
+          "interval": [
+            1.3249922897073887,
+            1.4754281576853747
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "256 × 16",
+          "pairs": 11,
+          "speedup": 3.3284445911596956,
+          "interval": [
+            3.106052973245965,
+            3.446035014876879
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "sweep/native",
+          "label": "384 × 16",
+          "pairs": 11,
+          "speedup": 6.444091032892871,
+          "interval": [
+            6.178431862400088,
+            6.60840601989174
+          ],
+          "decision": "migrate"
+        },
+        {
+          "experiment": "boundary/group",
+          "calls": 1,
+          "speedup": 0.7281786324706602,
+          "interval": [
+            0.7042889142985623,
+            0.7453460448419197
+          ],
+          "decision": "keep"
+        },
+        {
+          "experiment": "boundary/split",
+          "calls": 150000,
+          "speedup": 0.13301650159893466,
+          "interval": [
+            0.12919887171533764,
+            0.13811400794863332
+          ],
+          "decision": "keep"
+        }
+      ]
+    }
+  }
+}

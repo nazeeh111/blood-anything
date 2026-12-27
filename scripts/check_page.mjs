@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const demo = await readFile(process.argv[2]);
-const widths = [320, 390, 768, 1024, 1440];
+const widths = [320, 390, 700, 701, 768, 1024, 1120, 1121, 1440];
 
 async function check(widths) {
   const frame = document.querySelector("iframe");
@@ -23,6 +23,7 @@ async function check(widths) {
     for (const width of widths) {
       frame.width = width;
       const page = doc.documentElement;
+      assert(frame.contentWindow.innerWidth === width, "viewport did not resize to " + width);
       if (page.scrollWidth > page.clientWidth) {
         const overflow = [...doc.querySelectorAll("body *")]
           .filter(n => n.getBoundingClientRect().right > page.clientWidth + 1)

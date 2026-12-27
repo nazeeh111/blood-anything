@@ -74,6 +74,11 @@ jobs:
           name: measurements-${{ runner.os }}
           path: ${{ runner.temp }}/measurements
           if-no-files-found: error
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: inputs.measurements != true
+        with:
+          go-version: "1.26.12"
+          cache: false
       - name: Compile real callers and replay both targets
         if: inputs.measurements != true
         run: |

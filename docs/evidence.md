@@ -14,7 +14,27 @@ binomial coverage independently of the CLI. The second evaluates the exact embed
 and WebAssembly modules on both the full and reduced images. These checks do not reconstruct
 a timing experiment or render a browser.
 
-All results here come from one Apple silicon Mac, Darwin 27.3.0, Python 3.14.7, Node 24.14.0
+## Hosted results
+
+We repeated all three experiments on [Ubuntu 24.04 x64](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/job/161256295031) and [macOS 15 arm64](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/job/161256295481) at [ca71b83](https://github.com/nazeeh111/blood-anything/tree/ca71b830768a5ac113acbaa85b53ea42833962b6). Each row used 11 process pairs. The versions were CPython 3.14.10 and Node 24.22.3 on Linux, CPython 3.14.11 and Node 24.24.0 on macOS, and Blood 0.0.25 on both. The large Python case used a different repeat count from the medium case. Use the fixed-call sweep for a comparison by length alone.
+
+| Caller and input | Target | Linux median and interval | macOS median and interval |
+| --- | --- | ---: | ---: |
+| Python, 8 characters once | Native | 0.64× [0.63, 0.65] | 0.69× [0.65, 0.73] |
+| Python, 128 × 32 | Native | 2.07× [2.06, 2.11] | 2.00× [1.77, 2.19] |
+| Python, 384 × 16 | Native | 6.94× [6.89, 7.16] | 6.31× [6.07, 6.57] |
+| JavaScript, 6 vs 7 × 100,000 | Native | 0.36× [0.35, 0.38] | 0.45× [0.43, 0.47] |
+| Same JavaScript inputs | Wasm | 0.26× [0.25, 0.27] | 0.37× [0.36, 0.38] |
+| Python, 150,000 crossings | Native | 0.09× [0.09, 0.09] | 0.13× [0.13, 0.14] |
+| Python, one crossing | Native | 0.69× [0.68, 0.70] | 0.73× [0.70, 0.75] |
+
+A ratio of 2 means that the port took half the time. The brackets give a range for the median under the [measurement policy](#measurement-policy). All numbers are rounded to two decimal places. For 16 calls at 64 characters the ratios were 0.84× and 0.88×. At 128 they rose to 1.38× and 1.46×. That is the first tested length whose lower bound passed 1.10× on both hosts.
+
+The [full set of hosted summaries](../evidence/hosted.json) preserves the job log values, load averages, job IDs and archive digests. Both jobs ran the arithmetic audit before uploading their raw samples. [Linux archive](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/artifacts/17991826527) · [macOS archive](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/artifacts/17992013446). Actions archives may require sign-in and expire. The macOS runner reported high load, including 47.47 before Python and 28.47 before the sweep. These are observations of two hosts, not a prediction for a deployment.
+
+## Original local run
+
+The original results below come from one Apple silicon Mac, Darwin 27.3.0, Python 3.14.7, Node 24.14.0
 and Blood 0.0.25 unless stated otherwise. **The host was severely oversubscribed**. The
 distance trials recorded one-minute load averages of 261 and 333 on 10 logical CPUs at the start
 of verification. Wall time includes scheduler delay and runtime startup. Absolute times and
@@ -40,7 +60,9 @@ python3 scripts/audit.py results/boundary
 
 The local reproductions below use temporary compiler stores. Each store is shared by
 compatible builds in the same experiment and goes away when the process finishes.
-The raw samples remain in your chosen output directory.
+The raw samples remain in your chosen output directory. To save just the paired times,
+run `python3 scripts/audit.py --samples results/sweep > pairs.jsonl`. Each pair lists
+original then candidate wall time in nanoseconds, independent of which process ran first.
 
 ## The wrong image
 

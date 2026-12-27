@@ -20,8 +20,8 @@ svg{width:18px;height:18px;stroke:currentColor;stroke-linecap:round;stroke-linej
 strong,button,h1,h2,dd{font-weight:600}
 aside,header{border-color:var(--rule);display:flex;align-items:center}
 aside{position:fixed;top:0;left:0;bottom:0;width:56px;background:var(--surface);flex-direction:column;gap:40px;padding:16px 0;border-right:1px solid var(--rule);z-index:2}
-nav{display:flex;flex-direction:column}
-nav>*{width:56px;height:48px;display:grid;place-items:center;color:var(--muted)}
+nav{display:flex;flex-direction:column;width:100%}
+nav>*{width:100%;height:48px;display:grid;place-items:center;color:var(--muted)}
 nav a:first-child{color:white;border-right:1px solid var(--accent)}
 nav>*:hover{background:var(--raised)}
 header{padding:0 32px;height:64px;border-bottom:1px solid var(--rule);gap:16px;color:var(--muted)}
@@ -82,7 +82,7 @@ summary{cursor:pointer}
   body{padding-left:0}
   aside{position:relative;pointer-events:none;height:60px;width:auto;flex-direction:row;padding:0 24px;gap:16px;background:none}
   aside .logo{width:28px}
-  nav{flex-direction:row;margin-left:auto}
+  nav{flex-direction:row;margin-left:auto;width:auto}
   nav a{display:none}
   header{padding:0 24px 0 64px;margin-top:-60px;height:60px;gap:12px}
   header .right{margin-right:48px}

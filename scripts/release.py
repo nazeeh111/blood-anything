@@ -102,8 +102,16 @@ def exercise(cli, cwd, env, full):
     mismatch = json.loads(invoke(*args,"/bin/echo","0",allowed=1))
     require(mismatch["status"] == "mismatch", "no failure on bad candidate")
     if full:
-        (cwd/"score.py").write_text("def score(x):\n    return x*x+1\n")
-        data = json.loads(invoke("lift","score.py","score","--min","1","--max","2","--json"))
+        if cwd.parent.name == "wheel":
+            (cwd/"cart.py").write_text("def price(qty, cents):\n    return qty * cents - 3\n")
+            data = json.loads(invoke("lift","cart.py","price","--min","1","--max","20","--json"))
+            invoke("verify","--plan","lifted.json","--seed","714","--fresh","24")
+            answer = subprocess.run([cli,"run","--plan","lifted.json","--mode","shadow"], cwd=cwd,
+                                    env=env, input=b"[3,10]", capture_output=True, check=True, timeout=240)
+            require(answer.stdout == b"27\n" and not answer.stderr, "README shadow example changed")
+        else:
+            (cwd/"score.py").write_text("def score(x):\n    return x*x+1\n")
+            data = json.loads(invoke("lift","score.py","score","--min","1","--max","2","--json"))
         require(data["status"] == "sampled" and data["targets"] == ["native"], "lift failed")
         command(["blood","test"],cwd / "lifted/port",env)
         invoke("audit","--plan","lifted.json")

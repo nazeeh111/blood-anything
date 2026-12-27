@@ -31,7 +31,9 @@ def links():
     count = 0
     for doc in files:
         body = doc.read_text()
-        for href in re.findall(r"\]\(([^() \n]+)\)", body):
+        destinations = re.findall(r"\]\(([^() \n]+)\)", body)
+        destinations += re.findall(r'<(?:img|a)\b[^>]*?\b(?:src|href)="([^"]+)"', body)
+        for href in destinations:
             parsed = urlsplit(href)
             if parsed.scheme == "https":
                 continue
@@ -75,4 +77,9 @@ if __name__=="__main__":
     check(set(names) <= page.ids, "missing demo controls")
     for asset in (ROOT/"docs/assets").glob("*.svg"):
         ET.parse(asset)
+    for name, marker in (("compiler","0.0.25"), ("pixelmatch","26 / 26"), ("license","MIT")):
+        check(marker in (ROOT / f"docs/assets/{name}.svg").read_text(), "badge drift")
+    check((ROOT / "demo/style.css").read_text() in html and
+          (ROOT / "demo/client.js").read_text() in html and
+          (ROOT / "src/blood_anything/runtime/web.mjs").read_text() in html, "rebuild the offline page")
     print(f"Checked {links()} local links, {len(page.ids)} demo elements, SVGs and version {__version__}")
