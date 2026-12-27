@@ -63,7 +63,7 @@ jobs:
           python3 scripts/benchmarks.py --fixed --out "$sink/sweep"
           python3 scripts/boundary.py --out "$sink/boundary"
           for suite in benchmarks sweep boundary; do
-            python3 scripts/audit.py "$sink/$suite"
+            python3 scripts/audit.py --samples "$sink/$suite"
           done
           printf '%s\n' "$GITHUB_SHA" > "$sink/revision"
           node -v > "$sink/node-version"
@@ -99,6 +99,10 @@ jobs:
         run: |
           python3 scripts/release.py --full --out "$RUNNER_TEMP/local-release"
           (cd "$RUNNER_TEMP/local-release" && shasum -a 256 -c SHA256SUMS && cat SHA256SUMS)
+
+      - name: Test the packaged interactive demo on the Linux runner
+        if: runner.os == 'Linux' && inputs.measurements != true
+        run: node scripts/check_page.mjs "$RUNNER_TEMP/local-release/blood-anything-demo.html"
 
       - name: Retain the checked packages for this exact commit
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'

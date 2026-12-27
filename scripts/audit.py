@@ -2,6 +2,9 @@
 """Check published observations using only Python's standard library, without the CLI."""
 from __future__ import annotations
 
+import argparse
+from contextlib import redirect_stdout
+import sys
 import base64
 import hashlib
 import json
@@ -9,7 +12,6 @@ from math import comb
 from pathlib import Path
 import re
 from statistics import median
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence"
@@ -53,7 +55,16 @@ def hashes(root, files):
         check(sha(source.read_bytes()) == expected, f"source drift {path}")
 
 
-def audit_bench(folder):
+def samples(name, bucket, data):
+    # Emit only the paired costs. No user inputs, paths, programs or streams.
+    pairs = [[pair[side]["wall_ns"] for side in ("original", "candidate")]
+             for pair in bucket["raw"]]
+    return dict(experiment=name, label=bucket["label"], wall_ns=pairs,
+                load=data["load_average"][0], cpus=data["logical_cpus"],
+                speedup=bucket["speedup"], interval=bucket["interval"], decision=bucket["decision"])
+
+
+def audit_bench(folder, table):
     report = document(folder / "summary.json")
     keys = set()
     inputs = [("python", "blood-anything.json"), ("leven", "leven.json")]
@@ -118,6 +129,7 @@ def audit_bench(folder):
                 for k, v in {"speedup": median(ratios), "interval": [lo, hi],
                              "decision": decision, "label": spec["label"]}.items():
                     check(bucket[k] == short[k] == v, f"{label} {k} differs")
+                table.append(samples(label, bucket, data))
                 print(f"{label:15} {bucket['label']:12} {len(ratios):2} pairs   {median(ratios):.2f}x   {decision}")
     check(keys == set(report), "summary has unaccounted targets")
 
@@ -173,7 +185,7 @@ def audit_compilers():
     print("Compiler replay   two binaries, same trace on", ", ".join(a["targets"]))
 
 
-def audit_boundary(saved):
+def audit_boundary(saved, table):
     root = ROOT / "examples/boundary"
     shared = document(EVIDENCE / "profiles.json")
     check(shared["workload"] == (root/"tasks.py").read_text(), "different competitor input")
@@ -192,7 +204,10 @@ def audit_boundary(saved):
         check(base64.b64decode(observed["stdout"]) == b"133085076\n", "workload output")
         bucket = data["benchmark"]["results"]["native"]["buckets"][0]
         speeds = []
-        for pair in bucket["raw"]:
+        check(len(bucket["raw"]) == bucket["pairs"], "boundary pair count")
+        for i, pair in enumerate(bucket["raw"]):
+            check(pair["first"] == ("candidate" if i % 2 else "original"), "boundary pair order")
+            check(pair["original"]["wall_ns"] > 0 and pair["candidate"]["wall_ns"] > 0, "invalid timing")
             check(pair["candidate"]["observed"] == pair["original"]["observed"] == identity(observed),
                   "timed observation differs")
             check_receipt(pair["candidate"],data,"native",{"repeat":calls})
@@ -201,21 +216,30 @@ def audit_boundary(saved):
         policy = "migrate" if lo > 1.1 else "keep" if hi <= 1.1 else "inconclusive"
         check(bucket["speedup"] == median(speeds) and bucket["interval"] == [lo,hi] and
               bucket["decision"] == policy, "incorrect boundary decision")
+        table.append(samples("boundary/" + label, bucket, data))
         print(f"Boundary {label:5}  {calls:>6} calls · {median(speeds):.2f}x · {policy}")
     check(len(binaries) == 1, "the shared-library boundary trial used different binaries")
 
 
 if __name__ == "__main__":
-    audit_pixelmatch()
-    audit_compilers()
-    if len(sys.argv) > 1:
-        directory = Path(sys.argv[1])
-        if (directory / "group.json").is_file():
-            audit_boundary(directory)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, nargs="?", help="benchmark, sweep or boundary directory")
+    parser.add_argument("--samples", action="store_true", help="emit checked wall time pairs as JSON lines")
+    args = parser.parse_args()
+    table = []
+    with redirect_stdout(sys.stderr if args.samples else sys.stdout):
+        audit_pixelmatch()
+        audit_compilers()
+        if args.directory:
+            if (args.directory / "group.json").is_file():
+                audit_boundary(args.directory, table)
+            else:
+                audit_bench(args.directory, table)
         else:
-            audit_bench(directory)
-    else:
-        audit_boundary(EVIDENCE / "boundary")
-        audit_bench(EVIDENCE / "benchmarks")
-        audit_bench(EVIDENCE / "sweep")
-    print("Evidence is internally consistent. Run the workloads to test behavior on your machine.")
+            audit_boundary(EVIDENCE / "boundary", table)
+            audit_bench(EVIDENCE / "benchmarks", table)
+            audit_bench(EVIDENCE / "sweep", table)
+        print("Evidence is internally consistent. Run the workloads to test behavior on your machine.")
+    if args.samples:
+        for row in table:
+            print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
