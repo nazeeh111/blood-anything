@@ -100,6 +100,7 @@ def lift(root, source, name, out, low, high, target=None):
     py = path.suffix == ".py" or path.suffix in LANG
     runtime = "python3" if py else "node"
     adapter = out + ("/call.py" if py else "/call.mjs")
+
     def adapter_bytes(template):
         return (template.replace("@COUNT@", str(len(params))).replace("@LOW@", str(low))
                 .replace("@HIGH@", str(high)).encode())
@@ -196,7 +197,7 @@ if sys.argv[1] == "original":
             raise ValueError("original has changed, lift again in a new directory")
     oracle = ctypes.CDLL(str(Path(library).resolve()))
     call = oracle.ba_lift_oracle
-    call.argtypes = [ctypes.c_int32] * int(arity)
+    call.argtypes = [ctypes.c_int32] * @COUNT@
     call.restype = ctypes.c_int32
 else:
     sys.path.insert(0, os.environ["BA_BUILD"])

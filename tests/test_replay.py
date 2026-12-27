@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.core import Problem, b64, save, seal, un64
+from blood_anything.lift import lift
 from blood_anything.session import Failure, Session
 
 
@@ -29,6 +31,20 @@ class Replay(unittest.TestCase):
                                capture_output=True, text=True)
         self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
         return json.loads(proc.stdout)
+
+    @unittest.skipUnless(shutil.which("cc"), "a C compiler is needed to build the original")
+    def test_compiled_original_contract_before_blood_build(self):
+        path = self.root / "-calc.c"
+        path.write_text("int total(int x, int y) { return x * y - 3; }\n")
+        plan = lift(self.root, path.name, "total", "bill", 2, 4)
+        session = Session.from_path(plan)
+        self.assertEqual(session.execute(None, [2, 4])[0]["stdout"], 5)
+        for bad in ([2, 5], [True, 3], [4, 3, 2]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Problem, "signed integer contract"):
+                session.execute(None, bad)
+        path.write_text(path.read_text().replace("- 3", "- 1"))
+        with self.assertRaisesRegex(Problem, "stale"):
+            session._recording()
 
     def test_repeat_go_jsonl(self):
         path = self.root / "original.jsonl"
