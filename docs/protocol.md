@@ -32,7 +32,7 @@ whether the object changed before the error. Retain prior log lines if they are 
 JSON rejects duplicate keys, invalid Unicode, infinities, NaN and decimals that cannot round-trip
 through binary64. Encode nonfinite values, integers too large for a host runtime, references,
 cycles and language-specific values explicitly, for example `{"u64":"18446744073709551615"}`.
-When text spelling itself is observable, use stdio. No field is silently ignored, trimmed or
+When text spelling itself is observable, use stdio. Repeated requests must agree even across separate rows in a corpus. No field is silently ignored, trimmed or
 compared with an approximate tolerance.
 
 ## Commands and plans
@@ -83,6 +83,8 @@ see the seed. They are separate test cases, not a secret evaluation set.
 | choice | Nonempty list of JSON values in values |
 
 The reducer tries smaller strings and arrays, contiguous deletions and simpler scalar values.
+With binary stdin it removes whole bytes from the decoded input, then re-encodes each proposal
+for the fixture. Sizes refer to raw bytes for stdio and canonical JSON bytes for JSON.
 It retains the field path apart from array positions, comparison kind and exit classification
 and rechecks stability. Generated cases must remain in their domain. A reduced example is a
 witness, not a proof of global minimality. The default budget is 40 attempts. Set `--budget 0`

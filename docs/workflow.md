@@ -33,7 +33,17 @@ blood-anything go -- python3 app.py
 The first run executes the workload once. It writes private state under `.blood-anything/`.
 Open `TASK.md` and `profile.json` for the ranked choices, inventory, imports, local dependencies,
 call graph, cost assumptions and limitations. Source files are never patched by this command.
-Use `--plain` if instrumentation changes the program's behavior.
+Use `--plain` if instrumentation changes the program's behavior. With a JSONL corpus
+or a binary stdin file, repeat the same command after adding your port. The second
+run checks the stored corpus or the actual stdin bytes before running the workload.
+A changed input requires review.
+
+```sh
+blood-anything go --cases requests.jsonl -- python3 adapter.py
+blood-anything go --stdin request.bin -- ./decoder
+```
+
+These commands describe separate projects. Each plan owns one original workload.
 
 A Python script uses cProfile. A Node script uses V8 CPU samples and execution counts.
 TypeScript runs through Node's built-in type stripping. Compile syntax Node does not support

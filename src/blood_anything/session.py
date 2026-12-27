@@ -10,12 +10,12 @@ import sys
 from time import time_ns
 
 from . import __version__
-from .bench import measure, summary
+from .bench import audit_timings, measure
 from .build import blood_sources, check_build, targets
 from .cases import generate, shrink
-from .core import (STATE, Problem, argv, difference, executable, file_hash, key, language_files,
+from .core import (STATE, Problem, argv, difference, digest, executable, file_hash, key, language_files,
                    load, mkdir, open_seal, parse, require, save, seal, state, wire, within)
-from .process import observe
+from .process import observe, payload
 
 PLAN = "blood-anything.json"
 FIELDS = {"version", "protocol", "original", "cases", "sources", "port", "timeout", "allowed",
@@ -194,17 +194,25 @@ class Session:
         if candidate:
             require(self.candidate() == candidate, "port changed while running")
 
+    def _consistent(self, seen, value, outcome):
+        # Bytes can be supplied either as text or as an explicit base64 object.
+        request = digest(payload(value, self.protocol))
+        answer = key(outcome)
+        require(seen.setdefault(request, answer) == answer,
+                "unstable original across repetitions of the same input")
+
     def record(self, refresh=False):
         identity = self.inputs()
         prior = None
         if self.baseline.exists():
             prior = open_seal(self.baseline)
             require(refresh, "recording exists, use record --refresh after reviewing the change")
-        outputs = []
+        outputs, seen = [], {}
         for value in self.cases:
             stable = self.stable(None, value, "original")
             if not refresh:
                 self.check_first(value, stable)
+            self._consistent(seen, value, stable)
             outputs.append(stable)
         self.unchanged(identity)
         doc = dict(identity=identity, cases=self.cases, observed=outputs)
@@ -212,7 +220,7 @@ class Session:
             history = mkdir(self.work / "history") / f"{key(prior)}.json"
             if not history.exists():
                 seal(history, prior, new=True)
-            require(open_seal(history) == prior and open_seal(self.baseline) == prior,
+            require(key(open_seal(history)) == key(prior) == key(open_seal(self.baseline)),
                     "recording changed during refresh")
         first = self.work / "first.json"
         if refresh and first.exists():
@@ -271,7 +279,12 @@ class Session:
                 return [part for part in item["path"].split("/") if not part.isdecimal()]
             return diff["kind"] == first["kind"] and shape(diff) == shape(first)
 
-        small, count = shrink(value, reproduce, domain=domain, budget=budget)
+        binary = self.protocol == "stdio" and isinstance(value, dict)
+        small, count = shrink(value, reproduce, domain=domain, budget=budget, binary=binary)
+
+        def size(item):
+            return len(wire(item)) if self.protocol == "json" else len(payload(item, "stdio"))
+
         left = self.stable(None, small, "reduced original")
         right = self.stable(runner, small, "reduced port")
         diff = difference(left, right)
@@ -280,23 +293,14 @@ class Session:
         dest = mkdir(self.regressions()) / f"ba-{key(fixture)[:16]}.json"
         if not dest.exists():
             seal(dest, fixture, new=True)
-        require(open_seal(dest) == fixture, "regression name conflict")
+        require(key(open_seal(dest)) == key(fixture), "regression name conflict")
         return dict(status="mismatch", target=name, input=value, expected=expected, actual=actual,
                     difference=first, reduced={"input": small, "expected": left, "actual": right,
-                    "difference": diff, "probes": count, "before_bytes": len(wire(value)),
-                    "after_bytes": len(wire(small))}, regression=str(dest.relative_to(self.root)))
+                    "difference": diff, "probes": count, "before_bytes": size(value),
+                    "after_bytes": size(small)}, regression=str(dest.relative_to(self.root)))
 
-    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood"):
-        require(self.port, "configure port in the plan first")
-        seal(self.latest, {"status": "incomplete", "started": time_ns()})
-        new = not self.baseline.exists()
-        baseline = self.record() if new else self._recording()
-        candidate = self.candidate()
-        runners, out, abi = targets(self.root, self.port, compiler=compiler)
-        seed = self.plan.get("seed", 17) if seed is None else seed
-        fresh = self.plan.get("fresh", 0) if fresh is None else fresh
+    def _corpus(self, baseline, saved, fresh, seed, pairs):
         corpus = list(zip(["recorded"] * len(self.cases), self.cases, baseline["observed"]))
-        saved = self._saved()
         corpus += saved
         extras = generate(self.plan.get("domain"), fresh, seed, [v for _, v, _ in corpus])
         corpus.extend(("generated", value, None) for value in extras)
@@ -308,6 +312,19 @@ class Session:
                 if key(value) not in seen:
                     corpus.append(("benchmark", value, None))
                     seen.add(key(value))
+        return corpus
+
+    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood"):
+        require(self.port, "configure port in the plan first")
+        seal(self.latest, {"status": "incomplete", "started": time_ns()})
+        new = not self.baseline.exists()
+        baseline = self.record() if new else self._recording()
+        candidate = self.candidate()
+        runners, out, abi = targets(self.root, self.port, compiler=compiler)
+        seed = self.plan.get("seed", 17) if seed is None else seed
+        fresh = self.plan.get("fresh", 0) if fresh is None else fresh
+        saved = self._saved()
+        corpus = self._corpus(baseline, saved, fresh, seed, bool(pairs))
         evidence = dict(version=1, engine=__version__, python=platform.python_version(),
                         started_utc=datetime.now(timezone.utc).isoformat(), load_average=list(os.getloadavg()),
                         logical_cpus=os.cpu_count(),
@@ -316,8 +333,10 @@ class Session:
                         recording=key(baseline), original=baseline["identity"], port=candidate,
                         build=abi, directory=str(out.relative_to(self.root)) if out else None,
                         targets=list(runners), observations=[], regressions=key(saved))
+        repeated = {}
         for source, value, frozen in corpus:
             expected = frozen if new and source == "recorded" else self.stable(None, value, "original")
+            self._consistent(repeated, value, expected)
             if frozen is not None and (diff := difference(frozen, expected)):
                 raise Problem(f"original drift at {diff['path']} in {source} input {key(value)[:10]}")
             row = {"source": source, "input": value, "expected": expected, "results": {}}
@@ -353,48 +372,47 @@ class Session:
         require(data.get("status") == "sampled", "no passing evidence for the last run")
         require(data["engine"] == __version__, "engine version changed, recheck")
         baseline = self._recording()
-        require(data["recording"] == key(baseline), "recording changed")
+        require(data["recording"] == key(baseline) and data["original"] == baseline["identity"],
+                "recording changed")
+        require(data["protocol"] == self.protocol and data["repeats"] == self.repeats,
+                "observation policy changed")
         require(data["port"] == self.candidate(), "port or plan changed, recheck")
         saved = self._saved()
         require(data["regressions"] == key(saved), "regressions changed, recheck")
+        require(bool(data["build"]) == (self.port["kind"] != "command"), "wrong build type")
         if data["build"]:
+            require(data["build"]["sources"] == data["port"]["blood"], "wrong Blood sources")
             check_build(within(self.root, data["directory"]), data["build"])
         names = self.port.get("targets") or list(self.port.get("adapters", {})) or [
             "command" if self.port["kind"] == "command" else "native"]
+
+        def receipt(name, metrics):
+            if self.port["kind"] != "library":
+                return
+            calls = metrics["bridge"]
+            require(type(calls["calls"]) is int and calls["calls"] > 0
+                    and type(calls["traps"]) is int and calls["traps"] == 0
+                    and calls["id"] == data["build"][name]["sha256"], "invalid bridge receipt")
+            require(self.port.get("calls", calls["calls"]) == calls["calls"],
+                    "observed calls differ from the plan")
+
         rows = data["observations"]
-        inputs = self.cases + [v for _, v, _ in saved]
-        inputs += generate(self.plan.get("domain"), data["fresh"], data["seed"], inputs)
-        if "benchmark" in data:
-            seen = {key(v) for v in inputs}
-            for _, value in self.sizes():
-                if key(value) not in seen:
-                    inputs.append(value)
-                    seen.add(key(value))
-        require(key(inputs) == key([row["input"] for row in rows]), "observation set changed")
+        corpus = self._corpus(baseline, saved, data["fresh"], data["seed"], "benchmark" in data)
+        require(len(rows) == len(corpus), "observation set changed")
         require(names == data["targets"], "target set changed")
-        for i, row in enumerate(rows):
-            if i < len(self.cases):
-                require(key(row["expected"]) == key(baseline["observed"][i]), "baseline result changed")
+        seen = {}
+        for row, (source, value, frozen) in zip(rows, corpus):
+            require(row["source"] == source and key(row["input"]) == key(value),
+                    "observation source or input changed")
+            self._consistent(seen, value, row["expected"])
+            if frozen is not None:
+                require(key(row["expected"]) == key(frozen), "baseline or regression changed")
             require(set(row["results"]) == set(names), "missing target observation")
             for name, obs in row["results"].items():
                 require(obs["digest"] == key(row["expected"]), "observed result differs")
-                if self.port["kind"] == "library":
-                    receipt = obs["metrics"]["bridge"]
-                    require(self.port.get("calls", receipt["calls"]) == receipt["calls"],
-                            "observed calls differ from the plan")
-                    require(receipt["id"] == data["build"][name]["sha256"] and receipt["calls"] > 0
-                            and receipt["traps"] == 0, "invalid bridge receipt")
-        if bench := data.get("benchmark"):
-            require(set(bench["results"]) == set(names), "missing benchmark target")
+                receipt(name, obs["metrics"])
+        if "benchmark" in data:
             known = {key(row["input"]): key(row["expected"]) for row in rows}
-            for item in bench["results"].values():
-                require(key(self.sizes()) == key([(b["label"], b["input"]) for b in item["buckets"]]),
-                        "benchmark sizes differ")
-                for bucket in item["buckets"]:
-                    expected = known[key(bucket["input"])]
-                    require(bucket["observed"] == expected and all(
-                        row[side]["observed"] == expected for row in bucket["raw"]
-                        for side in ("original", "candidate")), "timed results differ from verification")
-                    for field, value in summary(bucket["raw"], bench["min_speedup"]).items():
-                        require(bucket[field] == value, "benchmark summary differs from raw pairs")
+            audit_timings(data["benchmark"], self.sizes(), known, names,
+                          self.plan.get("min_speedup", 1.1), receipt)
         return data

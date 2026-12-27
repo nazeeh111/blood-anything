@@ -67,9 +67,43 @@ def measure(sizes, runners, execute, expected_by_input, *, pairs, threshold=1.1)
             buckets.append({"label": label, "input": value, "observed": key(expected), "raw": raw,
                             "diagnostic": {"original": base, "candidate": probe},
                             **summary(raw, threshold)})
-        crossovers = []
-        for prev, curr in zip(buckets, buckets[1:]):
-            if prev["decision"] != "migrate" and curr["decision"] == "migrate":
-                crossovers.append([prev["label"], curr["label"]])
-        results[name] = {"buckets": buckets, "first_winning_intervals": crossovers}
+        results[name] = {"buckets": buckets, "first_winning_intervals": crossovers(buckets)}
     return dict(min_speedup=threshold, results=results, method="paired-fresh-process-v1")
+
+
+def crossovers(buckets):
+    return [[prev["label"], curr["label"]] for prev, curr in zip(buckets, buckets[1:])
+            if prev["decision"] != "migrate" and curr["decision"] == "migrate"]
+
+
+def audit_timings(bench, sizes, answers, names, threshold, check_receipt):
+    require(bench["method"] == "paired-fresh-process-v1" and bench["min_speedup"] == threshold,
+            "benchmark method or speed threshold changed")
+    require(set(bench["results"]) == set(names), "missing benchmark target")
+    count = None
+    for name, item in bench["results"].items():
+        buckets = item["buckets"]
+        require(key(sizes) == key([(b["label"], b["input"]) for b in buckets]),
+                "benchmark sizes differ")
+        for bucket in buckets:
+            expected = answers[key(bucket["input"])]
+            require(bucket["observed"] == expected, "bucket oracle changed")
+            pairs = bucket["raw"]
+            if count is None:
+                count = len(pairs)
+            require(1 <= len(pairs) == count <= 200, "invalid paired sample count")
+            check_receipt(name, bucket["diagnostic"]["candidate"])
+            for i, pair in enumerate(pairs):
+                require(pair["first"] == ("candidate" if i % 2 else "original"),
+                        "unexpected pair order")
+                for side in ("original", "candidate"):
+                    m = pair[side]
+                    require(m["observed"] == expected, "timed results differ from verification")
+                    require(type(m["wall_ns"]) is int and m["wall_ns"] > 0 and all(
+                        type(m[field]) is int and m[field] >= 0 for field in
+                        ("cpu_ns", "max_rss_bytes", "encode_ns", "decode_ns", "input_bytes", "output_bytes")),
+                        "invalid sample metrics")
+                check_receipt(name, pair["candidate"])
+            for field, value in summary(pairs, threshold).items():
+                require(bucket[field] == value, "benchmark summary differs from raw pairs")
+        require(item["first_winning_intervals"] == crossovers(buckets), "crossover changed")

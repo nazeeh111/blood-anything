@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 import random
 
-from .core import Problem, key, require, wire
+from .core import Problem, b64, key, require, un64, wire
 
 
 def _bounds(spec, low, high):
@@ -111,7 +111,7 @@ def reductions(value):
         for name, child in sorted(value.items(), key=lambda kv: -len(wire(kv[1]))):
             for smaller in reductions(child):
                 yield {**value, name: smaller}
-    elif isinstance(value, (list, str)):
+    elif isinstance(value, (bytes, list, str)):
         n = len(value)
         if n:
             yield value[:0]
@@ -134,14 +134,26 @@ def reductions(value):
         yield type(value)(0)
         if abs(value) > 1:
             yield type(value)(1 if value > 0 else -1)
-            yield type(value)(int(value / 2))
+            half = abs(value) // 2
+            yield half if value > 0 else -half
 
 
-def shrink(value, predicate, *, domain=None, budget=40):
+def _proposals(value, binary):
+    if not binary:
+        yield from reductions(value)
+        return
+    # A base64 character boundary need not be a byte boundary. Probe the actual
+    # request, and never send invalid base64 during a binary reduction.
+    data = un64(value["base64"])
+    for shorter in reductions(data):
+        yield {"base64": b64(shorter)}
+
+
+def shrink(value, predicate, *, domain=None, budget=40, binary=False):
     require(type(budget) is int and 0 <= budget <= 2000, "shrink budget must be 0..2000")
     best, seen, probes = value, {key(value)}, 0
     while probes < budget:
-        for candidate in itertools.islice(reductions(best), 4096):
+        for candidate in itertools.islice(_proposals(best, binary), 4096):
             if domain and not valid(candidate, domain):
                 continue
             ident = key(candidate)

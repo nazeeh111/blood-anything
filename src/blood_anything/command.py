@@ -7,6 +7,7 @@ from pathlib import Path
 from .build import application
 from .core import (ROOT, Problem, atomic, b64, difference, key, load, mkdir,
                    open_seal, parse, require, save, seal, state, within)
+from .process import payload
 from .profile import profile
 from .session import Session, plan_path
 
@@ -66,7 +67,9 @@ def go(args, cmd):
         plan = load(path)
         require(isinstance(plan, dict) and cmd == plan.get("original"),
                 f"workload differs from {path.relative_to(root)}. Run profile for a one-off analysis.")
-        require(not args.cases and not args.stdin, "the existing plan owns its inputs")
+        if args.cases is not None:
+            require(plan.get("protocol") == "json" and plan.get("cases") == args.cases,
+                    "the --cases path differs from the plan, review the inputs first")
     else:
         require(cmd, "expected go -- <workload>")
         plan = {"version": 1, "protocol": "json" if args.cases else "stdio", "original": cmd,
@@ -78,6 +81,9 @@ def go(args, cmd):
     port = plan.get("port", {})
     excluded = [port["dir"]] if "dir" in port else []
     value = plan.get("workload", session.cases[0])
+    if existing and args.stdin is not None:
+        require(session.protocol == "stdio" and payload(value, "stdio") == Path(args.stdin).read_bytes(),
+                "the --stdin bytes differ from the plan, review the inputs first")
     prior = session.inputs()
     if existing and (work / "first.json").exists():
         require(open_seal(work / "first.json")["identity"] == prior,
