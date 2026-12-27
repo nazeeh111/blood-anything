@@ -47,6 +47,12 @@ def install(destination, cache):
     linker = next((destination / "wasi").rglob("wasm-ld"))
     subprocess.run([compiler,"--version"],check=True)
     subprocess.run([linker,"--version"],check=True)
+    if sys.platform == "darwin":
+        clang = linker.with_name("clang")
+        targets = subprocess.check_output([clang, "--print-targets"], text=True)
+        if "wasm32" not in targets:
+            raise SystemExit("installed Clang lacks wasm32")
+        print(f"Set BA_WASM_CC to {clang} to use SDK Clang for Wasm builds only.")
     print(f"Add {compiler.parent} to PATH and set BLOOD_WASM_LD to {linker}.")
     return compiler.parent, linker
 
@@ -61,3 +67,5 @@ if __name__ == "__main__":
     if args.ci_env:
         with args.ci_env.open("a") as f:
             print(f"BLOOD_BIN={folder}\nBLOOD_WASM_LD={ld}",file=f)
+            if sys.platform == "darwin":
+                print(f"BA_WASM_CC={ld.with_name('clang')}", file=f)

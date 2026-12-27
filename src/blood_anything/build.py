@@ -149,6 +149,10 @@ def build(root, config, *, compiler="blood", destination=None):
         if result and not result.startswith("ok:"):
             warnings.append(result[:800])
     cmd = [str(exe), "build", entry, "--release"]
+    # Older Apple Clang versions build native binaries but lack a wasm32 backend.
+    wasm_env = os.environ.copy()
+    if compiler_for_wasm := wasm_env.get("BA_WASM_CC"):
+        wasm_env["BLOOD_CC"] = compiler_for_wasm
     abi = {"version": 1, "compiler": tool, "sources": before, "entry": entry,
            "machine": platform.machine(), "os": sys.platform, "diagnostics": warnings}
     if kind == "app":
@@ -156,7 +160,7 @@ def build(root, config, *, compiler="blood", destination=None):
         abi["native"] = {"file": "app", "sha256": file_hash(out / "app")}
         if "wasm" in targets:
             checked([*cmd, "--target", "wasm32-wasip1", "-o", str(out / "app.wasm")],
-                    folder, timeout=900)
+                    folder, timeout=900, env=wasm_env)
             abi["wasm"] = {"file": "app.wasm", "sha256": file_hash(out / "app.wasm")}
             shutil.copyfile(ROOT / "runtime" / "wasi.mjs", out / "wasi.mjs")
     else:
@@ -166,7 +170,7 @@ def build(root, config, *, compiler="blood", destination=None):
         exports = abi["exports"] = read_abi(header.read_text())
         if "wasm" in targets:
             checked([*cmd, "--target", "wasm32-unknown-unknown", "--emit", "cdylib",
-                     "-o", str(out / "port.wasm")], folder, timeout=600)
+                     "-o", str(out / "port.wasm")], folder, timeout=600, env=wasm_env)
             abi["wasm"] = {"file": "port.wasm", "sha256": file_hash(out / "port.wasm")}
         if native_js:
             _node_addon(out, exports)

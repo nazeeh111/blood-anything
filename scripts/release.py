@@ -65,7 +65,7 @@ def inspect(file):
 
 def environment(work):
     env = {k:v for k,v in os.environ.items()
-           if k in ("PATH","TMPDIR","LANG","LC_ALL","BLOOD_CC","BLOOD_WASM_LD","NODE_INCLUDE",
+           if k in ("PATH","TMPDIR","LANG","LC_ALL","BLOOD_CC","BLOOD_WASM_LD","BA_WASM_CC","NODE_INCLUDE",
                     "SYSTEMROOT","SDKROOT","DEVELOPER_DIR","CC","CXX")}
     home = work / "home"
     home.mkdir()

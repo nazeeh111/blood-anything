@@ -168,6 +168,7 @@ def dispatch(a):
         data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc"]}
         import os
         data.update(python=sys.version.split()[0], wasm_linker=os.getenv("BLOOD_WASM_LD") or data["wasm-ld"])
+        data["wasm_cc"] = os.getenv("BA_WASM_CC") or os.getenv("BLOOD_CC") or data["clang"]
         if data["blood"]:
             data["compiler"] = compiler_info()[1]["version"]
         return data, "\n".join(f"{item:12} {path or 'not found'}" for item, path in data.items())

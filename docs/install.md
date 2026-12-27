@@ -63,7 +63,9 @@ pre-alpha and the exported ABI may change. Windows is outside the tested process
 - For Wasm, use a Clang build with a wasm32 backend and set BLOOD_WASM_LD to wasm-ld.
   The [WASI SDK 35 release](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35)
   supplies the linker used here. Keep its bin directory out of the native PATH to avoid
-  selecting a cross-compiler by accident.
+  selecting a cross-compiler by accident. If Apple Clang lacks the wasm32 backend, set
+  BA_WASM_CC to the SDK clang executable. The CLI supplies that path to Blood only for the
+  WebAssembly build. Native libraries and Node addons keep using the host compiler.
 - Use Node 24 for the JS/TS adapters and WASI runner. The optional native Node connector
   needs the Node headers and a C compiler. Set NODE_INCLUDE to the directory containing
   node_api.h if it is not next to the Node installation.
@@ -80,6 +82,7 @@ overwrite a previous installation. Use Python 3.12+ for this script. Review it f
 python3 scripts/toolchain.py --dir .blood-anything/tools
 export PATH="$PWD/.blood-anything/tools/blood:$PATH"
 export BLOOD_WASM_LD="$(find "$PWD/.blood-anything/tools/wasi" -name wasm-ld -print -quit)"
+export BA_WASM_CC="$(dirname "$BLOOD_WASM_LD")/clang"
 blood-anything doctor
 ```
 
