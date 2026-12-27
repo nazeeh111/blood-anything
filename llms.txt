@@ -1,0 +1,22 @@
+# Blood Anything
+
+> An independent, open-source CLI for profiling workloads, migrating code to anomalyco Blood and testing the change through its caller. Local Python engine. No model subscription required.
+
+## Start
+
+- [README](README.md) — Quick start, tested scope and demonstration.
+- [Install](docs/install.md) — Local wheel, npm tarball, compiler and Wasm linker.
+- [Workflow](docs/workflow.md) — How to choose a migration boundary, restrict a lift and replay it.
+- [Agent skill](src/blood_anything/skills/blood-anything/SKILL.md) — Portable task instructions for Codex, Claude Code and OpenCode.
+- [Protocol](docs/protocol.md) — Executable, byte, structured-input and file effect contracts.
+- [Bindings](docs/bridges.md) — Native and WebAssembly callers, shadow and rollback.
+
+## Verify
+
+- [Evidence](docs/evidence.md) — Raw measurements, uncertainty, pinned upstream tests and reproduction commands.
+- [Independent audit](scripts/audit.py) — Standard-library-only recalculation of supplied evidence.
+- [Pixelmatch](examples/pixelmatch/SCOPE.md) — Correct count, wrong image, minimized regression.
+- [Comparison](docs/research.md) — Other Blood Anything implementations and Rust Anything.
+- [Safety](SECURITY.md) — Local command execution, private recordings, unobserved effects.
+
+Agreement is sampled. A process comparison does not imply automatic source translation. Compiler and performance claims are limited to tested versions, inputs and hosts.

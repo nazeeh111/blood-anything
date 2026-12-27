@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Build and exercise local release artifacts. No publisher, credentials, or network required."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+NEEDED = ("runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
+          "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
+PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
+           ".venv", ".lab", ".stackplus-review", ".DS_Store"}
+BAD = (".dylib", ".so", ".o", ".node", ".exe", ".pyc", ".pyo", ".wasm", ".a")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def command(args, cwd, env, *, allowed=0):
+    proc = subprocess.run([str(v) for v in args], cwd=cwd, env=env, capture_output=True, timeout=2400)
+    if proc.returncode != allowed:
+        log = (proc.stdout + proc.stderr).decode(errors="replace")
+        raise SystemExit(f"{args[0]} exited {proc.returncode}\n{log[:1400]}\n{log[-400:]}")
+    return proc.stdout.decode()
+
+
+def inspect(file):
+    if zipfile.is_zipfile(file):
+        with zipfile.ZipFile(file) as arc:
+            items = [(n,arc.read(n)) for n in arc.namelist()]
+    else:
+        with tarfile.open(file) as arc:
+            items = []
+            for item in arc.getmembers():
+                require(item.isfile() or item.isdir(), f"unexpected archive link {item.name}")
+                if item.isfile():
+                    items.append((item.name,arc.extractfile(item).read()))
+    names = set()
+    for name, payload in items:
+        path = Path(name)
+        require(not path.is_absolute() and ".." not in path.parts and name not in names, name)
+        names.add(name)
+        require(not PRIVATE.intersection(path.parts) and not name.endswith(BAD)
+                and not any(p.startswith((".env", ".b2-")) for p in path.parts),
+                f"private or generated member {name}")
+        local = re.search(rb"/(?:Users|private/var/folders|home/runner/work)/[A-Za-z0-9_.-]+/", payload)
+        require(not local, f"local path in {name}")
+    for part in NEEDED:
+        require(any(name.endswith("blood_anything/"+part) for name in names), f"{file} missing {part}")
+    print(f"Checked {file.name} · {len(names)} members", flush=True)
+
+
+def environment(work):
+    env = {k:v for k,v in os.environ.items()
+           if k in ("PATH","TMPDIR","LANG","LC_ALL","BLOOD_CC","BLOOD_WASM_LD","NODE_INCLUDE",
+                    "SYSTEMROOT","SDKROOT","DEVELOPER_DIR","CC","CXX")}
+    home = work / "home"
+    home.mkdir()
+    env.update(HOME=str(home), XDG_CACHE_HOME=str(home / "cache"),
+               UV_CACHE_DIR=str(home / "uv"), PYTHONDONTWRITEBYTECODE="1",
+               UV_PYTHON_DOWNLOADS="never", UV_OFFLINE="1",
+               npm_config_cache=str(home / "npm"), npm_config_offline="true",
+               npm_config_audit="false", npm_config_fund="false", npm_config_update_notifier="false")
+    return env
+
+
+def exercise(cli, cwd, env, full):
+    def invoke(*args, allowed=0):
+        return command([cli,*args], cwd, env, allowed=allowed)
+    require(invoke("--version").strip() == "blood-anything " + VERSION, "version drift")
+    invoke("doctor", "--json")
+    invoke("demo")
+    page = cwd / "blood-anything-demo.html"
+    require(page.read_bytes() == (ROOT/"src/blood_anything/demo.html").read_bytes(), "wrong demo")
+    command(["node", ROOT/"scripts/check_demo.mjs",page], cwd, env)
+    for agent, folder in [("codex",".agents"),("claude",".claude"),("opencode",".opencode")]:
+        invoke("skill",agent)
+        installed = cwd / folder / "skills/blood-anything/SKILL.md"
+        require(installed.read_bytes() == (ROOT/"src/blood_anything/skills/blood-anything/SKILL.md").read_bytes(),
+                f"{agent} skill drift")
+    (cwd/"calc.py").write_text("def score(x):\n    return x*x+1\nprint(sum(score(i) for i in range(10000)))\n")
+    p = json.loads(invoke("go","--json","--","python3","calc.py"))
+    require(p["method"] == "cProfile" and any(n["name"]=="score" for n in p["nodes"].values()),
+            "no measured function in clean install")
+    (cwd/"cases.jsonl").write_text('{"x":1}\n{"x":2}\n')
+    args = ["compare","--cases","cases.jsonl","--json","--","/bin/cat",":::"]
+    report = json.loads(invoke(*args,"/bin/cat"))
+    require(report["status"] == "sampled" and len(report["observations"])==2,"bad comparison")
+    mismatch = json.loads(invoke(*args,"/bin/echo","0",allowed=1))
+    require(mismatch["status"] == "mismatch", "no failure on bad candidate")
+    if full:
+        (cwd/"score.py").write_text("def score(x):\n    return x*x+1\n")
+        data = json.loads(invoke("lift","score.py","score","--min","1","--max","2","--json"))
+        require(data["status"] == "sampled" and data["targets"] == ["native"], "lift failed")
+        command(["blood","test"],cwd / "lifted/port",env)
+        invoke("audit","--plan","lifted.json")
+        shutil.copytree(ROOT/"examples/cli",cwd/"cli",ignore=shutil.ignore_patterns(".blood-anything","__pycache__"))
+        app = json.loads(invoke("verify","--json","--plan","cli/blood-anything.json"))
+        require(app["targets"]==["native","wasm"], "missing application target")
+    print(f"Clean install passed · {cli.parent.name}/{cli.name} · full={full}",flush=True)
+
+
+def source_copy(stage):
+    # Deliberate allowlist. Do not copy machine-local caches even into staging.
+    for name in ("src","bin","demo","docs","evidence","examples","scripts","tests",".github"):
+        src = ROOT / name
+        if src.exists():
+            shutil.copytree(src,stage/name,ignore=shutil.ignore_patterns(
+                *PRIVATE, ".env*", ".b2-*", "*.pyc", "*.pyo"))
+    for name in ("README.md","LICENSE","SECURITY.md","THIRD_PARTY.md","CONTRIBUTING.md",
+                 "CHANGELOG.md","llms.txt","package.json","pyproject.toml",".gitignore",".npmignore"):
+        if (ROOT/name).is_file():
+            shutil.copyfile(ROOT/name,stage/name)
+
+
+def package(out, full):
+    require(not out.exists(), f"choose a fresh directory. {out} already exists")
+    out.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix="ba-release-") as temp:
+        work = Path(temp)
+        env = environment(work)
+        source = work / f"blood-anything-{VERSION}"
+        source.mkdir()
+        source_copy(source)
+        env["SOURCE_DATE_EPOCH"] = "1798329600"
+        command(["uv","build","--offline","--no-sources","--no-create-gitignore","--out-dir",out],source,env)
+        command(["npm","pack","--offline","--ignore-scripts","--pack-destination",out],source,env)
+        zipfile_path = out / f"{source.name}.zip"
+        with zipfile.ZipFile(zipfile_path,"w",compression=zipfile.ZIP_DEFLATED) as arc:
+            for file in sorted(source.rglob("*")):
+                if file.is_file():
+                    rel = file.relative_to(work).as_posix()
+                    item = zipfile.ZipInfo(rel, date_time=(2026,12,27,0,0,0))
+                    item.external_attr = (0o100755 if os.access(file,os.X_OK) else 0o100644) << 16
+                    item.compress_type = zipfile.ZIP_DEFLATED
+                    arc.writestr(item, file.read_bytes())
+        for artifact in out.iterdir():
+            inspect(artifact)
+        shutil.copyfile(source / "src/blood_anything/demo.html",out/"blood-anything-demo.html")
+        for form in ("wheel","source","npm","zip"):
+            room = work/form
+            room.mkdir()
+            local = environment(room)
+            if form == "npm":
+                archive = next(out.glob("*.tgz"))
+                command(["npm","install","--prefix",room,"--offline","--ignore-scripts",
+                         "--no-save","--no-package-lock","--no-audit","--no-fund",archive],room,local)
+                cli = room / "node_modules/.bin/blood-anything"
+            elif form == "zip":
+                with zipfile.ZipFile(zipfile_path) as arc:
+                    arc.extractall(room)
+                cli = room / source.name / "bin/blood-anything"
+                cli.chmod(0o755)
+            else:
+                archive = next(out.glob("*.whl" if form=="wheel" else "*.tar.gz"))
+                command(["uv","venv","--offline","--python",sys.executable,"venv"],room,local)
+                command(["uv","pip","install","--offline","--no-deps","--python",room/"venv/bin/python",archive],
+                        room,local)
+                cli = room / "venv/bin/blood-anything"
+            caller = room/"example project"
+            caller.mkdir()
+            print(f"Testing {form}",flush=True)
+            exercise(cli,caller,local,full)
+    rows = []
+    for item in sorted(out.iterdir()):
+        rows.append(hashlib.sha256(item.read_bytes()).hexdigest()+"  "+item.name)
+    (out/"SHA256SUMS").write_text("\n".join(rows)+"\n")
+    print("Local release verified",out)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--full",action="store_true",help="also compile and replay a library and a dual-target app from each install")
+    args=p.parse_args()
+    package(args.out.resolve(),args.full)

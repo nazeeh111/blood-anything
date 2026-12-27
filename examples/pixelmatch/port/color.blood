@@ -1,0 +1,70 @@
+// Pixelmatch 8 port. Mapbox, ISC, see ../upstream/LICENSE.
+// Keep the original interpolation grid. Exact roots near black avoid interpolation error.
+@derive(Copy)
+priv struct Color {
+    priv l: f64
+    priv m: f64
+    priv s: f64
+    priv light: f64
+}
+
+priv fn linear(value: u64) -> f64 {
+    let c = value.to_f64() / 255.0
+    if c <= 0.04045 { return c / 12.92 }
+    std.f64.pow((c + 0.055) / 1.055, 2.4)
+}
+
+priv fn channel(value: f64) -> f64 {
+    let low = value.to_u64()
+    let a = linear(low)
+    if low == 255 || low.to_f64() == value { return a }
+    a + (linear(low + 1) - a) * (value - low.to_f64())
+}
+
+priv fn root(x: f64) -> f64 {
+    let scaled = x * 4096.0
+    let low = scaled.to_u64().to_f64()
+    if low < 8.0 { return std.f64.cbrt(x) }
+    let a = std.f64.cbrt(low / 4096.0)
+    let b = std.f64.cbrt((low + 1.0) / 4096.0)
+    a + (b - a) * (scaled - low)
+}
+
+priv fn blended(value: u8, alpha: f64, background: f64) -> f64 {
+    channel((value.to_f64() * alpha + background * (255.0 - alpha)) / 255.0)
+}
+
+@overflow(wrap)
+priv fn pattern(index: u32) -> u32 { index * 0x9e3779b1 }
+
+priv fn color(data: [u8], offset: u64, checker: bool) -> Color {
+    let alpha = data[offset + 3].to_f64()
+    let mask = pattern((offset / 4).to_u32())
+    let rb: f64 = if checker { 48.0 + 159.0 * ((mask >> 31) & 1).to_f64() } else { 255.0 }
+    let gb: f64 = if checker { 48.0 + 159.0 * ((mask >> 30) & 1).to_f64() } else { 255.0 }
+    let bb: f64 = if checker { 48.0 + 159.0 * ((mask >> 29) & 1).to_f64() } else { 255.0 }
+    let r = blended(data[offset], alpha, rb)
+    let g = blended(data[offset + 1], alpha, gb)
+    let b = blended(data[offset + 2], alpha, bb)
+    let l = root(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = root(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = root(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let light = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    let k: f64 = 1.206 / 1.03
+    let x = k * light - 0.206
+    Color { l, m, s, light: 0.5 * (x + std.f64.sqrt(x * x + 0.12 * k * light)) }
+}
+
+priv fn delta(a: Color, b: Color, threshold: f64) -> i32 {
+    let l = a.l - b.l
+    let m = a.m - b.m
+    let s = a.s - b.s
+    let light = a.light - b.light
+    let remaining = threshold - std.f64.abs(light)
+    if remaining >= 0.0 {
+        let da = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+        let db = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+        if da * da + db * db <= remaining * remaining { return 0 }
+    }
+    if light > 0.0 { -1 } else { 1 }
+}

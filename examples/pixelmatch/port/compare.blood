@@ -1,0 +1,88 @@
+// Pixelmatch 8.0.0. Adapted from Mapbox under ISC. See ../upstream/LICENSE.
+priv fn paint(mut output: [u8], offset: u64, colors: [u8], start: u64) {
+    output[offset] = colors[start]
+    output[offset + 1] = colors[start + 1]
+    output[offset + 2] = colors[start + 2]
+    output[offset + 3] = 255
+}
+
+priv fn gray(mut output: [u8], a: [u8], i: u64, alpha: f64) {
+    let luma = a[i].to_f64() * 0.29889531 + a[i + 1].to_f64() * 0.58662247 + a[i + 2].to_f64() * 0.11448223
+    let value = (255.0 + (luma - 255.0) * alpha * a[i + 3].to_f64() / 255.0).to_u8()
+    output[i] = value
+    output[i + 1] = value
+    output[i + 2] = value
+    output[i + 3] = 255
+}
+
+priv fn maximum(mask: [u8], width: u64, height: u64, n: u64) -> u32 {
+    let columns = Vec.filled<u32>(width, 0)
+    let highest: u32 = 0
+    for y in 0..height {
+        let sum: u32 = 0
+        for x in 0..width {
+            if y >= n { columns[x] -= mask[(y - n) * width + x].to_u32() }
+            columns[x] += mask[y * width + x].to_u32()
+            if x >= n { sum -= columns[x - n] }
+            sum += columns[x]
+            if sum > highest { highest = sum }
+        }
+    }
+    highest
+}
+
+/// Pixels are RGBA8. Palette holds diff, alternate and AA triples. An empty output counts only.
+@export("compare_rgba")
+pub fn compare_rgba(a: [u8], b: [u8], mut output: [u8], width: u32, height: u32,
+                    threshold: f64, alpha: f64, flags: u32, palette: [u8],
+                    ignore: [u8], window: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let n = w * h
+    assert(n <= 0xffffffff && a.len() == n * 4 && b.len() == a.len())
+    assert(output.len() == 0 || output.len() == a.len())
+    assert(palette.len() == 9 && (ignore.len() == 0 || ignore.len() == n))
+    assert(threshold >= 0.0 && threshold <= 1.0 && alpha >= 0.0 && alpha <= 1.0)
+    let count_aa = (flags & 1) != 0
+    let mask_only = (flags & 2) != 0
+    let checker = (flags & 4) != 0
+    let draw = output.len() != 0
+    let mask_length: u64 = if window > 0 { n } else { 0 }
+    let mask = Vec.filled<u8>(mask_length, 0)
+    let count: u32 = 0
+    for i in 0..n {
+        let p = 4 * i
+        let ignored = ignore.len() != 0 && ignore[i] != 0
+        let sign = if ignored || same(a, p, b, p) {
+            0
+        } else {
+            delta(color(a, p, checker), color(b, p, checker), threshold)
+        }
+        if sign == 0 {
+            if draw && !mask_only { gray(mut output, a, p, alpha) }
+        } else if !count_aa && (antialiased(a, b, i, w, h) || antialiased(b, a, i, w, h)) {
+            if draw && !mask_only { paint(mut output, p, palette, 6) }
+        } else {
+            if draw {
+                let offset: u64 = if sign < 0 { 3 } else { 0 }
+                paint(mut output, p, palette, offset)
+            }
+            if window > 0 { mask[i] = 1 }
+            count += 1
+        }
+    }
+    if window > 0 && count > 0 {
+        return maximum(mask, w, h, std.num.min(window.to_u64(), std.num.min(w, h)))
+    }
+    count
+}
+
+test "different opaque pixels change both the count and RGBA" {
+    let a: Vec<u8> = [0, 0, 0, 255]
+    let b: Vec<u8> = [255, 255, 255, 255]
+    let output: Vec<u8> = [0, 0, 0, 0]
+    let palette: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 255, 0]
+    let ignore: Vec<u8> = []
+    assert(compare_rgba(a, b, mut output, 1, 1, 0.1, 0.1, 4, palette, ignore, 0) == 1)
+    assert(output[0] == 255 && output[1] == 0 && output[2] == 0 && output[3] == 255)
+}

@@ -1,0 +1,10 @@
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        let count: u64 = 0
+        for byte in input.view_of() {
+            if byte == 10 { count += 1 }
+        }
+        std.sys.Stdio.write_out("$count\n")?
+    }
+}

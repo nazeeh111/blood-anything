@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "protocol": "json",
+  "original": [
+    "node",
+    "workload.mjs",
+    "original"
+  ],
+  "sources": [
+    "upstream/leven.mjs"
+  ],
+  "cases": [
+    {
+      "left": "kitten",
+      "right": "sitting"
+    },
+    {
+      "left": "",
+      "right": ""
+    },
+    {
+      "left": "🚀",
+      "right": ""
+    },
+    {
+      "left": "a\u0000b",
+      "right": "a\nb"
+    },
+    {
+      "left": "á",
+      "right": "á"
+    },
+    {
+      "left": "雪",
+      "right": "A"
+    }
+  ],
+  "fresh": 8,
+  "seed": 818,
+  "domain": {
+    "type": "object",
+    "fields": {
+      "left": {
+        "type": "text",
+        "min": 0,
+        "max": 32
+      },
+      "right": {
+        "type": "text",
+        "min": 0,
+        "max": 32
+      }
+    }
+  },
+  "timeout": 120,
+  "benchmark": [
+    {
+      "label": "empty",
+      "input": {
+        "left": "",
+        "right": ""
+      }
+    },
+    {
+      "label": "6 × 1",
+      "input": {
+        "left": "kitten",
+        "right": "sitting",
+        "repeat": 1
+      }
+    },
+    {
+      "label": "6 × 1000",
+      "input": {
+        "left": "kitten",
+        "right": "sitting",
+        "repeat": 1000
+      }
+    },
+    {
+      "label": "6 × 100000",
+      "input": {
+        "left": "kitten",
+        "right": "sitting",
+        "repeat": 100000
+      }
+    }
+  ],
+  "workload": {
+    "left": "kitten",
+    "right": "sitting",
+    "repeat": 100000
+  },
+  "regressions": "regressions/js",
+  "port": {
+    "kind": "library",
+    "dir": "port",
+    "entry": "distance",
+    "node": true,
+    "adapters": {
+      "native": [
+        "node",
+        "workload.mjs",
+        "port"
+      ],
+      "wasm": [
+        "node",
+        "workload.mjs",
+        "port"
+      ]
+    }
+  }
+}

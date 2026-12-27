@@ -1,0 +1,6 @@
+Package {
+    name: "distance"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["distance"] }
+}

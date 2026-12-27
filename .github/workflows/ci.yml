@@ -1,0 +1,65 @@
+name: Migration checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9
+        with:
+          version: "0.11.20"
+          enable-cache: false
+      - name: Check the deterministic engine and evidence
+        run: |
+          python3 -m unittest discover -s tests
+          python3 scripts/audit.py
+          python3 scripts/check_docs.py
+          node scripts/check_demo.mjs
+      - name: Install a pinned compiler and linker in runner scratch
+        run: |
+          python3 scripts/toolchain.py --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+      - name: Expose the Blood compiler
+        run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
+      - name: Compile real callers and replay both targets
+        run: |
+          ./bin/blood-anything doctor
+          (cd examples/pixelmatch/port && blood test && blood lint)
+          (cd examples/distance/port && blood test && blood lint)
+          python3 scripts/abi.py
+          python3 scripts/lifts.py
+          (cd examples/boundary/port && blood test && blood lint)
+          ./bin/blood-anything verify --plan examples/cli/blood-anything.json
+          ./bin/blood-anything verify --plan examples/distance/blood-anything.json
+          ./bin/blood-anything verify --plan examples/distance/leven.json
+          python3 scripts/pixelmatch.py --out "$RUNNER_TEMP/replay"
+          python3 scripts/demo.py "$RUNNER_TEMP/replay" --out "$RUNNER_TEMP/replay.html"
+          node scripts/check_demo.mjs "$RUNNER_TEMP/replay.html"
+      - name: Run upstream tests without modifying the oracle
+        run: |
+          bundle=$(python3 -c 'import json,os; print(os.environ["RUNNER_TEMP"] + "/replay/" + json.load(open(os.environ["RUNNER_TEMP"] + "/replay/replay.json"))["fixed"]["directory"])')
+          python3 scripts/upstream.py --cache "$RUNNER_TEMP/upstreams" --bundle "$bundle"
+      - name: Exercise the actual release packages offline
+        run: python3 scripts/release.py --full --out "$RUNNER_TEMP/local-release"

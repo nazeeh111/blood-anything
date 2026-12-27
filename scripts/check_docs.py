@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Fail when a local documentation link, version or public interface drifts."""
+from html.parser import HTMLParser
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tomllib
+from urllib.parse import unquote, urlsplit
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"src"))
+from blood_anything import __version__
+from blood_anything.cli import parser
+
+
+def check(test, message):
+    if not test:
+        raise ValueError(message)
+
+
+def slug(text):
+    return re.sub(r"[^\w -]", "", text.lower()).replace(" ", "-")
+
+
+def links():
+    files = list(ROOT.glob("*.md")) + list((ROOT/"docs").glob("*.md"))
+    files += [ROOT/"llms.txt", ROOT/"examples/pixelmatch/SCOPE.md"]
+    count = 0
+    for doc in files:
+        body = doc.read_text()
+        for href in re.findall(r"\]\(([^() \n]+)\)", body):
+            parsed = urlsplit(href)
+            if parsed.scheme == "https":
+                continue
+            check(not parsed.scheme and not parsed.netloc, f"unexpected link {href}")
+            path = (doc.parent/unquote(parsed.path)).resolve() if parsed.path else doc
+            check(path.is_relative_to(ROOT) and path.exists(), f"{doc.name} missing {href}")
+            if parsed.fragment:
+                headings = re.findall(r"^#+\s+([^\n]+)",path.read_text(),re.M)
+                check(unquote(parsed.fragment) in [slug(h) for h in headings], f"{doc.name} missing #{parsed.fragment}")
+            count += 1
+    return count
+
+
+class Elements(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+        self.links = set()
+
+    def handle_starttag(self, tag, attrs):
+        for k,v in attrs:
+            if k == "id":
+                check(v not in self.ids,"duplicate HTML id "+v)
+                self.ids.add(v)
+            if k in ("href", "src"):
+                check(v.startswith("#"), "external browser resource")
+                self.links.add(v[1:])
+
+
+if __name__=="__main__":
+    py=tomllib.loads((ROOT/"pyproject.toml").read_text())["project"]
+    npm=json.loads((ROOT/"package.json").read_text())
+    check(py["version"] == npm["version"] == __version__, "version mismatch")
+    check(set(py["scripts"]) == set(npm["bin"]) == {"blood-anything"}, "launcher drift")
+    html=(ROOT / "src/blood_anything/demo.html").read_text()
+    check("@@STYLE@@" not in html and "<script type=\"module\">" in html, "unbuilt demo")
+    page=Elements()
+    page.feed(html)
+    check(page.links <= page.ids,"unresolved DOM references")
+    names=re.findall(r'\b(?:byId|text)\("([a-zA-Z0-9]+)"\s*[,)]', (ROOT/"demo/client.js").read_text())
+    check(set(names) <= page.ids, "missing demo controls")
+    for asset in (ROOT/"docs/assets").glob("*.svg"):
+        ET.parse(asset)
+    print(f"Checked {links()} local links, {len(page.ids)} demo elements, SVGs and version {__version__}")

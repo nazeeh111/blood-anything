@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "original": ["python3", "tasks.py"],
+  "timeout": 360,
+  "port": {
+    "kind": "library",
+    "entry": "boundary",
+    "dir": "port",
+    "calls": 1,
+    "adapters": {"native": ["python3", "caller.py", "group"]}
+  }
+}

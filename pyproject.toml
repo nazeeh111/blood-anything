@@ -1,0 +1,26 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "blood-anything-cli"
+version = "0.1.0"
+description = "Profile a workload, port a slice to Blood and replay it across native and WebAssembly."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["blood", "migration", "differential-testing", "profiling", "wasm"]
+
+[project.urls]
+Repository = "https://github.com/nazeeh111/blood-anything"
+Documentation = "https://github.com/nazeeh111/blood-anything/tree/main/docs"
+Issues = "https://github.com/nazeeh111/blood-anything/issues"
+
+[project.scripts]
+blood-anything = "blood_anything.cli:main"
+
+[tool.uv.build-backend]
+module-name = "blood_anything"
+source-include = ["bin/blood-anything", "package.json", "demo/**", "evidence/**", "tests/**", "docs/**", "examples/**", "scripts/**", "THIRD_PARTY.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "llms.txt"]
+source-exclude = ["**/.blood-anything", "**/.blood-anything/**", "**/.blood", "**/.blood/**", "**/__pycache__", "**/*.pyc", "**/.b2-*/**", "**/.DS_Store"]

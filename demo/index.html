@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Try a real JavaScript to Blood migration offline. Catch and repair a Pixelmatch port that returns the right count and writes the wrong image.">
+<meta name="theme-color" content="#171719">
+<title>Blood Anything · Pixelmatch replay</title>
+<style>
+@font-face{font-family:Public Sans;font-weight:400;src:url(data:font/woff2;base64,@@REGULAR@@)}
+@font-face{font-family:Public Sans;font-weight:600;src:url(data:font/woff2;base64,@@SEMIBOLD@@)}
+@@STYLE@@
+</style>
+</head>
+<body>
+<svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 32 32"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M8 2h12v4h4v4h-4v4h4v4h4v8h-4v4H4V18h4v-4H4V6h4zM12 8v6h4V8zm0 12v4h8v-4z"/><path fill="#ff6b78" stroke="none" d="M26 2h6v6h-6z"/></symbol>
+  <symbol id="grid" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z"/></symbol>
+  <symbol id="source" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/></symbol>
+  <symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M4 16v5h16v-5M12 3v13m-5-5 5 5 5-5"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="isolate" viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/></symbol>
+  <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+</svg>
+<aside>
+  <svg class="logo" aria-hidden="true"><use href="#mark"/></svg>
+  <nav aria-label="Replay tools">
+    <a href="#viewer" aria-label="Compare images" title="Compare images"><svg><use href="#grid"/></svg></a>
+    <a href="#patch" aria-label="Inspect repair" title="Inspect repair"><svg><use href="#source"/></svg></a>
+    <button id="reset" aria-label="Reset replay" title="Reset replay"><svg><use href="#history"/></svg></button>
+  </nav>
+</aside>
+<header>
+  <strong>Blood Anything</strong><span class="slash">/</span>Pixelmatch
+  <div class="right"><span>Runs offline</span><button class="quiet" id="save"><svg><use href="#down"/></svg>Save case</button></div>
+</header>
+<main id="viewer">
+  <div class="heading">
+    <div aria-live="polite">
+      <h1 id="headline">Loading both implementations…</h1>
+      <p id="summary">Starting Pixelmatch and the compiled Blood modules.</p>
+    </div>
+    <div class="actions">
+      <button id="shrink" class="quiet"><svg><use href="#isolate"/></svg><span>Isolate one pixel</span></button>
+      <button id="switch"><span>Apply fix</span><svg><use href="#arrow"/></svg></button>
+    </div>
+  </div>
+  <div class="tabs" role="group" aria-label="Inspect">
+    <button data-view="outputs" aria-pressed="true">Diff images</button>
+    <button data-view="inputs" aria-pressed="false">Source images</button>
+    <button data-view="bytes" aria-pressed="false">Raw bytes</button>
+    <span class="right" id="size"></span>
+  </div>
+  <section class="matrix" aria-label="Live comparison">
+    <figure>
+      <figcaption><strong id="name0">JavaScript</strong><span id="stat0">Pixelmatch 8</span></figcaption>
+      <div class="stage"><canvas id="left" role="img" aria-label="Reference diff"></canvas><pre hidden></pre></div>
+    </figure>
+    <figure>
+      <figcaption><strong id="name1">Blood</strong><span id="stat1">WebAssembly</span></figcaption>
+      <div class="stage"><canvas id="right" role="img" aria-label="Port diff"></canvas><pre hidden></pre></div>
+    </figure>
+    <section class="inspector">
+      <h2>Caller observations</h2>
+      <dl>
+        <div><dt>Returned count</dt><dd id="counts"></dd></div>
+        <div><dt>Different bytes</dt><dd id="diff"></dd></div>
+      </dl>
+      <div class="pixel"><label for="pixel">Inspect pixel</label><output id="coord" for="pixel"></output></div>
+      <input type="range" id="pixel" min="0" value="0" step="1" aria-describedby="coord">
+      <table aria-label="Selected output bytes">
+        <thead><tr><th>RGBA</th><th>Original</th><th>Port</th></tr></thead>
+        <tbody id="channels"></tbody>
+      </table>
+      <p id="finding" role="status"></p>
+    </section>
+  </section>
+  <section id="patch">
+    <article>
+      <h2>Repair the channel order</h2>
+      <p>The broken port swaps red and blue when it paints a difference. The return value never sees the mistake.</p>
+      <pre class="code"><code><span class="minus">− output[offset] = colors[start + 2]</span>
+<span class="plus">+ output[offset] = colors[start]</span>
+<span class="minus">− output[offset + 2] = colors[start]</span>
+<span class="plus">+ output[offset + 2] = colors[start + 2]</span></code></pre>
+    </article>
+    <article>
+      <h2>Replay the regression</h2>
+      <p id="reducer"></p>
+      <div class="command"><code id="command">python3 scripts/pixelmatch.py --out replay</code><button id="copy" aria-label="Copy command" title="Copy command"><svg><use href="#copy-icon"/></svg></button></div>
+      <p id="copyStatus" role="status">Run from the repository with Blood, Node and wasm-ld installed.</p>
+    </article>
+  </section>
+  <footer>
+    <p>Pixelmatch 8.0.0 · Blood @@VERSION@@ · This sample checks a count and a buffer. It cannot establish general equivalence.</p>
+    <details><summary>Sources and licenses</summary><pre>@@NOTICES@@</pre></details>
+  </footer>
+</main>
+<noscript>Enable JavaScript and WebAssembly to run this offline comparison.</noscript>
+<script type="module">
+const dataset = @@DATA@@;
+const reference = (() => {
+@@UPSTREAM@@
+return pixelmatch;
+})();
+@@WEB@@
+@@ADAPTER@@
+@@CLIENT@@
+</script>
+</body>
+</html>

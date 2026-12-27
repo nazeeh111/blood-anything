@@ -1,0 +1,16 @@
+priv fn score(x: u32) -> u32 { x * 2 % 1777 }
+
+@export("twice")
+pub fn twice(x: u32) -> u32 { score(x) }
+
+@export("work")
+pub fn work(count: u32) -> u32 {
+    let total: u32 = 0
+    for i in 0..count { total += score(i) }
+    total
+}
+
+test "both boundaries compute the same score" {
+    assert(twice(1111) == 445)
+    assert(work(150000) == 133085076)
+}

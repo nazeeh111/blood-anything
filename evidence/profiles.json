@@ -1,0 +1,66 @@
+{
+  "workload": "def twice(x):\n    return x * 2 % 1777\n\ndef work():\n    total = 0\n    for i in range(150000):\n        total += twice(i)\n    return total\n\nprint(work())\n",
+  "python": "3.14.7",
+  "runs": {
+    "blood-anything": {
+      "version": "blood-anything 0.1.0",
+      "status": 0,
+      "arguments": [
+        "profile",
+        "--json",
+        "--",
+        "python3",
+        "tasks.py"
+      ],
+      "wall_ns": 15670564000,
+      "entry_sha256": "63195d3850b44ad63695f990b07efbe7f17ea6d2b5c1f2120a44b1e4371bf327",
+      "stdout": "{\"assumptions\":{\"boundary_us\":1.0,\"kernel_speedup\":4.0},\"candidates\":[{\"boundary_ms\":0.001,\"ceiling\":1.8087847796031542,\"crossings\":1,\"estimated_lines\":7,\"internal_calls\":150000,\"members\":[\"tasks.py:1:twice\",\"tasks.py:4:work\"],\"modeled_speedup\":1.504566823430343,\"priority\":2902.672553571429,\"risks\":[],\"self_ms\":4515.26975,\"share\":0.44714262787007797},{\"boundary_ms\":150.0,\"ceiling\":1.2511134310481382,\"crossings\":150000,\"estimated_lines\":2,\"internal_calls\":0,\"members\":[\"tasks.py:1:twice\"],\"modeled_speedup\":1.1569783906367743,\"priority\":1352.0723203124999,\"risks\":[],\"self_ms\":2026.799935,\"share\":0.20071196169460376},{\"boundary_ms\":150.001,\"ceiling\":1.3270179067993462,\"crossings\":150001,\"estimated_lines\":5,\"internal_calls\":0,\"members\":[\"tasks.py:4:work\"],\"modeled_speedup\":1.204773628197566,\"priority\":1240.735923795181,\"risks\":[\"calls outside the group\"],\"self_ms\":2488.4698150000004,\"share\":0.24643066617547418}],\"edge_unit\":\"calls\",\"edges\":[{\"callee\":\"tasks.py:1:twice\",\"caller\":\"tasks.py:4:work\",\"weight\":150000}],\"inventory\":{\"files\":{\"tasks.py\":{\"effects\":[],\"imports\":[],\"language\":\"Python\",\"lines\":10,\"local\":[],\"spans\":{\"1\":2,\"4\":5}}},\"languages\":{\"Python\":1},\"skipped\":[]},\"method\":\"cProfile\",\"metrics\":{\"cpu_ns\":192989000,\"decode_ns\":43539792,\"encode_ns\":12833,\"input_bytes\":0,\"max_rss_bytes\":17973248,\"output_bytes\":10,\"wall_ns\":10098052542},\"modeled_total_ms\":10098.052542,\"nodes\":{\"tasks.py:1:twice\":{\"calls\":150000,\"file\":\"tasks.py\",\"inclusive_ms\":2026.799935,\"line\":1,\"ms\":2026.799935,\"name\":\"twice\"},\"tasks.py:4:work\":{\"calls\":1,\"file\":\"tasks.py\",\"inclusive_ms\":4515.2697499999995,\"line\":4,\"ms\":2488.4698150000004,\"name\":\"work\"}},\"notes\":[\"Model only. Self time is exclusive. Profile overhead and startup affect the estimate.\"],\"profile_ms\":4538.511167000001}\n",
+      "stderr": ""
+    },
+    "rust-anything": {
+      "version": "rust-anything 6.4.1",
+      "status": 0,
+      "arguments": [
+        "profile",
+        ".",
+        "--json",
+        "--",
+        "python3",
+        "tasks.py"
+      ],
+      "wall_ns": 7889563083,
+      "entry_sha256": "12c43f3942a295df4cc57b6b13773e5ec8799157b16030db3765f723f817aa4b",
+      "stdout": "{\n  \"schema\": \"rust-anything/profile@1\",\n  \"language\": \"python\",\n  \"command\": [\n    \"python3\",\n    \"tasks.py\"\n  ],\n  \"total_ms\": 5239.833333,\n  \"repo_pct\": 78.67790246373472,\n  \"hot\": [\n    {\n      \"name\": \"<module>\",\n      \"file\": \"tasks.py\",\n      \"line\": 1,\n      \"unit\": \"tasks.py\",\n      \"exported\": false,\n      \"self_ms\": 0.035418000000000005,\n      \"total_ms\": 4122.600209000001,\n      \"total_pct\": 78.67807899606721,\n      \"calls\": 1,\n      \"ns_per_call\": 4122600209.000001,\n      \"callers\": [],\n      \"above\": [],\n      \"advice\": \"The file's top level: nothing calls it and there is nothing to port. See the functions it calls.\",\n      \"portable\": true,\n      \"params\": [],\n      \"ceiling\": 4.69\n    },\n    {\n      \"name\": \"work\",\n      \"file\": \"tasks.py\",\n      \"line\": 4,\n      \"unit\": \"tasks.py\",\n      \"exported\": true,\n      \"self_ms\": 2655.640444,\n      \"total_ms\": 4122.555541000001,\n      \"total_pct\": 78.67722652620488,\n      \"calls\": 1,\n      \"ns_per_call\": 4122555541.0000005,\n      \"callers\": [\n        {\n          \"name\": \"<module>\",\n          \"file\": \"tasks.py\",\n          \"line\": 1,\n          \"ms\": 4122.555541000001,\n          \"calls\": 1\n        }\n      ],\n      \"above\": [\n        {\n          \"name\": \"<module>\",\n          \"file\": \"tasks.py\",\n          \"line\": 1\n        }\n      ],\n      \"advice\": \"Hot and exported by `tasks.py`: port it (`rust-anything bridge <workload> tasks.py`), then check `rust-anything bench <workload>/rust/tasks-rs`.\",\n      \"portable\": true,\n      \"params\": [],\n      \"ceiling\": 4.69\n    },\n    {\n      \"name\": \"twice\",\n      \"file\": \"tasks.py\",\n      \"line\": 1,\n      \"unit\": \"tasks.py\",\n      \"exported\": true,\n      \"self_ms\": 1466.915097,\n      \"total_ms\": 1466.915097,\n      \"total_pct\": 27.995453362256782,\n      \"calls\": 150000,\n      \"ns_per_call\": 9779.43398,\n      \"callers\": [\n        {\n          \"name\": \"work\",\n          \"file\": \"tasks.py\",\n          \"line\": 4,\n          \"ms\": 1466.915097,\n          \"calls\": 150000\n        }\n      ],\n      \"above\": [\n        {\n          \"name\": \"<module>\",\n          \"file\": \"tasks.py\",\n          \"line\": 1\n        },\n        {\n          \"name\": \"work\",\n          \"file\": \"tasks.py\",\n          \"line\": 4\n        }\n      ],\n      \"advice\": \"Called in a loop by `work` (tasks.py:4, 150000 calls): a call per item would cost more than the work. Batch it, keeping the items in Rust and using all cores: `rust-anything bridge <workload> tasks.py --batch twice:x`, then prepare the items once in a `TwiceIndex` in port.rs. Better still, port `work` with it.\",\n      \"portable\": true,\n      \"params\": [\n        \"x\"\n      ],\n      \"batch\": \"twice:x\",\n      \"ceiling\": 1.39\n    }\n  ],\n  \"nesting\": {\n    \"status\": \"complete\"\n  }\n}\n",
+      "stderr": "133085076\n"
+    },
+    "agnogad": {
+      "version": "blood-anything 0.5.0",
+      "status": 1,
+      "arguments": [
+        "profile",
+        ".",
+        "--cmd",
+        "python3 tasks.py",
+        "--json"
+      ],
+      "wall_ns": 8256065084,
+      "entry_sha256": "db5ef2878c6264c40374ca731b9188b7d2c5a899f76950e8562e36c8bbd8c87d",
+      "stdout": "",
+      "stderr": "error: python did not produce a profile (exit 1): No such file or directory (os error 2)\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n    for (file, line, fn), (cc, nc, tt, ct, callers) in prof.getstats():\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: too many values to unpack (expected 2)\n\n"
+    },
+    "vincentkoc": {
+      "version": "0.2.0",
+      "status": 0,
+      "arguments": [
+        "worth-it",
+        ".",
+        "tasks.py",
+        "--json"
+      ],
+      "wall_ns": 15392656333,
+      "entry_sha256": "7d7f0ee5d00575411274f435715be16e94e78b220eff9e49053b293aa415b6f0",
+      "stdout": "{\"status\":\"OK\",\"workload_seconds\":4.534869291999712,\"functions\":[],\"note\":\"Inclusive times overlap. Each ceiling assumes this function and its callees cost zero. No native speedup was measured.\",\"omitted\":0,\"review\":null,\"runtime\":\"python\",\"skipped\":[{\"path\":\"tasks.py\",\"reason\":\"Cannot find package '@vscode/tree-sitter-wasm' imported from <checkout>/.lab/refs/vincentkoc/cli/syntax.mjs\"}]}\n",
+      "stderr": ""
+    }
+  }
+}

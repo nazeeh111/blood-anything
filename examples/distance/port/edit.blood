@@ -1,0 +1,47 @@
+// Port of TheAlgorithms/Python and sindresorhus/leven. See upstream/ for MIT notices.
+// Match Python code points (UTF-32LE) or JavaScript code units (UTF-16LE).
+@export("distance")
+pub fn distance(left: [u8], right: [u8], stride: u32) -> u32 {
+    assert(stride == 2 || stride == 4)
+    let step = stride.to_u64()
+    assert(left.len() % step == 0 && right.len() % step == 0)
+    if left.len() < right.len() { return edit(right, left, step) }
+    edit(left, right, step)
+}
+
+priv fn equal(a: [u8], b: [u8], x: u64, y: u64, step: u64) -> bool {
+    for k in 0..step {
+        if a[x + k] != b[y + k] { return false }
+    }
+    true
+}
+
+priv fn edit(a: [u8], b: [u8], step: u64) -> u32 {
+    let rows = a.len() / step
+    let cols = b.len() / step
+    if cols == 0 { return rows.to_u32() }
+    let row = Vec.with_capacity<u32>(cols + 1)
+    for j in 0..=cols { row.push(j.to_u32()) }
+    for i in 0..rows {
+        let diagonal = row[0]
+        row[0] = (i + 1).to_u32()
+        for j in 0..cols {
+            let above = row[j + 1]
+            let change = if equal(a, b, i * step, j * step, step) {
+                diagonal
+            } else {
+                diagonal + 1
+            }
+            row[j + 1] = std.num.min(change, std.num.min(above, row[j]) + 1)
+            diagonal = above
+        }
+    }
+    row[cols]
+}
+
+test "the same emoji occupies two JS code units and one Python code point" {
+    let emoji: Vec<u8> = [61, 216, 0, 222]
+    let empty: Vec<u8> = []
+    assert(distance(emoji, empty, 2) == 2)
+    assert(distance(emoji, empty, 4) == 1)
+}

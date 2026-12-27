@@ -1,0 +1,34 @@
+{
+  "data": {
+    "expected": {
+      "exit": 0,
+      "files": {},
+      "stderr": "",
+      "stdout": {
+        "height": 1,
+        "mutations": {
+          "output": [
+            255,
+            0,
+            0,
+            255
+          ]
+        },
+        "return": 1,
+        "width": 1
+      }
+    },
+    "input": {
+      "rows": [
+        [
+          [
+            0,
+            511589727
+          ]
+        ]
+      ]
+    },
+    "protocol": "json"
+  },
+  "sha256": "984aa52570d8bf25adf3bfffd5f0c421be0f41685f033e5c9ce83de0ccb34537"
+}

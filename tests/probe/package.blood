@@ -1,0 +1,1 @@
+Package { name: "trial", caps: [], ffi: Ffi { symbols: ["points", "tally", "echo_u32", "echo_i64", "echo_u64", "echo_f64", "negate"] } }

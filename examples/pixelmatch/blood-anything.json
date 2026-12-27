@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "original": [
+    "node",
+    "workload.mjs",
+    "original"
+  ],
+  "protocol": "json",
+  "sources": [
+    "upstream/pixelmatch.mjs"
+  ],
+  "timeout": 120,
+  "cases": "images.jsonl",
+  "fresh": 10,
+  "seed": 2026,
+  "domain": {
+    "type": "object",
+    "fields": {
+      "pixels": {
+        "type": "list",
+        "min": 1,
+        "max": 33,
+        "items": {
+          "type": "tuple",
+          "items": [
+            {
+              "type": "int",
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "type": "int",
+              "min": 0,
+              "max": 4294967295
+            }
+          ]
+        }
+      }
+    }
+  },
+  "port": {
+    "kind": "library",
+    "dir": "port",
+    "entry": "pixels",
+    "node": true,
+    "sources": [
+      "bridge.mjs"
+    ],
+    "adapters": {
+      "native": [
+        "node",
+        "workload.mjs",
+        "port"
+      ],
+      "wasm": [
+        "node",
+        "workload.mjs",
+        "port"
+      ]
+    }
+  }
+}

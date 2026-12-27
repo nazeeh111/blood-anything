@@ -1,0 +1,34 @@
+{
+  "name": "@nazeeh111/blood-anything",
+  "version": "0.1.0",
+  "description": "Find what to port to Blood. Catch behavior changes. Measure native and Wasm from the caller.",
+  "keywords": [
+    "blood",
+    "blood-lang",
+    "migration",
+    "wasm",
+    "differential-testing",
+    "benchmark",
+    "coding-agents"
+  ],
+  "license": "MIT",
+  "bin": {
+    "blood-anything": "bin/blood-anything"
+  },
+  "files": [
+    "bin/blood-anything",
+    "src/blood_anything",
+    "THIRD_PARTY.md"
+  ],
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nazeeh111/blood-anything.git"
+  },
+  "homepage": "https://github.com/nazeeh111/blood-anything#readme",
+  "bugs": {
+    "url": "https://github.com/nazeeh111/blood-anything/issues"
+  }
+}

@@ -1,0 +1,5 @@
+**/__pycache__/
+**/*.pyc
+**/.blood-anything/
+**/.blood/
+**/.DS_Store

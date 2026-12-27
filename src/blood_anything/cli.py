@@ -1,0 +1,234 @@
+"""Human and machine interfaces to the same experiment."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import shutil
+import sys
+
+from . import __version__
+from .build import build, compiler_info
+from .command import compare, go, install_skill, recommendations, run
+from .core import (LIMIT, STATE, Problem, b64, load, open_seal, require, state, un64, wire)
+from .profile import profile
+from .session import Failure, Session
+
+
+def compiler_path(value):
+    return str(Path(value).absolute()) if "/" in value else value
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="blood-anything", allow_abbrev=False,
+        description="Find the boundary. Port to Blood. Check what the caller sees.",
+        epilog="Start here: blood-anything go -- python3 workload.py")
+    p.add_argument("-V", "--version", action="version", version=f"blood-anything {__version__}")
+    sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND")
+
+    def command(name, help):
+        cmd = sub.add_parser(name, description=help, help=help, allow_abbrev=False)
+        cmd.add_argument("--json", action="store_true", help="emit machine-readable evidence")
+        return cmd
+
+    for name, desc in [("go","profile a workload and prepare a migration. Re-run to test the port"),
+                       ("profile","measure a workload without creating a migration"),
+                       ("compare","compare two commands separated by ::: without a compiler")]:
+        a = command(name, desc)
+        a.add_argument("--timeout", type=float, help="seconds per invocation")
+        group = a.add_mutually_exclusive_group()
+        group.add_argument("--cases", help="JSONL, one JSON input per process")
+        group.add_argument("--stdin", help="file containing exact input bytes")
+        if name != "compare":
+            a.add_argument("--kernel", default=4.0, type=float, help="modeled kernel speedup (4)")
+            a.add_argument("--boundary-us", default=1.0, type=float, help="modeled time per crossing (1 µs)")
+            a.add_argument("--plain", action="store_true", help="disable runtime profiler")
+        if name == "go":
+            a.add_argument("--profile-only", action="store_true", help="do not run a configured port")
+        if name == "compare":
+            a.add_argument("--allow", action="append", type=int, help="allowed application exit, repeatable")
+            a.add_argument("--budget", type=int, default=40, help="maximum shrink probes")
+        if name != "profile":
+            a.add_argument("--pairs", default=0, type=int, help="also benchmark N pairs once the port passes")
+        a.add_argument("workload", nargs=argparse.REMAINDER, metavar="-- WORKLOAD")
+
+    for name, desc in [("record","freeze stable original observations"),
+                       ("verify","build and test recordings, regressions and fresh inputs"),
+                       ("bench","verify, then time whole processes in alternating order"),
+                       ("audit","check the last local evidence against sources and artifacts"),
+                       ("run","run one stdin request through original, shadow or port")]:
+        a = command(name, desc)
+        a.add_argument("--plan", type=Path, help="manifest path (defaults to blood-anything.json)")
+        if name == "record":
+            a.add_argument("--refresh", action="store_true", help="archive and replace the previous baseline")
+        if name in ("verify", "bench"):
+            a.add_argument("--seed", type=int)
+            a.add_argument("--fresh", type=int, help="distinct generated cases, using the plan domain")
+            a.add_argument("--budget", type=int, default=40, help="maximum shrink probes")
+            a.add_argument("--compiler", type=compiler_path, default="blood", help="explicit compiler executable")
+        if name == "verify":
+            a.add_argument("--against", type=compiler_path, help="compare with another Blood executable using fresh stores")
+        if name == "bench":
+            a.add_argument("--pairs", type=int, default=11, help="pairs per size (11)")
+        if name == "run":
+            a.add_argument("--mode", choices=["original", "shadow", "blood"], default="original")
+            a.add_argument("--target", default="native")
+    a = command("lift", "port one bounded integer expression and verify it with the real compiler")
+    a.add_argument("source", help="Python or a single-function JS, TS, C, C++, Go or Rust source")
+    a.add_argument("function", help="function name")
+    a.add_argument("--target", choices=["native", "wasm", "both"],
+                   help="default wasm for JS/TS and native for other sources")
+    a.add_argument("--min", type=int, default=-16, help="inclusive lower input bound")
+    a.add_argument("--max", type=int, default=16, help="inclusive upper input bound")
+    a.add_argument("--out", default="lifted", help="new directory name and manifest stem")
+    a = command("build", "build a standalone program or reusable bindings into a new directory")
+    a.add_argument("directory")
+    a.add_argument("--entry", required=True, help="package for a library, main for an unnamespaced app")
+    a.add_argument("--out", required=True, type=Path)
+    a.add_argument("--target", choices=["app", "app-both", "native", "both"], default="native")
+    a.add_argument("--node", action="store_true", help="also compile a native Node-API binding")
+    a.add_argument("--compiler", type=compiler_path, default="blood")
+    a = command("skill", "install a project-local coding agent skill without editing agent configuration")
+    a.add_argument("agent", choices=["codex", "claude", "opencode"])
+    a = command("demo", "save the self-contained Pixelmatch replay for a browser")
+    a.add_argument("--out", type=Path, default=Path("blood-anything-demo.html"))
+    command("doctor", "check runtime and compiler availability")
+    return p
+
+
+def _profile_text(report):
+    assumptions = report["assumptions"]
+    intro = f"{report['method']} · {report['profile_ms']:.1f} ms · {len(report['inventory']['files'])} source files"
+    lines = [intro, f"Assuming {assumptions['kernel_speedup']:g}× kernel and {assumptions['boundary_us']:g} µs per crossing",
+             "", recommendations(report), "", *report["notes"]]
+    if report.get("plan") and not report.get("evidence"):
+        lines.append(f"\nPlan  {report['plan']}   ·   Agent task  {STATE}/TASK.md")
+        lines.append("Review the plan. Add a Blood port, then rerun this command or use blood-anything verify.")
+    if report.get("evidence"):
+        lines.append(_verdict(report["evidence"]))
+    return "\n".join(lines)
+
+
+def _verdict(data):
+    n = len(data["observations"])
+    lines = [f"Matched {n} inputs ({data['fresh']} generated) · {', '.join(data['targets'])}",
+             "Sampled agreement only. No claim for untested inputs or unobserved effects."]
+    if abi := data.get("build"):
+        lines += [f"{abi['compiler']['version']}   {data['directory']}"]
+    if bench := data.get("benchmark"):
+        if data.get("logical_cpus") and data.get("load_average", [0])[0] > data["logical_cpus"]:
+            lines.append("High host load at start. Repeat on a quiet host before switching.")
+        lines += ["", "Target    Input               Original      Port    Speedup   Median interval     Decision"]
+        for target, result in bench["results"].items():
+            for row in result["buckets"]:
+                bounds = row["interval"]
+                ci = f"[{bounds[0]:.2f}, {bounds[1]:.2f}]" if bounds else "too few pairs"
+                lines.append(f"{target:<9} {row['label'][:17]:<17} {row['original']['wall_ns']/1e6:8.2f} ms "
+                             f"{row['candidate']['wall_ns']/1e6:7.2f} ms {row['speedup']:6.2f}×   {ci:<18} {row['decision']}")
+            for low, high in result["first_winning_intervals"]:
+                lines.append(f"  {target} · first qualifying bucket after {low} was {high}")
+        lines.append(f"Fresh processes · lower bound must exceed {bench['min_speedup']:g}×. See --json for raw pairs and RSS.")
+    return "\n".join(lines)
+
+
+def dispatch(a):
+    root = Path.cwd()
+    if a.action in ("go", "profile", "compare"):
+        cmd = a.workload[1:] if a.workload[:1] == ["--"] else a.workload
+        require(cmd, f"usage: blood-anything {a.action} -- <workload>")
+        if a.action == "go":
+            report = go(a, cmd)
+            return report, _profile_text(report)
+        if a.action == "compare":
+            report = compare(a, cmd)
+            return report, _verdict(report)
+        session = Session(root, dict(version=1, original=cmd, protocol="json" if a.cases else "stdio",
+                                    cases=a.cases or [""]))
+        first = {"base64": b64(Path(a.stdin).read_bytes())} if a.stdin else session.cases[0]
+        report, _ = profile(cmd, root, first, session.protocol, plain=a.plain,
+                            timeout=a.timeout or 60, kernel=a.kernel, boundary_us=a.boundary_us)
+        return report, _profile_text(report)
+    if a.action == "lift":
+        from .lift import lift
+        manifest = lift(root, a.source, a.function, a.out, a.min, a.max, a.target)
+        data = Session.from_path(manifest).verify()
+        return data, (f"Port  {a.out}/port/port.blood · Plan  {manifest.name}\n" + _verdict(data) +
+                      f"\nNext  blood-anything audit --plan {manifest.name}")
+    if a.action == "skill":
+        data = install_skill(a.agent, root)
+        return data, "Verified " + data["file"]
+    if a.action == "demo":
+        from .core import ROOT, atomic
+        payload = (ROOT / "demo.html").read_bytes()
+        if not a.out.exists():
+            atomic(a.out, payload, new=True)
+        require(not a.out.is_symlink() and a.out.read_bytes() == payload,
+                "destination differs, choose a new --out")
+        return {"file": str(a.out.resolve())}, f"Open {a.out.resolve()} in a browser. Everything runs offline."
+    if a.action == "doctor":
+        data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc"]}
+        import os
+        data.update(python=sys.version.split()[0], wasm_linker=os.getenv("BLOOD_WASM_LD") or data["wasm-ld"])
+        if data["blood"]:
+            data["compiler"] = compiler_info()[1]["version"]
+        return data, "\n".join(f"{item:12} {path or 'not found'}" for item, path in data.items())
+    if a.action == "build":
+        options = dict(kind="app" if a.target.startswith("app") else "library", dir=a.directory, entry=a.entry,
+                       targets=["native", "wasm"] if a.target == "app-both" else ["native"],
+                       node=a.node, adapters={"native": [], "wasm": []} if a.target == "both" else {"native": []})
+        require(not a.node or options["kind"] == "library", "--node is for libraries")
+        out, abi = build(root, options, destination=a.out, compiler=a.compiler)
+        return abi, f"Built {a.target} · {out}\n" + "  ".join(abi["artifacts"])
+    session = Session.from_path(a.plan) if a.plan else Session(root)
+    if a.action == "run":
+        data = sys.stdin.buffer.read(LIMIT + 1)
+        result, incident = run(session, a.mode, a.target, data)
+        if incident:
+            from .core import save
+            save(session.work / "shadow.json", incident)
+            print("shadow differed, see " + str(session.work / "shadow.json"), file=sys.stderr)
+        sys.stdout.buffer.write(wire(result["stdout"]) + b"\n" if session.protocol == "json" else un64(result["stdout"]))
+        sys.stderr.buffer.write(un64(result["stderr"]))
+        raise SystemExit(result["exit"])
+    if a.action == "record":
+        data = session.record(refresh=a.refresh)
+        return data, f"Recorded {len(data['cases'])} stable inputs · {session.baseline}"
+    if a.action == "verify" and a.against:
+        from .matrix import compare_compilers
+        data = compare_compilers(session, a.against, a.compiler, seed=a.seed,
+                                 fresh=a.fresh, budget=a.budget)
+        old, new = data["runs"]
+        return data, (f"Matched {old['cases']} inputs on {', '.join(old['targets'])} with both compilers.\n"
+                      f"{old['compiler']['version']} → {new['compiler']['version']}\n"
+                      f"Sampled agreement only · {session.work / 'compilers.json'}")
+    if a.action == "audit":
+        data = session.audit()
+    else:
+        if a.action == "bench":
+            require(1 <= a.pairs <= 200, "choose 1..200 pairs")
+        data = session.verify(fresh=a.fresh, seed=a.seed, budget=a.budget,
+                              compiler=a.compiler, pairs=getattr(a, "pairs", 0))
+    return data, _verdict(data) + f"\nEvidence  {session.latest}"
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        result, message = dispatch(args)
+        print(wire(result).decode() if args.json else message)
+        return 0
+    except Failure as exc:
+        data = exc.report
+        reduced = data["reduced"]
+        diff = reduced["difference"]
+        message = (f"Mismatch · {data['target']} · {diff['path']}\n"
+                   f"Expected {str(diff['expected'])[:100]}, got {str(diff['actual'])[:100]}\n"
+                   f"Reduced {reduced['before_bytes']} → {reduced['after_bytes']} bytes · {data['regression']}")
+        print(wire(data).decode() if args.json else message, file=sys.stdout if args.json else sys.stderr)
+        return 1
+    except (Problem, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        print(wire({"status": "blocked", "reason": str(exc)}).decode() if args.json else f"Blocked · {exc}",
+              file=sys.stdout if args.json else sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("Interrupted. No new passing verdict.", file=sys.stderr)
+        return 130

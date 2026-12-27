@@ -1,0 +1,81 @@
+// Pixelmatch 8 anti-alias detector. Mapbox, ISC, see ../upstream/LICENSE.
+priv fn same(a: [u8], i: u64, b: [u8], j: u64) -> bool {
+    a[i] == b[j] && a[i + 1] == b[j + 1] &&
+        a[i + 2] == b[j + 2] && a[i + 3] == b[j + 3]
+}
+
+priv fn slope(image: [u8], x: u64, y: u64) -> f64 {
+    let a = image[x + 3].to_f64()
+    let b = image[y + 3].to_f64()
+    let dr = (image[x].to_f64() * a - image[y].to_f64() * b - 255.0 * (a - b)) / 255.0
+    let dg = (image[x + 1].to_f64() * a - image[y + 1].to_f64() * b - 255.0 * (a - b)) / 255.0
+    let db = (image[x + 2].to_f64() * a - image[y + 2].to_f64() * b - 255.0 * (a - b)) / 255.0
+    let brightness = dr * 0.29889531 + dg * 0.58662247 + db * 0.11448223
+    if brightness == 0.0 && a != b { return (a - b) / 2.0 }
+    brightness
+}
+
+@derive(Copy)
+priv struct Bounds {
+    priv left: u64
+    priv top: u64
+    priv right: u64
+    priv bottom: u64
+    priv border: u64
+}
+
+priv fn bounds(index: u64, width: u64, height: u64) -> Bounds {
+    let x = index % width
+    let y = index / width
+    let left = if x > 0 { x - 1 } else { 0 }
+    let top = if y > 0 { y - 1 } else { 0 }
+    let right = std.num.min(width - 1, x + 1)
+    let bottom = std.num.min(height - 1, y + 1)
+    let border: u64 = if left == x || top == y || right == x || bottom == y { 1 } else { 0 }
+    Bounds { left, top, right, bottom, border }
+}
+
+priv fn solid(data: [u8], index: u64, width: u64, height: u64) -> bool {
+    let box = bounds(index, width, height)
+    let matches = box.border
+    for x in box.left..=box.right {
+        for y in box.top..=box.bottom {
+            let i = y * width + x
+            if i != index && same(data, index * 4, data, i * 4) {
+                matches += 1
+                if matches > 2 { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn antialiased(a: [u8], b: [u8], index: u64, width: u64, height: u64) -> bool {
+    let box = bounds(index, width, height)
+    let matches = box.border
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    let darkest = index
+    let brightest = index
+    for x in box.left..=box.right {
+        for y in box.top..=box.bottom {
+            let i = y * width + x
+            if i != index {
+                let d = slope(a, index * 4, i * 4)
+                if d == 0.0 {
+                    matches += 1
+                    if matches > 2 { return false }
+                } else if d < low {
+                    low = d
+                    darkest = i
+                } else if d > high {
+                    high = d
+                    brightest = i
+                }
+            }
+        }
+    }
+    if low == 0.0 || high == 0.0 { return false }
+    (solid(a, darkest, width, height) && solid(b, darkest, width, height)) ||
+        (solid(a, brightest, width, height) && solid(b, brightest, width, height))
+}

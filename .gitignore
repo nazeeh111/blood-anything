@@ -1,0 +1,12 @@
+.lab/
+.stackplus-review/
+.blood-anything/
+.blood/
+dist/
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+
+.taste-skill/

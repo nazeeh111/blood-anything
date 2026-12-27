@@ -1,0 +1,128 @@
+{
+  "python/native": [
+    {
+      "label": "empty",
+      "pairs": 11,
+      "speedup": 0.530760953930801,
+      "interval": [
+        0.2207742781467524,
+        1.3774868506431204
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "8 × 1",
+      "pairs": 11,
+      "speedup": 0.4216058475589004,
+      "interval": [
+        0.22739424257880506,
+        2.0809739333457173
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "128 × 32",
+      "pairs": 11,
+      "speedup": 2.6849681695849283,
+      "interval": [
+        1.9023561874010233,
+        3.514407021707379
+      ],
+      "decision": "migrate"
+    },
+    {
+      "label": "384 × 16",
+      "pairs": 11,
+      "speedup": 8.964579153748806,
+      "interval": [
+        6.2538978849545135,
+        15.105990790373415
+      ],
+      "decision": "migrate"
+    }
+  ],
+  "leven/native": [
+    {
+      "label": "empty",
+      "pairs": 11,
+      "speedup": 0.7754147644459157,
+      "interval": [
+        0.428552161328185,
+        1.2662324369281057
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 1",
+      "pairs": 11,
+      "speedup": 0.8693811226674013,
+      "interval": [
+        0.5542626306968877,
+        1.1801032357960208
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 1000",
+      "pairs": 11,
+      "speedup": 1.014968317788752,
+      "interval": [
+        0.5813422766912762,
+        1.4040011563304882
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 100000",
+      "pairs": 11,
+      "speedup": 0.3458481327941138,
+      "interval": [
+        0.2762798492140707,
+        0.4503377407887776
+      ],
+      "decision": "keep"
+    }
+  ],
+  "leven/wasm": [
+    {
+      "label": "empty",
+      "pairs": 11,
+      "speedup": 0.7987173681473907,
+      "interval": [
+        0.43685823765308435,
+        1.1413932415469534
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 1",
+      "pairs": 11,
+      "speedup": 0.7896744909405441,
+      "interval": [
+        0.6626422043816211,
+        1.443704949202839
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 1000",
+      "pairs": 11,
+      "speedup": 0.8086826715605309,
+      "interval": [
+        0.574938865431855,
+        1.388196229484423
+      ],
+      "decision": "inconclusive"
+    },
+    {
+      "label": "6 × 100000",
+      "pairs": 11,
+      "speedup": 0.28857658221835125,
+      "interval": [
+        0.23055973842680155,
+        0.382553334272472
+      ],
+      "decision": "keep"
+    }
+  ]
+}

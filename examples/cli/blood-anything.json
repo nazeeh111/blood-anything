@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "original": [
+    "python3",
+    "original.py"
+  ],
+  "protocol": "stdio",
+  "cases": [
+    "",
+    "unfinished",
+    "one\ntwo\n",
+    "one\r\nλ\nlast",
+    {
+      "base64": "AP8K"
+    }
+  ],
+  "port": {
+    "kind": "app",
+    "dir": "port",
+    "entry": "main",
+    "targets": [
+      "native",
+      "wasm"
+    ]
+  },
+  "timeout": 120
+}

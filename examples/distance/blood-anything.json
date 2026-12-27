@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "protocol": "json",
+  "original": [
+    "python3",
+    "workload.py",
+    "original"
+  ],
+  "sources": [
+    "upstream/levenshtein_distance.py"
+  ],
+  "cases": [
+    {
+      "left": "kitten",
+      "right": "sitting"
+    },
+    {
+      "left": "",
+      "right": ""
+    },
+    {
+      "left": "🚀",
+      "right": ""
+    },
+    {
+      "left": "a\u0000b",
+      "right": "a\nb"
+    },
+    {
+      "left": "á",
+      "right": "á"
+    },
+    {
+      "left": "雪",
+      "right": "A"
+    }
+  ],
+  "fresh": 8,
+  "seed": 818,
+  "domain": {
+    "type": "object",
+    "fields": {
+      "left": {
+        "type": "text",
+        "min": 0,
+        "max": 32
+      },
+      "right": {
+        "type": "text",
+        "min": 0,
+        "max": 32
+      }
+    }
+  },
+  "timeout": 120,
+  "benchmark": [
+    {
+      "label": "empty",
+      "input": {
+        "left": "",
+        "right": ""
+      }
+    },
+    {
+      "label": "8 × 1",
+      "input": {
+        "left": "abcZabcZ",
+        "right": "aZcdaZcd",
+        "repeat": 1
+      }
+    },
+    {
+      "label": "128 × 32",
+      "input": {
+        "left": "abcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZ",
+        "right": "aZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcd",
+        "repeat": 32
+      }
+    },
+    {
+      "label": "384 × 16",
+      "input": {
+        "left": "abcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZ",
+        "right": "aZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcd",
+        "repeat": 16
+      }
+    }
+  ],
+  "workload": {
+    "left": "abcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZabcZ",
+    "right": "aZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcdaZcd",
+    "repeat": 16
+  },
+  "regressions": "regressions/python",
+  "port": {
+    "kind": "library",
+    "dir": "port",
+    "entry": "distance",
+    "node": false,
+    "adapters": {
+      "native": [
+        "python3",
+        "workload.py",
+        "port"
+      ]
+    }
+  }
+}

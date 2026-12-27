@@ -1,0 +1,148 @@
+{
+  "assumptions": {
+    "boundary_us": 1.0,
+    "kernel_speedup": 4.0
+  },
+  "candidates": [
+    {
+      "boundary_ms": 0.001,
+      "ceiling": 2.1975028253288738,
+      "crossings": 1,
+      "estimated_lines": 7,
+      "internal_calls": 150000,
+      "members": [
+        "tasks.py:1:twice",
+        "tasks.py:4:work"
+      ],
+      "modeled_speedup": 1.691198414048311,
+      "priority": 1882.6790629285717,
+      "risks": [],
+      "self_ms": 2928.613209,
+      "share": 0.5449380139703156
+    },
+    {
+      "boundary_ms": 150.001,
+      "ceiling": 1.6282980152635456,
+      "crossings": 150001,
+      "estimated_lines": 5,
+      "internal_calls": 0,
+      "members": [
+        "tasks.py:4:work"
+      ],
+      "modeled_speedup": 1.3540688366132376,
+      "priority": 1015.8627392168676,
+      "risks": [
+        "calls outside the group"
+      ],
+      "self_ms": 2073.703719,
+      "share": 0.38586180746640125
+    },
+    {
+      "boundary_ms": 150.0,
+      "ceiling": 1.1891683975816234,
+      "crossings": 150000,
+      "estimated_lines": 2,
+      "internal_calls": 0,
+      "members": [
+        "tasks.py:1:twice"
+      ],
+      "modeled_speedup": 1.1005895893654278,
+      "priority": 484.71919490131575,
+      "risks": [],
+      "self_ms": 854.90949,
+      "share": 0.15907620650391438
+    }
+  ],
+  "edge_unit": "calls",
+  "edges": [
+    {
+      "callee": "tasks.py:1:twice",
+      "caller": "tasks.py:4:work",
+      "weight": 150000
+    }
+  ],
+  "inventory": {
+    "files": {
+      "caller.py": {
+        "effects": [
+          4,
+          7
+        ],
+        "imports": [
+          "native",
+          "os",
+          "sys"
+        ],
+        "language": "Python",
+        "lines": 15,
+        "local": [],
+        "spans": {}
+      },
+      "port/package.blood": {
+        "effects": [],
+        "imports": [],
+        "language": "Blood",
+        "lines": 5,
+        "local": [],
+        "spans": {}
+      },
+      "port/score.blood": {
+        "effects": [],
+        "imports": [],
+        "language": "Blood",
+        "lines": 16,
+        "local": [],
+        "spans": {}
+      },
+      "tasks.py": {
+        "effects": [],
+        "imports": [],
+        "language": "Python",
+        "lines": 10,
+        "local": [],
+        "spans": {
+          "1": 2,
+          "4": 5
+        }
+      }
+    },
+    "languages": {
+      "Blood": 2,
+      "Python": 2
+    },
+    "skipped": []
+  },
+  "method": "cProfile",
+  "metrics": {
+    "cpu_ns": 165572000,
+    "decode_ns": 68750,
+    "encode_ns": 11541,
+    "input_bytes": 0,
+    "max_rss_bytes": 18284544,
+    "output_bytes": 10,
+    "wall_ns": 5374213459
+  },
+  "modeled_total_ms": 5374.213459,
+  "nodes": {
+    "tasks.py:1:twice": {
+      "calls": 150000,
+      "file": "tasks.py",
+      "inclusive_ms": 854.90949,
+      "line": 1,
+      "ms": 854.90949,
+      "name": "twice"
+    },
+    "tasks.py:4:work": {
+      "calls": 1,
+      "file": "tasks.py",
+      "inclusive_ms": 2928.6132090000006,
+      "line": 4,
+      "ms": 2073.703719,
+      "name": "work"
+    }
+  },
+  "notes": [
+    "Model only. Self time is exclusive. Profile overhead and startup affect the estimate."
+  ],
+  "profile_ms": 2932.2055
+}
