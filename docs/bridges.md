@@ -98,7 +98,15 @@ printf '%s' '{"left":"book","right":"back"}' | blood-anything run --mode origina
 The CLI defaults to original, audits a saved pass before selecting Blood, and never edits a
 production route. Each request uses a fresh process. Use the generated library inside an app to
 avoid a fresh process per call. In-process JS defaults to Wasm where present. For verification,
-the toolkit sets BA_TARGET explicitly. For a native-only Node build set BA_TARGET=native.
+the toolkit sets BA_TARGET explicitly. For a native-only Node build set BA_TARGET=native. The CLI picks native if available, or
+the plan's only other verified target when none is specified.
+
+For a native Node call, the bridge checks both the addon and library digests, opens the
+library by absolute path and checks which file owns each symbol. This allows two ports
+with the same function name to coexist. [The isolation test](../scripts/check_native.mjs)
+imports the broken and repaired Pixelmatch libraries into a single process in both orders,
+with a conflicting library search path. Keep each bundle intact and use a new directory for
+a new build. Native runtimes can stay mapped until process exit.
 
 WASI here is preview 1 with standard streams only, using Node's experimental WASI host.
 There are no preopened directories, inherited application arguments or environment variables.

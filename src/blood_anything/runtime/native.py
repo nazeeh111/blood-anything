@@ -115,7 +115,9 @@ def route(original, candidate, mode="original", report=None):
         except Exception as exc:
             report({"error": str(exc)})
         else:
-            if type(expected) is not type(actual) or expected != actual or list(args) != copies:
+            signed_zero = (type(expected) is type(actual) is float and expected == actual == 0
+                           and math.copysign(1, expected) != math.copysign(1, actual))
+            if type(expected) is not type(actual) or expected != actual or signed_zero or list(args) != copies:
                 report({"expected": expected, "actual": actual,
                         "mutations": [i for i, pair in enumerate(zip(args, copies)) if pair[0] != pair[1]]})
         return expected

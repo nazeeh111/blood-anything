@@ -49,6 +49,8 @@ def read_abi(header):
                 args.append(TYPES[field[0]])
         exports[name] = {"args": args, "result": TYPES[result]}
     require(exports, "no supported @export declarations in the compiler header")
+    require(not any(f"ba_{name}" in exports for name in exports),
+            "an export conflicts with another export's checked C wrapper")
     return exports
 
 
@@ -64,18 +66,19 @@ def _node_addon(out, exports):
     node = executable(["node"], out).resolve()
     inc = Path(os.getenv("NODE_INCLUDE", node.parent.parent / "include" / "node"))
     require((inc / "node_api.h").is_file(), "missing node_api.h, set NODE_INCLUDE")
-    source = ['#include <node_api.h>', '#include "port.h"',
-              '#define CHECK(call) if ((call) != napi_ok) { napi_throw_type_error(env, NULL, "invalid argument"); return NULL; }']
-    init = []
+    signatures, source, init = [], [], []
     names = {v: k for k, v in TYPES.items()}
     napi = dict(i32="int32", u32="uint32", bool="int32", f64="double",
                 i64="bigint_int64", u64="bigint_uint64")
     for index, (fn, spec) in enumerate(exports.items()):
         wrapper = f"ba_wrap_{index}"
+        signatures.append(f"    __typeof__(&{fn}) fn{index};")
         n = len(spec["args"])
         source += [f"static napi_value {wrapper}(napi_env env, napi_callback_info info) {{",
                    f"  size_t argc = {n+1}; napi_value args[{n+1}], result;",
-                   "  CHECK(napi_get_cb_info(env, info, &argc, args, NULL, NULL));",
+                   "  void *data;",
+                   "  CHECK(napi_get_cb_info(env, info, &argc, args, NULL, &data));",
+                   "  const struct ba_library *lib = data;",
                    f'  if (argc != {n}) {{ napi_throw_type_error(env, NULL, "argument count"); return NULL; }}']
         call = []
         for i, k in enumerate(spec["args"]):
@@ -94,22 +97,24 @@ def _node_addon(out, exports):
                            f"  CHECK(napi_get_value_{napi[k]}(env, args[{i}], &v{i}{extra}));"]
                 call.append(f"v{i}")
         kind = spec["result"]
-        source += [f"  {names[kind]} value = {fn}({', '.join(call)});",
-                   '  if (blood_last_trap_code()) { napi_throw_error(env, "BLOOD_TRAP", blood_last_trap_msg()); return NULL; }',
+        source += [f"  {names[kind]} value = lib->fn{index}({', '.join(call)});",
+                   '  if (lib->trap()) { napi_throw_error(env, "BLOOD_TRAP", lib->message()); return NULL; }',
                    f"  CHECK(napi_create_{napi[kind]}(env, value, &result));",
                    "  return result;", "}"]
-        init += [f'  CHECK(napi_create_function(env, "{fn}", NAPI_AUTO_LENGTH, {wrapper}, NULL, &f));',
-                 f'  CHECK(napi_set_named_property(env, exports, "{fn}", f));']
-    source += ["NAPI_MODULE_INIT() {", "  napi_value f;", *init, "  return exports;", "}"]
-    atomic(out / "addon.c", ("\n".join(source) + "\n").encode())
-    # A Blood dylib may carry an absolute install name. Link by resolving in the bundle.
-    flags = ["-shared", "-fPIC", "-Wl,-rpath,$ORIGIN"]
+        init += [f'    BIND(fn{index}, "{fn}");',
+                 f'    CHECK(napi_create_function(env, "{fn}", NAPI_AUTO_LENGTH, {wrapper}, lib, &f));',
+                 f'    CHECK(napi_set_named_property(env, result, "{fn}", f));']
+    addon = (ROOT / "runtime/addon.c").read_text()
+    for section, lines in (("signatures", signatures), ("callbacks", source), ("exports", init)):
+        addon = addon.replace(f"/* {section} */", "\n".join(lines))
+    atomic(out / "addon.c", addon.encode())
+    flags = ["-shared", "-fPIC", "-ldl"]
     if sys.platform == "darwin":
         checked(["install_name_tool", "-id", "@loader_path/libport.dylib", "libport.dylib"], out)
         checked(["codesign", "--force", "--sign", "-", "libport.dylib"], out)
         flags = ["-bundle", "-undefined", "dynamic_lookup"]
     checked([os.getenv("CC", "cc"), "-O2", *flags, "-I", str(inc), "addon.c",
-             "-L.", "-lport", "-o", "addon.node"], out)
+             "-o", "addon.node"], out)
 
 
 def blood_sources(folder):

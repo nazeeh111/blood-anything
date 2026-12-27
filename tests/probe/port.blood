@@ -25,3 +25,6 @@ pub fn echo_f64(x: f64) -> f64 { x }
 
 @export("negate")
 pub fn negate(x: bool) -> bool { !x }
+
+@export("value")
+pub fn identity(x: i32) -> i32 { x }

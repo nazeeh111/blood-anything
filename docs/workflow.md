@@ -121,7 +121,9 @@ minus and the operators +, − and × (written with an asterisk in source).
 | Rust | One i32 function with a tail expression or return | rustc builds a cdylib |
 | Go | One package main function with individually typed int32 parameters | Go with cgo builds a shared library |
 
-The default domain is −16 through 16. Conservative interval analysis rejects possible
+A generated adapter checks argument count, integer values and bounds before evaluating
+the function. The plan explicitly tracks the original source file even if its name
+starts with a dash. The default domain is −16 through 16. Conservative interval analysis rejects possible
 i32 overflow at any intermediate. For JavaScript choose a range with no negative-zero
 behavior. Prefer .mjs and .mts or declare an ESM package. This path does not cover
 arbitrary statements, comments inside an expression, dependencies or general applications.

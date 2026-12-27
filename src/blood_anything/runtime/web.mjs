@@ -105,7 +105,13 @@ export function route(original, candidate, mode = "original", report) {
   if (mode !== "shadow" || typeof report !== "function")
     throw new TypeError("shadow mode requires a mismatch reporter");
   return function (...args) {
-    const copies = args.map(a => ArrayBuffer.isView(a) ? new Uint8Array(a) : a);
+    const copies = args.map(a => {
+      if (typeof Buffer !== "undefined" && Buffer.isBuffer(a)) return Buffer.from(a);
+      if (a instanceof Uint8ClampedArray) return new Uint8ClampedArray(a);
+      if (a instanceof Uint8Array) return new Uint8Array(a);
+      if (ArrayBuffer.isView(a)) throw new TypeError("expected a byte array");
+      return a;
+    });
     const expected = original.apply(this, args);
     let actual;
     try { actual = candidate.apply(this, copies); }

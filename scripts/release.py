@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
-NEEDED = ("runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
+NEEDED = ("runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}

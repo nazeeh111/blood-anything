@@ -29,11 +29,11 @@ def test(cli, lang, both):
     with tempfile.TemporaryDirectory(prefix="ba-lift-") as tmp:
         root = Path(tmp)
         env = {**os.environ, "BLOOD_DB": str(root / "store")}
-        source = root / ("bill." + lang)
+        source = root / (("-bill." if lang == "py" else "bill.") + lang)
         source.write_text(SOURCES[lang])
         flags = ["--target","both"] if both else []
-        report = json.loads(invoke("lift",source.name,"calculate","--min","2","--max","4",
-                                   "--out","calc","--json",*flags))
+        report = json.loads(invoke("lift","--min","2","--max","4","--out","calc","--json",
+                                   *flags,"--",source.name,"calculate"))
         expected = {"native","wasm"} if both else {"wasm" if lang in ("mts","mjs") else "native"}
         if set(report["targets"]) != expected or report["status"] != "sampled":
             raise SystemExit(f"wrong target set for {lang}")
@@ -43,7 +43,11 @@ def test(cli, lang, both):
         subprocess.run(["blood","test"],cwd=root/"calc/port",env=env,check=True,timeout=900)
         if json.loads(invoke("audit","--plan","calc.json","--json")) != report:
             raise SystemExit("audit changed")
-        for target in expected:
+        if json.loads(invoke("run","--plan","calc.json","--mode","blood",data="[2,4]")) != 5:
+            raise SystemExit(f"{lang} failed implicit target selection")
+        for invalid in ("[2,5]", "[true,3]", "[4,2,3]", "[]", "[9007199254740993,2]"):
+            invoke("run","--plan","calc.json",data=invalid,status=2)
+        for target in sorted(expected):
             for mode in ("original","shadow","blood","original"):
                 answer = invoke("run","--plan","calc.json","--mode",mode,"--target",target,data="[4,3]")
                 if json.loads(answer) != 9:
@@ -52,6 +56,7 @@ def test(cli, lang, both):
             raise SystemExit("source drift")
         source.write_text(SOURCES[lang].replace("- 3","- 2"))
         invoke("audit","--plan","calc.json",status=2)
+        invoke("run","--plan","calc.json","--mode","blood",data="[2,3]",status=2)
         print(f"PASS {lang} · {sorted(expected)} · all 9 inputs, routes, rollback, drift",flush=True)
 
 

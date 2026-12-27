@@ -92,6 +92,7 @@ jobs:
           ./bin/blood-anything verify --plan examples/distance/blood-anything.json
           ./bin/blood-anything verify --plan examples/distance/leven.json
           python3 scripts/pixelmatch.py --out "$RUNNER_TEMP/replay"
+          node scripts/check_native.mjs "$RUNNER_TEMP/replay"
           python3 scripts/demo.py "$RUNNER_TEMP/replay" --out "$RUNNER_TEMP/replay.html"
           node scripts/check_demo.mjs "$RUNNER_TEMP/replay.html"
       - name: Run upstream tests without modifying the oracle

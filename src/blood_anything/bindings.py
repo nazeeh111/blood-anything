@@ -28,13 +28,18 @@ def typed(out, exports):
     for index, (name, spec) in enumerate(exports.items()):
         result, rust, golang, cgo, typescript = SCALARS[spec["result"]]
         ca, cv, pa, pv, ra, rext, rv, ga, gv, ta = ([] for _ in range(10))
+        # A public symbol such as value, out or a0 must stay visible in its C wrapper.
+        def local(token):
+            return token + "_" if token == name else token
+
         for i, kind in enumerate(spec["args"]):
-            arg = f"a{i}"
+            arg = local(f"a{i}")
+            length = local(f"n{i}")
             if kind.endswith("bytes"):
                 write = kind == "mut_bytes"
                 const = "" if write else "const "
-                ca += [f"{const}uint8_t *{arg}", f"size_t n{i}"]
-                cv += [arg, f"n{i}"]
+                ca += [f"{const}uint8_t *{arg}", f"size_t {length}"]
+                cv += [arg, length]
                 pa.append(f"std::span<{const}uint8_t> {arg}")
                 pv += [f"{arg}.data()", f"{arg}.size()"]
                 ra.append(f"{arg}: &{'mut ' if write else ''}[u8]")
@@ -55,10 +60,12 @@ def typed(out, exports):
                 ga.append(f"{arg} {gtype}")
                 gv.append(f"{cgtype}({arg})")
                 ta.append(f"{arg}: {ttype}")
-        c += [f"static inline int32_t ba_{name}({', '.join(ca + [result + ' *out'])}) {{",
-              f"    {result} value = {name}({', '.join(cv)});",
+        value, dest = local("value"), local("out")
+        ca.append(f"{result} *{dest}")
+        c += [f"static inline int32_t ba_{name}({', '.join(ca)}) {{",
+              f"    {result} {value} = {name}({', '.join(cv)});",
               "    int32_t code = blood_last_trap_code();",
-              "    if (!code) *out = value;", "    return code;", "}", ""]
+              f"    if (!code) *{dest} = {value};", "    return code;", "}", ""]
         cpp += [f"inline {result} call_{name}({', '.join(pa)}) {{", f"    {result} value;",
                 f"    if (ba_{name}({', '.join(pv + ['&value'])})) throw std::runtime_error(blood_last_trap_msg());",
                 "    return value;", "}"]

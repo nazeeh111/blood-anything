@@ -15,6 +15,7 @@ TESTS = {
 int main(void) {
     uint8_t a[] = {0, 3, 255}, out[3] = {0};
     int32_t n = -1;
+    if (ba_value(17, &n) || n != 17) return 9;
     if (ba_points(a, 3, out, 3, &n) || n != 2 || out[1] != 252) return 1;
     if (!ba_points(a, 3, out, 0, &n)) return 2;
     uint32_t u; int64_t i; uint64_t wide; double x; bool b;
@@ -29,6 +30,7 @@ int main(void) {
     "cpp": ("app.cpp", r'''#include "bridge.hpp"
 int main() {
     uint8_t a[] = {0, 3, 255}, out[3] = {0};
+    if (blood_port::call_value(17) != 17) return 9;
     if (blood_port::call_points(a, out) != 2 || out[1] != 252) return 1;
     try { blood_port::call_points(a, {}); return 2; }
     catch (const std::runtime_error&) {}
@@ -43,6 +45,7 @@ int main() {
     "rust": ("app.rs", r'''mod bridge;
 fn main() {
     let mut output = [0u8;3];
+    assert_eq!(bridge::call_value(17), Ok(17));
     assert_eq!(bridge::call_points(&[0, 3, 255], &mut output), Ok(2));
     assert_eq!(output[1], 252);
     assert!(bridge::call_points(&[0], &mut []).is_err());
@@ -58,6 +61,7 @@ fn main() {
 import port "example.org/caller/go"
 func main() {
     dst := make([]byte, 3)
+    if v,e := port.Call_value(17); e != nil || v != 17 { panic("value") }
     src := []byte{0, 3, 255}
     n, err := port.Call_points(src, dst)
     if n != 2 || err != nil || dst[1] != 252 { panic("buffer") }
@@ -76,6 +80,7 @@ NODE_TEST = r'''import assert from "node:assert/strict";
 import api, {route} from "./bridge.mjs";
 const a = new Uint8Array([0,3,255]);
 const b = new Uint8Array(3);
+assert.equal(api.value(17), 17);
 assert.equal(api.points(a,b), 2);
 assert.deepEqual([...b],[255,252,0]);
 const small = new Uint8Array([13]);
@@ -98,11 +103,20 @@ assert.equal(b[0],1);
 assert.equal(events.length,1);
 assert.deepEqual(events[0].mutations,[1]);
 assert.equal(route(original, api.points), original);
+const clamped = new Uint8ClampedArray([2]);
+const record = [];
+route(a => a[0] = 0, a => {a[0] = 256; return 0;}, "shadow", e => record.push(e))(clamped);
+assert.equal(clamped[0], 0);
+assert.deepEqual(record[0].mutations, [0]);
+const get = buf => buf.readUInt16BE();
+assert.equal(route(get, get, "shadow", e => record.push(e))(Buffer.of(1, 2)), 258);
+assert.equal(record.length, 1);
 '''
 
 PY_TEST = r'''from native import exports, route
 a = bytes([0,3,255])
 b = bytearray(3)
+assert exports["value"](17) == 17
 assert exports["points"](a,b) == 2 and list(b) == [255,252,0]
 small = bytearray([13])
 try:
@@ -123,6 +137,10 @@ def original(a,b):
 assert route(original,exports["points"],"shadow",events.append)(a,b) == 2
 assert b[0] == 1 and events[0]["mutations"] == [1]
 assert route(original,exports["points"]) is original
+import math
+events.clear()
+answer = route(lambda: -0.0, lambda: 0.0, "shadow", events.append)()
+assert math.copysign(1, answer) == -1 and len(events) == 1
 '''
 
 

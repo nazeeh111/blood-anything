@@ -71,7 +71,7 @@ def parser():
             a.add_argument("--pairs", type=int, default=11, help="pairs per size (11)")
         if name == "run":
             a.add_argument("--mode", choices=["original", "shadow", "blood"], default="original")
-            a.add_argument("--target", default="native")
+            a.add_argument("--target", help="verified target, defaults to native when available")
     a = command("lift", "port one bounded integer expression and verify it with the real compiler")
     a.add_argument("source", help="Python or a single-function JS, TS, C, C++, Go or Rust source")
     a.add_argument("function", help="function name")

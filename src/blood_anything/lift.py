@@ -100,24 +100,28 @@ def lift(root, source, name, out, low, high, target=None):
     py = path.suffix == ".py" or path.suffix in LANG
     runtime = "python3" if py else "node"
     adapter = out + ("/call.py" if py else "/call.mjs")
+    def adapter_bytes(template):
+        return (template.replace("@COUNT@", str(len(params))).replace("@LOW@", str(low))
+                .replace("@HIGH@", str(high)).encode())
+
     code = COMPILED if path.suffix in LANG else PYTHON if py else JS
-    atomic(root / adapter, code.encode(), new=True)
+    atomic(root / adapter, adapter_bytes(code), new=True)
     original = [runtime, adapter, "original", source, name]
     if path.suffix in LANG:
         checksums = compile_original(root, path, name, len(params), out)
-        original = [runtime, adapter, "original", source, *checksums, str(len(params)), str(low), str(high)]
+        original = [runtime, adapter, "original", source, *checksums]
     target = target or ("native" if py else "wasm")
     adapters = {}
     if target in ("native", "both"):
         adapters["native"] = [runtime, adapter, "blood"]
     if target in ("wasm", "both"):
         if py:
-            atomic(output / "call.mjs", JS.encode(), new=True)
+            atomic(output / "call.mjs", adapter_bytes(JS), new=True)
         adapters["wasm"] = ["node", out + "/call.mjs", "blood"]
-    plan = dict(version=1, original=original, protocol="json", domain=domain, cases=cases,
+    plan = dict(version=1, original=original, sources=[source], protocol="json", domain=domain, cases=cases,
                 fresh=amount, seed=17, regressions=out + "/regressions", timeout=60,
                 port=dict(kind="library", dir=out + "/port", entry="lifted",
-                          node=not py and "native" in adapters, adapters=adapters))
+                          node=not py and "native" in adapters, adapters=adapters, calls=1))
     save(manifest, plan, new=True)
     session = Session.from_path(manifest)
     recorded = session.record()
@@ -140,6 +144,9 @@ import sys
 from pathlib import Path
 
 args = json.load(sys.stdin)
+if (not isinstance(args, list) or len(args) != @COUNT@ or
+        any(type(v) is not int or not @LOW@ <= v <= @HIGH@ for v in args)):
+    raise ValueError("request outside the signed integer contract")
 if sys.argv[1] == "original":
     path = Path(sys.argv[2]).resolve()
     sys.path.insert(0, str(path.parent))
@@ -159,6 +166,9 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
 const args = JSON.parse(readFileSync(0, "utf8"));
+if (!Array.isArray(args) || args.length !== @COUNT@ ||
+    !args.every(v => Number.isInteger(v) && !Object.is(v, -0) && v >= @LOW@ && v <= @HIGH@))
+  throw RangeError("request outside the signed integer contract");
 const call = process.argv[2] === "original"
   ? (await import(pathToFileURL(process.argv[3])))[process.argv[4]]
   : (await import(pathToFileURL(join(process.env.BA_BUILD, "bridge.mjs")))).default.evaluate;
@@ -176,10 +186,11 @@ import sys
 from pathlib import Path
 
 args = json.load(sys.stdin)
+if (not isinstance(args, list) or len(args) != @COUNT@ or
+        any(type(v) is not int or not @LOW@ <= v <= @HIGH@ for v in args)):
+    raise ValueError("request outside the signed integer contract")
 if sys.argv[1] == "original":
-    source, library, src_sha, lib_sha, arity, low, high = sys.argv[2:]
-    if len(args) != int(arity) or any(type(x) is not int or not int(low) <= x <= int(high) for x in args):
-        raise ValueError("request outside the signed integer contract")
+    source, library, src_sha, lib_sha = sys.argv[2:]
     for name, expected in [(source, src_sha), (library, lib_sha)]:
         if hashlib.sha256(Path(name).read_bytes()).hexdigest() != expected:
             raise ValueError("original has changed, lift again in a new directory")

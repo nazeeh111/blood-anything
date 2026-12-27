@@ -150,6 +150,8 @@ def run(session, mode, target, raw):
     require(session.port["kind"] == "library" or not session.scratch,
             "use the original for scratch-only workloads")
     evidence = session.audit()
+    if target is None:
+        target = "native" if "native" in evidence["targets"] else evidence["targets"][0]
     require(target in evidence["targets"], f"expected one of {evidence['targets']}")
     original = None
     if mode == "shadow":
