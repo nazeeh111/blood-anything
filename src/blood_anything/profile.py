@@ -251,6 +251,9 @@ def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=Fal
 def profile(cmd, root, value, protocol, *, plain=False, timeout=60, boundary_us=1,
             kernel=4, target=1.1, excluded=(), allowed=(0,), scratch=False):
     _assumptions(kernel, boundary_us, target)
+    # Match the physical filenames reported by cProfile and V8 even when
+    # the project was entered through a symlink such as /var on macOS.
+    root = Path(root).resolve()
     repo = inventory(root, excluded)
     name = Path(cmd[0]).name
     with tempfile.TemporaryDirectory(prefix="ba-profile-") as temp:

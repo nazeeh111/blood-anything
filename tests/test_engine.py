@@ -132,7 +132,12 @@ class Live(unittest.TestCase):
     def test_recursive_call_counts(self):
         (self.root / "recursive.py").write_text(
             "def inner(n):\n    if n: inner(n-1)\ndef outer():\n    inner(7)\nouter()\n")
-        report, _ = profile([sys.executable, "recursive.py"], self.root, "", "stdio", timeout=120)
+        # Hosted macOS exposes a logical temp path while profiler data can
+        # use its physical /private counterpart. Exercise both spellings.
+        alias = self.root / "logical"
+        alias.symlink_to(self.root, target_is_directory=True)
+        report, _ = profile(["python3", "recursive.py"], alias, "", "stdio", timeout=120)
+        self.assertEqual(report["method"], "cProfile")
         ident = "recursive.py:1:inner"
         self.assertEqual(report["nodes"][ident]["calls"], 8)
         self.assertIn(dict(caller=ident, callee=ident, weight=7), report["edges"])
