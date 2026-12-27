@@ -102,7 +102,9 @@ def _python(root, output, files):
         keys[signature] = ident
     for signature, (_, _, own, _, callers) in stats.stats.items():
         if signature in keys:
-            for caller, (_, count, *_) in callers.items():
+            # Stats stores primitive then total calls on a node, but cProfile's
+            # caller tuple records total calls first. Recursion exposes the difference.
+            for caller, (count, _, *_) in callers.items():
                 if caller in keys:
                     edges[keys[caller], keys[signature]] += count
         elif signature[0] == "~":
@@ -155,11 +157,16 @@ def _v8(root, folder, files):
     return nodes, edges, sum(max(0, x) for x in report["timeDeltas"]) / 1000
 
 
-def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=False):
+def _assumptions(kernel, boundary_us, target):
     require(1 < kernel <= 1000 and 0 <= boundary_us <= 1_000_000, "invalid cost assumptions")
+    require(type(target) in (int, float) and 1 <= target <= 1000, "invalid speed target")
+
+
+def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=False, target=1.1):
+    _assumptions(kernel, boundary_us, target)
     if total <= 0:
         return []
-    hottest = set(sorted(nodes, key=lambda i: -nodes[i]["ms"])[:80])
+    hottest = set(sorted(nodes, key=lambda i: (-nodes[i]["ms"], i))[:80])
     outgoing = collections.defaultdict(set)
     incoming = collections.defaultdict(set)
     for a, b in edges:
@@ -170,7 +177,7 @@ def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=Fal
     for parent, children in outgoing.items():
         if parent not in hottest and not children & hottest:
             continue
-        direct = sorted(children, key=lambda k: -nodes[k]["ms"])[:5]
+        direct = sorted(children, key=lambda k: (-nodes[k]["ms"], k))[:5]
         for child in direct:
             groups.add(frozenset((parent, child)))
         groups.add(frozenset([parent, *direct]))
@@ -181,23 +188,27 @@ def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=Fal
     answers = []
     for members in sorted(groups, key=lambda group: sorted(group)):
         calls = sum(nodes[k]["calls"] or 0 for k in members)
-        internal = crossings = 0
+        internal = 0 if sampled else sum(edges.get((k, k), 0) for k in members)
+        crossings = 0
+        unknown = any(nodes[k]["calls"] is None for k in members)
         for caller in members:
             for callee in outgoing[caller]:
                 if sampled:
                     # Charge a child to its parent only when no other parent was observed.
-                    n = (nodes[callee]["calls"] or 0) if len(incoming[callee]) == 1 else 0
+                    attributable = len(incoming[callee]) == 1 and nodes[callee]["calls"] is not None
+                    if not attributable and callee not in members:
+                        unknown = True
+                    n = nodes[callee]["calls"] if attributable else 0
                 else:
                     n = edges[caller, callee]
                 if callee in members:
                     internal += n
                 else:
                     crossings += n
-        unknown = any(nodes[k]["calls"] is None for k in members)
         entries = max(1, calls - internal)
         cut = entries + crossings
         cost = cut * boundary_us / 1000
-        own = min(total, sum(nodes[i]["ms"] for i in members))
+        own = min(total, sum(nodes[i]["ms"] for i in sorted(members)))
         share = own / total
         if own <= 0:
             continue
@@ -217,21 +228,29 @@ def rank(nodes, edges, total, files, *, boundary_us=1.0, kernel=4.0, sampled=Fal
             risks.add("missing call counts")
         if len(modules) > 1:
             risks.add("multiple source files")
-        saved = own * (1 - 1 / kernel) - cost
+        kernel_saving = own * (1 - 1 / kernel)
+        # The remaining time after accounting for the target must cover all
+        # entries and callbacks. This is a budget, not a measured bridge cost.
+        headroom = kernel_saving - total * (1 - 1 / target)
+        budget = None if unknown else max(0.0, 1000 * headroom / cut)
+        saved = kernel_saving - cost
         gain = total / (total - saved)
         complexity = 1 + lines / 150 + (len(members) - 1) * .12 + len(risks) * .35
         score = min(0, saved) + max(0, saved) / complexity
         answers.append(dict(members=sorted(members), self_ms=own, share=share,
                             ceiling=None if share >= 1 else 1 / (1 - share),
                             crossings=None if unknown else cut, internal_calls=internal,
+                            max_crossing_us=budget, clears_target=None if unknown else gain > target,
                             boundary_ms=None if unknown else cost, estimated_lines=lines,
                             risks=sorted(risks), modeled_speedup=None if unknown else gain,
                             priority=score if not unknown else 0))
-    return sorted(answers, key=lambda row: (-row["priority"], -row["self_ms"], row["members"]))
+    return sorted(answers, key=lambda row: (row["clears_target"] is not True, -row["priority"],
+                                            -row["self_ms"], row["members"]))
 
 
 def profile(cmd, root, value, protocol, *, plain=False, timeout=60, boundary_us=1,
-            kernel=4, excluded=(), allowed=(0,), scratch=False):
+            kernel=4, target=1.1, excluded=(), allowed=(0,), scratch=False):
+    _assumptions(kernel, boundary_us, target)
     repo = inventory(root, excluded)
     name = Path(cmd[0]).name
     with tempfile.TemporaryDirectory(prefix="ba-profile-") as temp:
@@ -259,12 +278,14 @@ def profile(cmd, root, value, protocol, *, plain=False, timeout=60, boundary_us=
     sampled = method.startswith("V8")
     denominator = max(total, metrics["wall_ns"] / 1e6)
     choices = rank(nodes, edges, denominator, repo["files"], kernel=kernel,
-                   boundary_us=boundary_us, sampled=sampled)
+                   boundary_us=boundary_us, sampled=sampled, target=target)
     notes = ["Model only. Self time is exclusive. Profile overhead and startup affect the estimate."]
     if method == "process":
         notes.append("No function profiler for this command. Only process and source data were measured.")
     elif sampled:
         notes.append("V8 edges are samples. Calls are coverage totals by file and name. Cuts are estimates.")
+    if os.getloadavg()[0] > (os.cpu_count() or 1):
+        notes.append("High host load. Repeat on a quiet machine before relying on these estimates.")
     if total < 100:
         notes.append("Short run. Increase the workload before using the ranking.")
     if repo["skipped"]:
@@ -272,4 +293,5 @@ def profile(cmd, root, value, protocol, *, plain=False, timeout=60, boundary_us=
     return dict(method=method, profile_ms=total, modeled_total_ms=denominator, metrics=metrics, inventory=repo, nodes=nodes,
                 edges=[dict(caller=a, callee=b, weight=count) for (a, b), count in sorted(edges.items())],
                 edge_unit="samples" if sampled else "calls", notes=notes,
-                assumptions=dict(boundary_us=boundary_us, kernel_speedup=kernel), candidates=choices), answer
+                assumptions=dict(boundary_us=boundary_us, kernel_speedup=kernel, min_speedup=target),
+                candidates=choices), answer

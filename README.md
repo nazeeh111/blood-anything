@@ -55,7 +55,7 @@ blood-anything doctor
 
 Already cloned the repo? Use `./bin/blood-anything` directly. You can profile, compare commands and run the demo without a Blood compiler or a model subscription. For compiling ports, start with **Blood 0.0.25** and Clang. Blood is pre-alpha.
 
-[Compiler setup](docs/install.md#compile-ports) · [Wheel and npm tarball](docs/install.md#install-a-local-package) · [Clean package checks](docs/install.md#release-verification)
+[Compiler setup](docs/install.md#compile-ports) · [Get the wheel, npm tarball or ZIP](docs/install.md#download-tested-packages) · [Clean package checks](docs/install.md#release-verification)
 
 ## Try the offline demo
 
@@ -94,23 +94,25 @@ The first run executes your original and writes a profile, migration plan and co
 
 In our [Python workload](examples/boundary/tasks.py), one function called a helper **150,000 times**. Moving just the helper made each call cross from Python into Blood. Migrating both functions together left **one** crossing. The second design was much cheaper and still lost to Python on both hosted runners.
 
-Blood Anything ranks groups by the time they could save across the whole run, charging for boundary calls and accounting for code size and risk. The profile gives you a hypothesis. A benchmark through the caller tests it. [How the ranking works](docs/workflow.md#why-would-i-move-two-functions-together) · [The two measured designs](docs/evidence.md#how-many-calls-should-cross-the-boundary)
+Blood Anything ranks groups by the time they could save across the whole run, accounting for boundary calls, code size and risk. It shows how cheap each crossing would have to be to meet the speed target. The profile gives you a hypothesis. A benchmark through the caller tests it. [How the ranking works](docs/workflow.md#why-would-i-move-two-functions-together) · [The two measured designs](docs/evidence.md#how-many-calls-should-cross-the-boundary)
 
 ## Is Blood faster?
 
-It depends on the caller and the input. We put one Blood edit-distance kernel behind two open-source implementations. Each cell gives the median speedup across **11 pairs of fresh processes**, including startup, string conversion and the bridge. A value below 1 means the original finished sooner.
+It depends on the caller and the input. We put one Blood edit-distance kernel behind two open-source implementations. Each cell shows **first run / repeat**. Each number is the median speedup across 11 pairs of fresh processes, including startup, string conversion and the bridge. A value below 1 means the original finished sooner.
 
-| Original and workload | Blood target | Linux x64 | macOS arm64 | Decision on both |
+| Original and workload | Target | Linux x64 | macOS arm64 | Both runs |
 | --- | --- | ---: | ---: | --- |
-| [TheAlgorithms/Python](examples/distance/upstream/levenshtein_distance.py), 8 characters once | Native | 0.64× | 0.69× | Keep Python |
-| Python, 128 characters × 32 calls | Native | 2.07× | 2.00× | Consider Blood |
-| Python, 384 characters × 16 calls | Native | **6.94×** | **6.31×** | Consider Blood |
-| [leven](examples/distance/upstream/leven.mjs), 100,000 short comparisons | Native | 0.36× | 0.45× | Keep JavaScript |
-| Same JavaScript workload | Wasm | 0.26× | 0.37× | Keep JavaScript |
+| [TheAlgorithms/Python](examples/distance/upstream/levenshtein_distance.py), 8 characters once | Native | 0.64× / 0.66× | 0.69× / 0.69× | Keep Python |
+| Python, 128 characters × 32 calls | Native | 2.07× / 1.98× | 2.00× / 1.78× | Consider Blood |
+| Python, 384 characters × 16 calls | Native | **6.94× / 6.97×** | **6.31× / 5.61×** | Consider Blood |
+| [leven](examples/distance/upstream/leven.mjs), 100,000 short comparisons | Native | 0.36× / 0.35× | 0.45× / 0.44× | Keep JavaScript |
+| Same JavaScript workload | Wasm | 0.26× / 0.25× | 0.37× / 0.37× | Keep JavaScript |
 
-When we held calls at 16, **128 characters** was the first tested length that cleared the speed threshold on both hosts. The exact crossover could be between tested sizes. The macOS runner reported high load. Measure your own inputs and check peak memory before switching.
+**When does the port pay off?** Holding calls at 16, Linux first cleared the speed threshold at 128 characters in both runs. The first Mac did too. On a busier Mac the repeat needed 384. Check the whole interval and peak memory before switching.
 
-[Hosted runs and intervals](docs/evidence.md#hosted-results) · [Local raw timing pairs and memory](docs/evidence.md#distance-through-the-public-caller) · [Reproduce on your hardware](scripts/benchmarks.py)
+![The repeat benchmark shows the first clear win at 128 characters on Linux and 384 on macOS.](docs/assets/hosted.svg)
+
+[462 timing pairs](evidence/repeat.json) · [Hosted runs and intervals](docs/evidence.md#hosted-results) · [Memory and CPU](docs/evidence.md#distance-through-the-public-caller) · [Reproduce](scripts/benchmarks.py)
 
 ## Migrate a function
 
@@ -136,7 +138,7 @@ The last command should print **27**. Shadow mode runs both implementations and 
 | Any executable | Process | Agent or manual port | Bytes or JSON over stdin and stdout |
 | Blood application | Process | Already ported | Native executable and WASI preview 1 |
 
-Automatic conversion handles a single arithmetic expression with checked integer bounds. Use a reviewed port for loops, state and applications. The [bridge guide](docs/bridges.md) covers the supported scalar and byte-buffer interfaces. [Seven source languages, tested both ways](scripts/lifts.py) · [Real caller tests](scripts/abi.py)
+Automatic conversion handles a single arithmetic expression with checked integer bounds. Use a reviewed port for loops, state and applications. The [bridge guide](docs/bridges.md) covers the supported scalar and byte-buffer interfaces. [Try your language](docs/languages.md) · [Seven source languages, tested both ways](scripts/lifts.py) · [Real caller tests](scripts/abi.py)
 
 ### Compare programs from any language
 

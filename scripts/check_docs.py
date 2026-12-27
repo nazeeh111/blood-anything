@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 from blood_anything import __version__
-from blood_anything.cli import parser
+from lifts import SOURCES
 
 
 def check(test, message):
@@ -75,6 +75,21 @@ if __name__=="__main__":
     check(page.links <= page.ids,"unresolved DOM references")
     names=re.findall(r'\b(?:byId|text)\("([a-zA-Z0-9]+)"\s*[,)]', (ROOT/"demo/client.js").read_text())
     check(set(names) <= page.ids, "missing demo controls")
+    guide = (ROOT/"docs/languages.md").read_text()
+    for ext, source in SOURCES.items():
+        check(source in guide and f"lift bill.{ext} calculate --min 2 --max 4 --out calc" in guide,
+              f"the {ext} quick start differs from the test driver")
+    runs = [json.loads((ROOT/"evidence"/file).read_text())["hosts"]
+            for file in ("hosted.json", "repeat.json")]
+    readme = (ROOT/"README.md").read_text()
+    for scenario, size in (("python/native","8 × 1"), ("python/native","128 × 32"),
+                           ("python/native","384 × 16"), ("leven/native","6 × 100000"),
+                           ("leven/wasm","6 × 100000")):
+        for host in ("Linux", "macOS"):
+            results = [next(row for row in run[host]["rows"]
+                            if row["experiment"] == scenario and row["label"] == size) for run in runs]
+            pair = " / ".join(f"{r['speedup']:.2f}×" for r in results)
+            check(pair in readme, f"README medians drifted for {scenario} {size} on {host}")
     for asset in (ROOT/"docs/assets").glob("*.svg"):
         ET.parse(asset)
     for name, marker in (("compiler","0.0.25"), ("pixelmatch","26 / 26"), ("license","MIT")):

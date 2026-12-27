@@ -20,10 +20,9 @@ def render(social=False):
     def text(x, y, value, size, color=WHITE, weight=400, mono=False, spacing=0):
         font = "Menlo,Consolas,monospace" if mono else "Helvetica Neue,Arial,sans-serif"
         out.append(f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" font-weight="{weight}" fill="{color}" letter-spacing="{spacing}">{value}</text>')
-    out += ['<g transform="translate(44 38) scale(1.1)">',
-            f'<path fill="{WHITE}" fill-rule="evenodd" d="M8 2h12v4h4v4h-4v4h4v4h4v8h-4v4H4V18h4v-4H4V6h4zM12 8v6h4V8zm0 12v4h8v-4z"/>',
-            '<path fill="#ff6b78" d="M26 2h6v6h-6z"/></g>']
-    text(92,65,"Blood Anything",25,weight=700,spacing=-.7)
+    logo = (ROOT / "docs/assets/drop.svg").read_text().strip()
+    out.append(logo.replace('width="256" height="208"', 'x="42" y="32" width="56" height="46"'))
+    text(110,65,"Blood Anything",25,weight=700,spacing=-.7)
     text(44,172,"Same count.",74,weight=700,spacing=-3)
     text(44,248,"Wrong image.",74,weight=700,spacing=-3)
     text(48,314,"Migrate to Blood. Check every byte.",24,"#c2c3c8")
@@ -86,7 +85,52 @@ def crossover():
     (ROOT/"docs/assets/crossover.svg").write_text("\n".join(lines)+"\n")
 
 
+def hosted():
+    """The repeated 16-call sweep, with independent intervals for each runner."""
+    import math
+    hosts = json.loads((ROOT/"evidence/repeat.json").read_text())["hosts"]
+    rows = [[r for r in hosts[name]["rows"] if r["experiment"] == "sweep/native"]
+            for name in ("Linux", "macOS")]
+    colors = ["#ff8491", "#93b6ff"]
+    svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="594" viewBox="0 0 1180 594" role="img" aria-labelledby="heading detail">',
+           '<title id="heading">When did native Blood beat Python?</title>',
+           '<desc id="detail">Paired edit-distance timings in the repeat. At sixteen calls per process, the first clear win was 128 characters on Linux and 384 on macOS.</desc>',
+           '<rect width="1180" height="594" rx="12" fill="#141416"/>']
+    def label(x,y,text,size=17,color="#c8c8cf",align="start",weight=400):
+        svg.append(f'<text x="{x}" y="{y}" font-family="Helvetica Neue,Arial,sans-serif" font-size="{size}" font-weight="{weight}" text-anchor="{align}" fill="{color}">{text}</text>')
+    def pos(n):
+        return round(194 + 152 * math.log2(2*n), 2)
+    label(36,52,"When did native Blood beat Python?",32,WHITE,weight=700)
+    label(36,87,"Edit distance   /   16 calls per process   /   11 pairs per size   /   Repeat on two hosts",19)
+    label(36,143,"Characters")
+    for n in (.5, 1, 2, 4, 8):
+        x = pos(n)
+        label(x,143,str(n) + "×",align="middle")
+        svg.append(f'<path d="M{x} 158v356" stroke="#38383f"/>')
+    svg.append(f'<path d="M{pos(1.1)} 157v359" stroke="#e5e5ed" stroke-width="1.6" stroke-dasharray="5 5"/>')
+    for j, name in enumerate(("Linux", "macOS")):
+        label(993+140*j,143,name,20,colors[j],"end",600)
+    for i, pair in enumerate(zip(*rows, strict=True)):
+        y = 182 + 52*i
+        label(114,y+7,pair[0]["label"].split()[0],22,WHITE,"end",500)
+        for j, row in enumerate(pair):
+            center = y + j*16 - 8
+            low, high = [pos(n) for n in row["interval"]]
+            x = pos(row["speedup"])
+            color = colors[j]
+            svg.append(f'<path d="M{low} {center}H{high}M{low} {center-5}v10M{high} {center-5}v10" fill="none" stroke="{color}" stroke-width="2.5"/>')
+            if j == 0:
+                svg.append(f'<circle cx="{x}" cy="{center}" r="6" fill="{color}"/>')
+            else:
+                svg.append(f'<path d="M{x} {center-7}l7 7-7 7-7-7z" fill="{color}"/>')
+            label(993+140*j,y+7,f"{row['speedup']:.2f}×",22,color,"end",600)
+    label(36,554,"Marks show median speedup. Bars show its interval. A win requires the full bar to clear the dashed 1.10× line.",18)
+    svg.append("</svg>")
+    (ROOT/"docs/assets/hosted.svg").write_text("\n".join(svg)+"\n")
+
+
 if __name__ == "__main__":
     render()
     render(True)
     crossover()
+    hosted()

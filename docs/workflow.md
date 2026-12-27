@@ -55,7 +55,7 @@ code and dynamic imports can escape attribution. A multi-profile V8 run is rejec
 
 For a candidate group, let T be the larger of the profile duration and measured wall time.
 Let S be the sum of **exclusive** time inside that group, capped at T. Calls between group
-members stay inside the new boundary. We charge for entries plus calls back out. Recursion,
+members stay inside the new boundary. We charge for entries plus calls back out. Direct Python recursion stays internal. Sampled recursion,
 inlined frames and multiply-called functions can make the counts approximate. V8 edge weights
 are samples, so the model only removes a child's coverage count when it has one observed parent.
 
@@ -63,6 +63,13 @@ are samples, so the model only removes a child's coverage count when it has one 
 saved milliseconds = S × (1 − 1 / kernel_speedup) − crossings × boundary_us / 1000
 modeled speedup    = T / (T − saved milliseconds)
 ```
+
+The CLI also answers how much each crossing can cost. To reach the plan's
+`min_speedup` (1.10× by default), subtract the time the whole workload needs to save
+from the modeled kernel savings, then divide the remaining time by the crossings.
+The JSON field `max_crossing_us` gives that average budget in microseconds. A zero
+means even free crossings miss the goal at the assumed kernel speed. A missing
+count leaves the estimate unknown. Treat this as a reason to measure, never a release gate.
 
 The default 4× kernel and 1 µs boundary are user-adjustable scenarios. They are not performance
 measurements. The ranking discounts positive savings for function length, multiple members,

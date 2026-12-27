@@ -19,7 +19,8 @@ from blood_anything.core import (Problem, difference, key, open_seal, parse, sav
                                  un64, wire)
 from blood_anything.lift import extract, expression
 from blood_anything.process import observe, spawn
-from blood_anything.profile import inventory, rank
+from blood_anything.profile import inventory, profile, rank
+from blood_anything.command import recommendations
 from blood_anything.session import Failure, Session
 
 
@@ -63,10 +64,29 @@ class Algebra(unittest.TestCase):
         self.assertEqual(rows[0]["members"], ["score", "twice"])
         self.assertEqual(rows[0]["crossings"], 1)
         self.assertAlmostEqual(rows[0]["share"], .8)
+        self.assertTrue(rows[0]["clears_target"])
+        helper = next(r for r in rows if r["members"] == ["twice"])
+        self.assertAlmostEqual(helper["max_crossing_us"], (30 - 100*(1-1/1.1))/100)
+        self.assertFalse(helper["clears_target"])
+        strict = rank(nodes, {("score", "twice"): 100000}, 100, files, target=3)
+        report = dict(candidates=strict, assumptions=dict(min_speedup=3))
+        self.assertIn("Keep the original", recommendations(report))
+        self.assertTrue(all(r["max_crossing_us"] == 0 for r in strict))
         self.assertLess(rows[1]["modeled_speedup"], 1)
         nodes["twice"]["calls"] = None
         self.assertIsNone(next(r for r in rank(nodes, {}, 100, files)
                                if r["members"] == ["twice"])["modeled_speedup"])
+
+    def test_shared_sampled_callback_does_not_get_a_free_boundary(self):
+        nodes = {key: dict(ms=20, calls=n, line=1, file="demo.js")
+                 for key, n in [("first", 1), ("second", 2), ("helper", 300)]}
+        files = {"demo.js": {"lines": 3, "spans": {}, "effects": []}}
+        rows = rank(nodes, {("first", "helper"): 1, ("second", "helper"): 3},
+                    100, files, sampled=True)
+        first = next(r for r in rows if r["members"] == ["first"])
+        self.assertIsNone(first["crossings"])
+        self.assertIsNone(first["max_crossing_us"])
+        self.assertIsNone(first["modeled_speedup"])
 
     def test_interval_and_gate(self):
         self.assertIsNone(interval([2.] * 5))
@@ -108,6 +128,16 @@ class Live(unittest.TestCase):
                                 capture_output=True, text=True, timeout=150)
         self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
         return result
+
+    def test_recursive_call_counts(self):
+        (self.root / "recursive.py").write_text(
+            "def inner(n):\n    if n: inner(n-1)\ndef outer():\n    inner(7)\nouter()\n")
+        report, _ = profile([sys.executable, "recursive.py"], self.root, "", "stdio", timeout=120)
+        ident = "recursive.py:1:inner"
+        self.assertEqual(report["nodes"][ident]["calls"], 8)
+        self.assertIn(dict(caller=ident, callee=ident, weight=7), report["edges"])
+        inner = next(r for r in report["candidates"] if r["members"] == [ident])
+        self.assertEqual((inner["internal_calls"], inner["crossings"]), (7, 1))
 
     def test_first_response(self):
         self.scripts("if test -e ready; then echo 2; else touch ready; echo 1; fi", "echo 2")

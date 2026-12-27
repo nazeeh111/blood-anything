@@ -21,6 +21,23 @@ export PATH="$PWD/bin:$PATH"
 blood-anything --help
 ```
 
+## Download tested packages
+
+Open [Migration checks](https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml)
+and choose a successful push to `main`. In **Artifacts**, select `blood-anything-`
+followed by that commit's full revision. GitHub requires sign-in for Actions downloads.
+Unpack the artifact into a fresh directory. It contains the wheel, Python source package,
+npm tarball, source ZIP, offline demo and `SHA256SUMS`.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+Compare the digests to the end of the **Exercise the actual release packages offline**
+step on both hosts. If an artifact expires, check out that revision and follow the
+[release verification steps](#release-verification). The packages are built from this
+repository. No installation from an unscoped registry name is required.
+
 ## Install a local package
 
 Use the provided wheel or build one with uv 0.11.20. No dependency resolution is needed at
@@ -88,7 +105,11 @@ blood-anything doctor
 
 The installer does not edit your shell profile. If a managed runner prevents atomic renames
 inside a workspace, use a writable private temporary directory for TMPDIR and XDG_CACHE_HOME.
-Use an isolated compiler store for experiments. No global update is required.
+Reuse the verified installation across projects instead of making another compiler
+copy. The installer can reuse archives through `--cache DIRECTORY`. Its default
+download cache is `.blood-anything/downloads`. The sample sweeps and lift tests
+use a private, temporary compiler store per experiment. The application itself lets
+Blood manage a compatible per-workspace store. No global update is required.
 
 ## Release verification
 

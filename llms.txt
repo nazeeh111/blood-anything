@@ -7,6 +7,7 @@
 - [README](README.md) — Install, run a first port and check the tested scope.
 - [Try Pixelmatch](docs/launch.md) — Inspect the wrong image, reduce it and apply the repair offline.
 - [Install](docs/install.md) — Local wheel, npm tarball, compiler and Wasm linker.
+- [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust and Go to Blood.
 - [Workflow](docs/workflow.md) — How to choose a migration boundary, restrict a lift and replay it.
 - [Agent skill](src/blood_anything/skills/blood-anything/SKILL.md) — Portable task instructions for Codex, Claude Code and OpenCode.
 - [Protocol](docs/protocol.md) — Executable, byte, structured-input and file effect contracts.
@@ -16,6 +17,7 @@
 
 - [Hosted benchmarks](docs/evidence.md#hosted-results) — Linux and macOS timing ranges, crossover and rejection.
 - [Evidence](docs/evidence.md) — Raw measurements, uncertainty, pinned upstream tests and reproduction commands.
+- [Raw timing pairs](evidence/repeat.json) — Original and candidate nanoseconds from 462 hosted trials.
 - [Independent audit](scripts/audit.py) — Standard-library-only recalculation of supplied evidence.
 - [Pixelmatch](examples/pixelmatch/SCOPE.md) — Correct count, wrong image, minimized regression.
 - [Comparison](docs/research.md) — Other Blood Anything implementations and Rust Anything.

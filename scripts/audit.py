@@ -221,6 +221,34 @@ def audit_boundary(saved, table):
     check(len(binaries) == 1, "the shared-library boundary trial used different binaries")
 
 
+
+def audit_hosted(reference):
+    """Recompute the public repeat from portable [original, candidate] pairs."""
+    first = document(EVIDENCE / "hosted.json")
+    repeat = document(EVIDENCE / "repeat.json")
+    wanted = {(row["experiment"], row["label"]) for row in reference}
+    check(set(first["hosts"]) == set(repeat["hosts"]) == {"Linux", "macOS"}, "missing host")
+    for host, run in repeat["hosts"].items():
+        initial = first["hosts"][host]["rows"]
+        rows = run["rows"]
+        for suite in (initial, rows):
+            labels = {(row["experiment"], row.get("label", "1")) for row in suite}
+            check(len(suite) == len(labels) and labels == wanted, "incomplete hosted experiment")
+            for row in suite:
+                low, high = row["interval"]
+                check(0 < low <= row["speedup"] <= high, "median outside interval")
+                verdict = "migrate" if low > 1.1 else "keep" if high <= 1.1 else "inconclusive"
+                check(row["decision"] == verdict, "incorrect hosted decision")
+        for row in rows:
+            pairs = row["wall_ns"]
+            check(len(pairs) == 11 and all(len(p) == 2 and all(type(t) is int and t > 0 for t in p)
+                                           for p in pairs), "invalid hosted sample")
+            ratios = [original / candidate for original, candidate in pairs]
+            check(row["speedup"] == median(ratios) and row["interval"] == interval(ratios),
+                  "hosted summary differs from raw pairs")
+        print(f"{host:16} {len(rows)} buckets · {sum(len(row['wall_ns']) for row in rows)} hosted pairs")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", help="benchmark, sweep or boundary directory")
@@ -239,6 +267,7 @@ if __name__ == "__main__":
             audit_boundary(EVIDENCE / "boundary", table)
             audit_bench(EVIDENCE / "benchmarks", table)
             audit_bench(EVIDENCE / "sweep", table)
+            audit_hosted(table)
         print("Evidence is internally consistent. Run the workloads to test behavior on your machine.")
     if args.samples:
         for row in table:

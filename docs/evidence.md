@@ -32,6 +32,16 @@ A ratio of 2 means that the port took half the time. The brackets give a range f
 
 The [full set of hosted summaries](../evidence/hosted.json) preserves the job log values, load averages, job IDs and archive digests. Both jobs ran the arithmetic audit before uploading their raw samples. [Linux archive](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/artifacts/17991826527) · [macOS archive](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/artifacts/17992013446). Actions archives may require sign-in and expire. The macOS runner reported high load, including 47.47 before Python and 28.47 before the sweep. These are observations of two hosts, not a prediction for a deployment.
 
+### Repeating the experiment
+
+We repeated the experiment on [Linux](https://github.com/nazeeh111/blood-anything/actions/runs/52155561375/job/161279006584) and [macOS](https://github.com/nazeeh111/blood-anything/actions/runs/52155561375/job/161292668787) at [b535894](https://github.com/nazeeh111/blood-anything/tree/b53589454ed12cee02e208519b84e1345af7026f). This time GitHub provided macOS 26 in place of macOS 15. The Python, Node and Blood versions were unchanged. The original macOS job did not get a runner. Only that job was retried. The hosted runners share resources, so compare directions and intervals alongside medians.
+
+![At 16 calls per process the repeat cleared the speed threshold at 128 characters on Linux and 384 on macOS.](assets/hosted.svg)
+
+The 384-character workload was faster on both hosts again. The 100,000-call JavaScript workload was slower on both targets again. The first qualifying length in the fixed-call sweep moved to 384 on the second Mac. Its 256-character median was 2.13× but its interval ran from 1.02× to 2.77×. This misses the rule requiring the lower end to exceed 1.10×. A port that looks promising can still need another measurement.
+
+The [462 original and candidate timing pairs](../evidence/repeat.json) are the audit program's JSON lines from those jobs, grouped by host. The audit checked each timed response, the call count and the library identity on the runner before exporting these costs. The committed pairs support a separate check of every median, interval and decision without GitHub or the CLI. They do not contain the full application output or memory samples. Run the commands below for those details. The hosted results apply to the linked revisions. Rerun after changing a caller or a bridge.
+
 ## Original local run
 
 The original results below come from one Apple silicon Mac, Darwin 27.3.0, Python 3.14.7, Node 24.14.0

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="594" viewBox="0 0 1180 594" role="img" aria-labelledby="heading detail">
+<title id="heading">When did native Blood beat Python?</title>
+<desc id="detail">Paired edit-distance timings in the repeat. At sixteen calls per process, the first clear win was 128 characters on Linux and 384 on macOS.</desc>
+<rect width="1180" height="594" rx="12" fill="#141416"/>
+<text x="36" y="52" font-family="Helvetica Neue,Arial,sans-serif" font-size="32" font-weight="700" text-anchor="start" fill="#f6f5f3">When did native Blood beat Python?</text>
+<text x="36" y="87" font-family="Helvetica Neue,Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#c8c8cf">Edit distance   /   16 calls per process   /   11 pairs per size   /   Repeat on two hosts</text>
+<text x="36" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#c8c8cf">Characters</text>
+<text x="194.0" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle" fill="#c8c8cf">0.5×</text>
+<path d="M194.0 158v356" stroke="#38383f"/>
+<text x="346.0" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle" fill="#c8c8cf">1×</text>
+<path d="M346.0 158v356" stroke="#38383f"/>
+<text x="498.0" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle" fill="#c8c8cf">2×</text>
+<path d="M498.0 158v356" stroke="#38383f"/>
+<text x="650.0" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle" fill="#c8c8cf">4×</text>
+<path d="M650.0 158v356" stroke="#38383f"/>
+<text x="802.0" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle" fill="#c8c8cf">8×</text>
+<path d="M802.0 158v356" stroke="#38383f"/>
+<path d="M366.9 157v359" stroke="#e5e5ed" stroke-width="1.6" stroke-dasharray="5 5"/>
+<text x="993" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="end" fill="#ff8491">Linux</text>
+<text x="1133" y="143" font-family="Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="end" fill="#93b6ff">macOS</text>
+<text x="114" y="189" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">0</text>
+<path d="M251.13 174H255.55M251.13 169v10M255.55 169v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="253.28" cy="174" r="6" fill="#ff8491"/>
+<text x="993" y="189" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">0.66×</text>
+<path d="M238.62 190H307.99M238.62 185v10M307.99 185v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M265.64 183l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="189" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">0.69×</text>
+<text x="114" y="241" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">8</text>
+<path d="M252.27 226H259.1M252.27 221v10M259.1 221v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="254.13" cy="226" r="6" fill="#ff8491"/>
+<text x="993" y="241" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">0.66×</text>
+<path d="M217.62 242H295.6M217.62 237v10M295.6 237v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M249.79 235l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="241" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">0.64×</text>
+<text x="114" y="293" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">32</text>
+<path d="M265.26 278H272.14M265.26 273v10M272.14 273v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="269.45" cy="278" r="6" fill="#ff8491"/>
+<text x="993" y="293" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">0.71×</text>
+<path d="M219.59 294H329.24M219.59 289v10M329.24 289v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M281.68 287l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="293" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">0.75×</text>
+<text x="114" y="345" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">64</text>
+<path d="M302.99 330H309.59M302.99 325v10M309.59 325v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="307.52" cy="330" r="6" fill="#ff8491"/>
+<text x="993" y="345" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">0.84×</text>
+<path d="M259.37 346H382.51M259.37 341v10M382.51 341v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M292.4 339l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="345" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">0.78×</text>
+<text x="114" y="397" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">128</text>
+<path d="M403.68 382H410.43M403.68 377v10M410.43 377v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="408.73" cy="382" r="6" fill="#ff8491"/>
+<text x="993" y="397" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">1.33×</text>
+<path d="M328.25 398H478.64M328.25 393v10M478.64 393v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M390.82 391l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="397" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">1.23×</text>
+<text x="114" y="449" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">256</text>
+<path d="M592.35 434H603.84M592.35 429v10M603.84 429v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="596.25" cy="434" r="6" fill="#ff8491"/>
+<text x="993" y="449" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">3.13×</text>
+<path d="M349.57 450H569.61M349.57 445v10M569.61 445v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M512.1 443l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="449" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">2.13×</text>
+<text x="114" y="501" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="500" text-anchor="end" fill="#f6f5f3">384</text>
+<path d="M749.86 486H765.34M749.86 481v10M765.34 481v10" fill="none" stroke="#ff8491" stroke-width="2.5"/>
+<circle cx="760.47" cy="486" r="6" fill="#ff8491"/>
+<text x="993" y="501" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#ff8491">6.62×</text>
+<path d="M490.02 502H743.75M490.02 497v10M743.75 497v10" fill="none" stroke="#93b6ff" stroke-width="2.5"/>
+<path d="M730.24 495l7 7-7 7-7-7z" fill="#93b6ff"/>
+<text x="1133" y="501" font-family="Helvetica Neue,Arial,sans-serif" font-size="22" font-weight="600" text-anchor="end" fill="#93b6ff">5.77×</text>
+<text x="36" y="554" font-family="Helvetica Neue,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#c8c8cf">Marks show median speedup. Bars show its interval. A win requires the full bar to clear the dashed 1.10× line.</text>
+</svg>

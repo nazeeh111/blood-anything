@@ -3,10 +3,33 @@
 <desc id="description">A Pixelmatch port reports 38, identical to JavaScript, but paints 38 pixels blue instead of red. Both images come from the recorded run.</desc>
 <rect width="1280" height="420" fill="#121214"/>
 <g transform="translate(0 0)">
-<g transform="translate(44 38) scale(1.1)">
-<path fill="#f6f5f3" fill-rule="evenodd" d="M8 2h12v4h4v4h-4v4h4v4h4v8h-4v4H4V18h4v-4H4V6h4zM12 8v6h4V8zm0 12v4h8v-4z"/>
-<path fill="#ff6b78" d="M26 2h6v6h-6z"/></g>
-<text x="92" y="65" font-family="Helvetica Neue,Arial,sans-serif" font-size="25" font-weight="700" fill="#f6f5f3" letter-spacing="-0.7">Blood Anything</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" x="42" y="32" width="56" height="46" shape-rendering="crispEdges" role="img" aria-labelledby="title">
+  <title id="title">Blood Anything, a pixel drop comparing red and blue outputs</title>
+  <defs>
+    <path id="body" d="M30 2h4v4h3v4h4v4h4v4h3v5h3v13h-3v5h-5v3h-4v2h3v4H31v-5h-2v5H18v-4h4v-3h-4v-3h-4v-5h-2V24h2v-5h4v-4h4v-4h4V7h4z"/>
+    <path id="arm" d="M5 23h6v6h5v5H9v-2H6v-4H5z"/>
+  </defs>
+  <g fill="#191722" stroke="#fff9f6" stroke-width="2" stroke-linejoin="miter">
+    <use href="#body"/><use href="#arm"/><use href="#arm" transform="translate(64) scale(-1 1)"/>
+    <rect x="1" y="16" width="12" height="12"/><rect x="51" y="16" width="12" height="12"/>
+  </g>
+  <g fill="#191722">
+    <use href="#arm"/><use href="#arm" transform="translate(64) scale(-1 1)"/>
+    <use href="#body"/>
+    <rect x="1" y="16" width="12" height="12"/><rect x="51" y="16" width="12" height="12"/>
+  </g>
+  <path fill="#bb2148" d="M32 6h1v3h3v4h3v3h4v4h3v5h2v10h-3v4h-5v3H25v-2h-5v-3h-3v-4h-2v-8h2v-4h4v-4h4v-4h4v-3h3z"/>
+  <path fill="#ff4859" d="M32 6h1v3h3v4h3v3h4v4h2v13h-3v3H22v-2h-5v-2h-2v-7h2v-4h4v-4h4v-4h4v-3h3z"/>
+  <path fill="#ff9392" d="M21 17h4v-4h4v4h-4v4h-4v4h-4v-4h4z"/>
+  <path fill="#fff9f6" d="M22 18h3v3h-3z"/>
+  <path fill="#191722" d="M23 24h18v2h3v7h-3v2H23v-2h-3v-7h3z"/>
+  <path fill="#fff9f6" d="M26 27h3v5h-3zM35 27h3v5h-3z"/>
+  <path fill="#ff9598" d="M19 31h3v2h-3zM42 31h3v2h-3z"/>
+  <path fill="#ff3849" d="M4 19h6v6H4z"/>
+  <path fill="#4772ff" d="M54 19h6v6h-6z"/>
+  <path fill="#fff9f6" d="M4 19h2v2H4zM54 19h2v2h-2z"/>
+</svg>
+<text x="110" y="65" font-family="Helvetica Neue,Arial,sans-serif" font-size="25" font-weight="700" fill="#f6f5f3" letter-spacing="-0.7">Blood Anything</text>
 <text x="44" y="172" font-family="Helvetica Neue,Arial,sans-serif" font-size="74" font-weight="700" fill="#f6f5f3" letter-spacing="-3">Same count.</text>
 <text x="44" y="248" font-family="Helvetica Neue,Arial,sans-serif" font-size="74" font-weight="700" fill="#f6f5f3" letter-spacing="-3">Wrong image.</text>
 <text x="48" y="314" font-family="Helvetica Neue,Arial,sans-serif" font-size="24" font-weight="400" fill="#c2c3c8" letter-spacing="0">Migrate to Blood. Check every byte.</text>
