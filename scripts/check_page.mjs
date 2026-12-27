@@ -23,7 +23,12 @@ async function check(widths) {
     for (const width of widths) {
       frame.width = width;
       const page = doc.documentElement;
-      assert(page.scrollWidth <= page.clientWidth, "page overflow at " + width);
+      if (page.scrollWidth > page.clientWidth) {
+        const overflow = [...doc.querySelectorAll("body *")]
+          .filter(n => n.getBoundingClientRect().right > page.clientWidth + 1)
+          .map(n => n.id || n.tagName).slice(0, 8);
+        throw Error("page overflow at " + width + " in " + overflow.join(", "));
+      }
       for (const id of ["shrink", "switch", "save", "reset"]) {
         const btn = el(id);
         const box = btn.getBoundingClientRect();
