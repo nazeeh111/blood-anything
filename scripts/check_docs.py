@@ -89,6 +89,16 @@ if __name__=="__main__":
     app = json.loads((ROOT / "evidence/application.json").read_bytes())
     for host, row in app["hosts"].items():
         check(f"{row['speedup']:.2f}× faster on {host}" in readme, f"application result drift for {host}")
+    repeat = json.loads((ROOT / "evidence/automatic.json").read_bytes())
+    evidence = (ROOT / "docs/evidence.md").read_text()
+    for host, suite in repeat["hosts"].items():
+        check(f"{suite['standalone']['speedup']:.2f}×" in readme, f"standalone repeat drift on {host}")
+        for row in suite["distance"]:
+            lo, hi = row["interval"]
+            cell = f"{row['speedup']:.2f}× [{lo:.2f}, {hi:.2f}]"
+            check(cell in evidence, f"generated edit distance drift on {host} {cell}")
+            if row["label"] == "384 x 16" and row["target"] == "native":
+                check(f"{row['speedup']:.2f}× on {host}" in readme, "generated distance headline drift")
     for scenario, size in (("python/native","8 × 1"), ("python/native","128 × 32"),
                            ("python/native","384 × 16"), ("leven/native","6 × 100000"),
                            ("leven/wasm","6 × 100000")):

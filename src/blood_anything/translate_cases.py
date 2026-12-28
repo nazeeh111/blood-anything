@@ -83,7 +83,7 @@ def _candidates(params, count, rng, low, high):
     yield from product(*(grid[:count] for grid in grids))
 
 
-def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int) -> list[dict]:
+def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int, *, exclude=None) -> list[dict]:
     """Generate up to count distinct rows per function within inclusive bounds."""
     require(type(count) is int and 1 <= count <= 10000, "sample count must be 1..10000")
     require(type(seed) is int, "seed must be an integer")
@@ -100,8 +100,9 @@ def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int
                 f"{name} requires a list of at most 256 parameter types")
         batch = {"function": name, "inputs": []}
         size += len(wire(batch)) + bool(batches)
-        seen = set()
-        for values in _candidates(params, count, random.Random(f"{seed}:{name}"), low, high):
+        seen = set((exclude or {}).get(name, ()))
+        total = count + len(seen)
+        for values in _candidates(params, total, random.Random(f"{seed}:{name}"), low, high):
             row = [list(v) if isinstance(v, bytes) else v for v in values]
             encoded = wire(row)  # Distinguish signed zero.
             if encoded in seen:
@@ -110,7 +111,45 @@ def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int
             require(size <= LIMIT, "sample batches exceed the byte limit, reduce the sample count")
             seen.add(encoded)
             batch["inputs"].append(row)
-            if len(seen) == count:
+            if len(batch["inputs"]) == count:
                 break
+        if exclude is not None:
+            require(len(batch["inputs"]) == count,
+                    f"{name} has too few unseen rows for --fresh {count}. "
+                    "Reduce --fresh or translate with wider valid bounds.")
         batches.append(batch)
     return batches
+
+
+def valid_batch(value, domain):
+    """Apply the same argument validation as the actual translation adapter."""
+    from .runtime.call import arguments
+
+    if (not isinstance(value, dict) or set(value) != {"function", "inputs"} or
+            not isinstance(value["function"], str) or not isinstance(value["inputs"], list)
+            or not value["inputs"]):
+        return False
+    params = domain["functions"].get(value["function"])
+    if not isinstance(params, list):
+        return False
+    try:
+        for row in value["inputs"]:
+            args = arguments(params, row)
+            if any(type(x) in (int, float) and not domain["min"] <= x <= domain["max"] for x in args):
+                return False
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def fresh_batches(domain, count, seed, corpus):
+    """Exclude individual argument rows even when their enclosing batches differ."""
+    signatures = domain.get("functions")
+    require(isinstance(signatures, dict) and signatures, "missing function signatures")
+    prior = {name: set() for name in signatures}
+    for batch in corpus:
+        require(isinstance(batch, dict) and batch.get("function") in prior
+                and isinstance(batch.get("inputs"), list), "expected recorded argument batches")
+        prior[batch["function"]].update(wire(row) for row in batch["inputs"])
+    functions = {name: {"params": params} for name, params in signatures.items()}
+    return cases(functions, count, seed, domain["min"], domain["max"], exclude=prior)

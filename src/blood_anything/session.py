@@ -54,25 +54,29 @@ class Failure(Exception):
     report: dict
 
 
+def session_root(path):
+    return path.parent.parent if path.name == "plan.json" and path.parent.name == STATE else path.parent
+
+
 class Session:
     @classmethod
-    def from_path(cls, path):
+    def from_path(cls, path, *, read_only=False):
         require(path.is_file(), f"plan not found: {path}")
         path = path.resolve()
-        root, tag = path.parent, None
-        if path.name == "plan.json" and path.parent.name == STATE:
-            root = path.parent.parent
-        elif path.name != PLAN:
+        root, tag = session_root(path), None
+        if root == path.parent and path.name != PLAN:
             tag = "plan-" + key(path.name)[:16]
-        result = cls(root, load(path), tag=tag)
+        result = cls(root, load(path), tag=tag, read_only=read_only)
         result.path = path
         return result
 
-    def __init__(self, root, config=_DEFAULT_PLAN, *, tag=None):
+    def __init__(self, root, config=_DEFAULT_PLAN, *, tag=None, read_only=False):
         self.root = root.resolve()
-        self.work = state(self.root)
+        self.work = self.root / STATE if read_only else state(self.root)
+        require(not self.work.is_symlink(), "refusing a symlinked state directory")
         if tag:
-            self.work = mkdir(self.work / tag)
+            self.work = self.work / tag if read_only else mkdir(self.work / tag)
+            require(not self.work.is_symlink(), "refusing a symlinked evidence directory")
         self.path = plan_path(self.root) if config is _DEFAULT_PLAN else None
         if self.path:
             require(self.path.is_file(), "start with blood-anything go -- <workload>")
@@ -285,6 +289,8 @@ class Session:
 
     def _failure(self, name, runner, value, expected, actual, budget, domain):
         first = difference(expected, actual)
+        if isinstance(self.plan.get("domain"), dict) and self.plan["domain"].get("type") == "calls":
+            domain = self.plan["domain"]
         def reproduce(small):
             try:
                 left, _ = self.execute(None, small)
@@ -365,11 +371,11 @@ class Session:
         new = not self.baseline.exists()
         baseline = self.record() if new else self._recording()
         candidate = self.candidate()
-        runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared)
         seed = self.plan.get("seed", 17) if seed is None else seed
         fresh = self.plan.get("fresh", 0) if fresh is None else fresh
         saved = self._saved()
         corpus = self._corpus(baseline, saved, fresh, seed, bool(pairs))
+        runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared)
         evidence = dict(version=1, engine=__version__, python=platform.python_version(),
                         started_utc=datetime.now(timezone.utc).isoformat(), load_average=list(os.getloadavg()),
                         logical_cpus=os.cpu_count(),
@@ -378,6 +384,8 @@ class Session:
                         recording=key(baseline), original=baseline["identity"], port=candidate,
                         build=abi, directory=str(out.relative_to(self.root)) if out else None,
                         targets=list(runners), observations=[], regressions=key(saved))
+        if self.port.get("calls") == "inputs":
+            evidence["batch_key"] = "inputs"
         repeated = {}
         for source, value, frozen in corpus:
             expected = frozen if new and source == "recorded" else self.stable(None, value, "original")
@@ -422,6 +430,8 @@ class Session:
         require(data["protocol"] == self.protocol and data["repeats"] == self.repeats,
                 "observation policy changed")
         require(data["port"] == self.candidate(), "port or plan changed, recheck")
+        if "batch_key" in data:
+            require(data["batch_key"] == self.port.get("calls") == "inputs", "batch policy changed")
         saved = self._saved()
         require(data["regressions"] == key(saved), "regressions changed, recheck")
         require(bool(data["build"]) == (self.port["kind"] != "command"), "wrong build type")

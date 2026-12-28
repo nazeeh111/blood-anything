@@ -122,6 +122,22 @@ of positional argument lists. Include every selected export. The response is
 one result per row in order, here `[6,7,0]`. A single byte-array argument uses
 an extra level of nesting, as in `{"function":"weight","inputs":[[[0,255]],[[]]]}`.
 
+## Check fresh inputs
+
+For a translated library with generated cases, ask for additional argument
+rows after reviewing the first results. The CLI excludes recorded rows and
+saved regressions for each function. The same seed repeats the same challenge.
+
+```sh
+blood-anything verify tested --fresh 8 --seed 731 --agent
+```
+
+Check `generated_samples` in the reply. Each export receives eight new rows.
+A finite domain can run out. A Boolean with both values recorded has no unseen
+inputs left. Reduce the request or use a new output directory with wider valid
+bounds. Custom batches and stdin apps have no inferred generation domain.
+Use an independently chosen corpus for those cases.
+
 ## Edit and replay
 
 To check the draft from the first example, edit `draft/port/port.blood` and

@@ -17,6 +17,36 @@ def sample(params, count=64, seed=17, low=-20, high=20):
 
 
 class TranslationCases(unittest.TestCase):
+    def test_fresh_rows_exclude_recordings_and_regressions_per_function(self):
+        from blood_anything.cases import generate, valid
+
+        signatures = {"add": ["i32", "i32"], "distance": ["str", "str"], "weight": ["bytes"]}
+        domain = dict(type="calls", functions=signatures, min=-16, max=16)
+        prior = cases({name: {"params": types} for name, types in signatures.items()}, 32, 42, -16, 16)
+        prior.append({"function": "add", "inputs": [[-5, 12]]})
+        fresh = generate(domain, 48, 87, prior)
+        self.assertEqual(generate(domain, 48, 87, prior), fresh)
+        self.assertNotEqual(generate(domain, 48, 88, prior), fresh)
+        self.assertEqual({record["function"] for record in fresh}, signatures.keys())
+        for record in fresh:
+            self.assertTrue(valid(record, domain))
+            known = {wire(row) for group in prior if group["function"] == record["function"]
+                     for row in group["inputs"]}
+            observed = {wire(row) for row in record["inputs"]}
+            self.assertEqual(len(observed), 48)
+            self.assertFalse(known.intersection(observed))
+        for function, inputs in (("weight", [[[256]]]), ("add", [[True, 4]]), ("add", [[0, 19]]),
+                                 ("distance", [["a", 1]]), ("absent", [[]])):
+            self.assertFalse(valid(dict(function=function, inputs=inputs), domain))
+
+    def test_no_fresh_claim_when_domain_exhausted(self):
+        from blood_anything.cases import generate
+        spec = dict(type="calls", functions={"id": ["i32"]}, min=0, max=3)
+        prior = [{"function": "id", "inputs": [[1], [2], [0]]}]
+        self.assertEqual(generate(spec, 1, 42, prior), [{"function": "id", "inputs": [[3]]}])
+        with self.assertRaisesRegex(Problem, "too few unseen rows"):
+            generate(spec, 2, 43, prior)
+
     def test_batch_shape_and_exhaustive_finite_grids(self):
         functions = {"constant": {"params": []}, "score": {"params": ["i32", "u64", "bool"]}}
         first, second = cases(functions, 100, 17, -1, 1)

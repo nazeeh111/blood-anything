@@ -4,6 +4,8 @@
 
 ## Start
 
+- [Agent workflow](docs/agents.md#machine-contract) — Resume with `blood-anything status --agent`. Use `--agent` for concise JSON and `--json` for full evidence.
+- [MCP](docs/agents.md#optional-mcp-server) — Translate inline source without running it or altering the project.
 - [Automatic translation](docs/translation.md) — Translate a file, directory or Cargo workspace. Inspect emitted functions and skips.
 - [Standalone commands](docs/translation.md#translate-a-python-command) — Python commands with zero or more integer input lines and one integer result.
 - [Python Unicode example](docs/translation.md#translate-unicode-text) — Translate two unmodified edit-distance algorithms and call them on text.

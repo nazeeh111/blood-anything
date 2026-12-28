@@ -144,27 +144,86 @@ def workload(root):
 
 
 def repair(root):
-    """First verification must compile the edited files. Replaying should exercise the regression."""
+    """Follow the same compact replies an agent sees, including a failure and restart."""
     project = root / "repair"
     project.mkdir()
     env = {**os.environ, "BLOOD_DB": str(root / "store")}
+
+    def agent(*args, expected=0):
+        p = subprocess.run([CLI, *args], cwd=project, env=env, capture_output=True, timeout=3600)
+        if p.returncode != expected or p.stderr:
+            raise ValueError((p.stderr + p.stdout).decode(errors="replace")[:1500])
+        data = json.loads(p.stdout)
+        if data["exit"] != expected or len(p.stdout) > 3000:
+            raise ValueError("incorrect or oversized agent reply")
+        return data
+
     (project / "costs.py").write_text("def square(n): return n * n\n")
-    run_json(project, env, "translate", "costs.py", "draft")
-    path = project / "draft/port/port.blood"
+    draft = agent("translate", "costs.py", "draft", "--agent")
+    path = project / draft["edit"][0]
     original = path.read_text()
     wrong = original.replace("v_n * v_n", "v_n + v_n")
     if wrong == original:
         raise ValueError("did not introduce the deliberate arithmetic defect")
     path.write_text(wrong)
-    failure = run_json(project, env, "verify", "draft", "--target", "both", "--count", "8", expected=1)
-    reduced = failure["reduced"]["input"]
+    if draft["next"] != {"argv": ["blood-anything", "verify", "draft", "--agent"], "runs_code": True}:
+        raise ValueError("unexpected draft handoff")
+    failure = agent(*draft["next"]["argv"][1:], "--target", "both", "--count", "8", expected=1)
+    incident = agent("status", "draft", "--agent")
+    if incident["status"] != "mismatch" or incident["regression"] != failure["regression"]:
+        raise ValueError(f"failure did not survive handoff: {incident}")
+    fixture = json.loads((project / incident["regression"]).read_bytes())
+    reduced = fixture["data"]["input"]
     if reduced["function"] != "square" or len(reduced["inputs"]) != 1 or path.read_text() != wrong:
         raise ValueError("expected a single-row failure on the edited source")
     path.write_text(original)
-    result = run_json(project, env, "verify", "draft")
-    if result["targets"] != ["native", "wasm"] or result["verified_samples"] != 9:
-        raise ValueError("the original inputs and regression did not run on both targets")
-    print("PASS verify kept the edit, minimized a mismatch and replayed the repair", flush=True)
+    if incident["next"] != draft["next"]:
+        raise ValueError("an agent must be able to recheck the same edited port")
+    result = agent(*incident["next"]["argv"][1:], "--fresh", "7", "--seed", "905")
+    if (result["targets"] != ["native", "wasm"] or result["verified_samples"] != 16
+            or result["generated_samples"] != 7):
+        raise ValueError("the recorded, reduced and unseen inputs did not run on both targets")
+    if result["next"] != {"argv": ["blood-anything", "status", "draft", "--agent"], "runs_code": False}:
+        raise ValueError("unexpected status handoff")
+    final = agent(*result["next"]["argv"][1:])
+    if final["status"] != "sampled" or final["verified_samples"] != 16:
+        raise ValueError("agent could not recover the verified result")
+    proof = run_json(project, env, "audit", "--plan", final["plan"])
+    old, new = set(), set()
+    for row in proof["observations"]:
+        values = new if row["source"] == "generated" else old
+        values.update(v for v, in row["input"]["inputs"])
+    if len(new) != 7 or new.intersection(old):
+        raise ValueError("repeated or previously seen arguments in the fresh batch")
+    print("PASS agent resumed a failure, kept the edit and checked 7 unseen inputs", flush=True)
+
+
+def multiple(root):
+    """A just-failed export must remain visible when another caller is stale."""
+    src = root / "src"
+    src.mkdir()
+    (src / "a.py").write_text("def square(n): return n * n\n")
+    (src / "b.py").write_text("def double(x): return x + x\n")
+    env = {**os.environ, "BLOOD_DB": str(root / "store")}
+    data = run_json(root, env, "translate", "src", "draft", "--count", "4", "--verify")
+    if data["verified_samples"] != 8:
+        raise ValueError("expected two fully tested callers")
+    draft = root / "draft"
+    source = draft / "port" / data["files"][0]["output"]
+    original = source.read_text()
+    source.write_text(original.replace("v_n * v_n", "v_n + v_n"))
+    failure = run_json(root, env, "verify", "draft", expected=1)
+    resumed = run_json(root, env, "status", "draft")
+    if (resumed["status"] != "mismatch" or resumed.get("recheck_count") != 1
+            or (root / resumed["regression"]) != draft / failure["regression"]
+            or not (root / resumed["regression"]).is_file()):
+        raise ValueError(f"multi-module status lost the current incident: {resumed}")
+    source.write_text(original)
+    run_json(root, env, "verify", "draft")
+    verified = run_json(root, env, "status", "draft")
+    if verified["status"] != "sampled" or verified["verified_samples"] != 9:
+        raise ValueError("replay missed a caller after the repair")
+    print("PASS multi-module status preserved the failing export and tracked its stale sibling", flush=True)
 
 
 if __name__ == "__main__":
@@ -173,6 +232,7 @@ if __name__ == "__main__":
     for trial, *args in [
         (workload,),
         (repair,),
+        (multiple,),
         (execute, "two-lines", {"cost.py": two}, "cost.py", ["--app"]),
         (execute, "command", {"fare.py": PROGRAM}, "fare.py", ["--app"]),
         (execute, "workspace", WORKSPACE, "Cargo.toml", ["-f", "total"], "shop/src/prices.rs"),

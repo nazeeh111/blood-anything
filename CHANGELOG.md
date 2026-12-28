@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- Return compact agent results and inspect a migration without executing it. Preview source from stdin or the local MCP tool.
+- Install and check Codex, Claude Code and OpenCode skills together. Test additional unseen argument rows after a repair.
+
 - Translate files, directories and Cargo workspace sources to editable Blood across seven languages.
 - Replay a shared native and Wasm build through generated callers and report unsupported functions.
 - Draft a measured function and its helpers on the first `go` run. Check the edited draft with `verify DIRECTORY`.

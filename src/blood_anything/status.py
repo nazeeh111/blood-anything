@@ -1,0 +1,186 @@
+"""Read saved migration state without starting commands or creating project files."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from .build import blood_sources
+from .core import STATE, Problem, file_hash, key, load, open_seal, require
+from .session import PLAN, Session, plan_path
+
+
+_ERRORS = (Problem, OSError, TypeError, ValueError, KeyError, AttributeError, IndexError,
+           RuntimeError, OverflowError)
+
+
+def _path(base, name, *, inside=False):
+    path = Path(os.path.abspath(base / name))
+    require(not inside or path.is_relative_to(base), "path escapes the project")
+    require(not any(part.startswith(".env") for part in path.parts), "private file")
+    # Inspect before resolving. A symlinked report must never redirect inspection.
+    component = Path(os.path.commonpath([base, path]))
+    for part in path.relative_to(component).parts:
+        component /= part
+        require(not component.is_symlink(), "symlinked status input")
+    return path
+
+
+def _plan(root, path, *, record=None, sources=None):
+    """Use the live evidence of a plan, never a cached translation verdict."""
+    result = {"scope": "plan", "plan": os.path.relpath(path, root), "status": "planned"}
+    try:
+        if record is not None:
+            require(file_hash(path) == record["plan_sha256"], "generated plan changed")
+        session = Session.from_path(path, read_only=True)
+        port = None
+        if session.port and "dir" in session.port:
+            port = _path(session.root, session.port["dir"], inside=True)
+            result["port"] = os.path.relpath(port, root)
+        first = _path(session.work, "first.json")
+        baseline = _path(session.work, session.baseline)
+        latest = _path(session.work, session.latest)
+    except _ERRORS:
+        return dict(result, status="stale" if record else "blocked",
+                    reason="Plan is missing, changed or invalid.")
+
+    try:
+        if latest.is_file():
+            result["evidence"] = os.path.relpath(latest, root)
+            current = open_seal(latest)
+            if current["status"] == "incomplete":
+                return dict(result, status="incomplete", reason="No current passing verification.")
+            if current["status"] == "mismatch":
+                require(current["recording"] == key(session._recording())
+                        and current["port"] == session.candidate(), "changed since mismatch")
+                fixture = _path(session.root, current["regression"], inside=True)
+                reduced = current["reduced"]
+                require(key(open_seal(fixture)) == key(dict(protocol=session.protocol,
+                        input=reduced["input"], expected=reduced["expected"])), "regression changed")
+                return dict(result, status="mismatch", regression=os.path.relpath(fixture, root),
+                            target=current["target"], reason="Replay the reduced regression after repair.")
+            data = session.audit()
+            rows = data["observations"]
+            batched = session.port.get("calls") == "inputs"
+            if record is not None:
+                require(data["build"]["sources"] == sources and port == path.parent / "port",
+                        "verified a different package")
+                names = {fn["name"] for fn in record["functions"] if fn.get("exported")}
+                if names:
+                    require(batched and names == {row["input"]["function"] for row in rows
+                                                   if row["expected"]["exit"] == 0}, "export coverage")
+                else:
+                    require(session.port["kind"] == "app", "expected an application")
+            count = sum(len(row["input"]["inputs"]) for row in rows) if batched else len(rows)
+            return dict(result, status="sampled", targets=data["targets"], verified_samples=count)
+        if baseline.is_file():
+            session._recording()
+            return dict(result, status="recorded", evidence=os.path.relpath(baseline, root))
+        if first.is_file():
+            saved = open_seal(first)
+            session.check_first(session.plan.get("workload", session.cases[0]), saved["outcome"])
+            require(key(saved["input"]) == key(session.plan.get("workload", session.cases[0])),
+                    "first request changed")
+            return dict(result, status="profiled", evidence=os.path.relpath(first, root))
+        return result
+    except _ERRORS:
+        # Errors can contain the captured request or response. Do not relay them.
+        return dict(result, status="stale", reason="Saved evidence no longer matches this plan or its files.")
+
+
+def _translation(root, folder):
+    rel = os.path.relpath(folder, root)
+    result = dict(scope="translation", translation=rel, report=os.path.relpath(folder / "translation.json", root))
+    try:
+        data = load(_path(folder, "translation.json"))
+        require(data["version"] == 1 and isinstance(data["files"], list) and data["files"],
+                "expected a translation report")
+        files = data["files"]
+        rows = [fn for rec in files for fn in rec["functions"]]
+        app = data.get("kind") == "app"
+        emitted = sum(fn["status"] == "emitted" for fn in rows)
+        blocked = len(rows) - emitted
+        exports = sum(bool(fn.get("exported")) for fn in rows)
+        unreadable = sum("error" in r for r in files)
+        result.update(emitted=emitted, blocked=blocked, exports=exports, unreadable=unreadable,
+                      kind="app" if app else "library", partial=bool(blocked or unreadable or data.get("missing")))
+        require((emitted, blocked, exports) == (data["emitted"], data["blocked"], data["exports"]),
+                "translation counts changed")
+        if result["partial"]:
+            result["diagnostics"] = [
+                dict(file=rec["path"], line=fn["line"], function=fn["name"], reason=fn["reason"][:200])
+                for rec in files for fn in rec["functions"] if "reason" in fn][:3]
+            result["missing"] = data.get("missing", [])[:3]
+        if not emitted:
+            return dict(result, status="blocked", reason="No supported function bodies were emitted.")
+        port = _path(folder, "port")
+        result["port"] = os.path.relpath(port, root)
+    except _ERRORS:
+        return dict(result, status="blocked", reason="Expected a valid translation.json and a local port.")
+
+    try:
+        base = _path(folder, data["source_root"])
+        for rec in files:
+            source = _path(base, rec["path"], inside=True)
+            if file_hash(source) != rec["sha256"]:
+                return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
+        actual = blood_sources(port)
+        result["edited"] = actual != data["sources"]
+        selected = [r for r in files if "plan" in r]
+        if not selected:
+            require(data["status"] in {"checked", "emitted", "blocked", "incomplete"},
+                    "missing verification plans")
+            return dict(result, status="edited" if result["edited"] else data["status"])
+        expected = [r for r in files if app or any(f.get("exported") for f in r["functions"])]
+        require(selected == expected and len({r["plan"] for r in selected}) == len(selected),
+                "missing or duplicate caller plan")
+        checks = [_plan(root, _path(folder, rec["plan"], inside=True), record=rec, sources=actual)
+                  for rec in selected]
+        result["plans"] = [c["plan"] for c in checks]
+        if len(checks) == 1:
+            result["plan"] = checks[0]["plan"]
+        # A failure on the edited package can leave other callers on their old builds.
+        # Keep the live, validated regression visible even if a sibling needs replay.
+        for state in ("mismatch", "stale", "blocked", "incomplete", "recorded", "profiled", "planned"):
+            failed = next((c for c in checks if c["status"] == state), None)
+            if failed:
+                pending = [c["plan"] for c in checks if c is not failed and c["status"] != "sampled"]
+                if pending:
+                    result.update(recheck=pending[:5], recheck_count=len(pending))
+                if state in {"recorded", "profiled", "planned"}:
+                    return dict(result, status="stale" if data["status"] == "sampled" else "incomplete",
+                                reason="A caller is missing verification evidence.", plan=failed["plan"])
+                return {**result, **{k: v for k, v in failed.items() if k not in {"scope", "port"}}}
+        targets = checks[0]["targets"]
+        require(all(c["status"] == "sampled" and c["targets"] == targets for c in checks),
+                "inconsistent target coverage")
+        evidence = [c["evidence"] for c in checks]
+        return dict(result, status="sampled", targets=targets,
+                    verified_samples=sum(c["verified_samples"] for c in checks),
+                    evidence=evidence[0] if len(evidence) == 1 else evidence)
+    except _ERRORS:
+        return dict(result, status="stale", reason="Translation files or verification plans are missing or changed.")
+
+
+def inspect_status(root: Path, path: Path | None = None, *, plan: Path | None = None) -> dict:
+    """Inspect a specific translation, a plan, or the conventional project paths."""
+    root = Path(root).resolve()
+    require(path is None or plan is None, "select a translation directory or --plan, not both")
+    if path is not None:
+        result = _translation(root, _path(root, path))
+    elif plan is not None:
+        result = _plan(root, _path(root, plan))
+    else:
+        state = _path(root, STATE)
+        _path(root, PLAN)
+        _path(state, "plan.json")
+        default = plan_path(root)
+        if default.is_file():
+            result = _plan(root, default)
+            draft = _path(state, "draft")
+            if _path(draft, "translation.json").is_file():
+                result["draft"] = os.path.relpath(draft, root)
+        elif _path(root, "blood-port/translation.json").is_file():
+            result = _translation(root, root / "blood-port")
+        else:
+            result = dict(scope="project", status="empty")
+    return {"root": ".", **result}

@@ -1,0 +1,164 @@
+"""Small, stable handoffs for coding agents. Never attach a recorded workload."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from .core import STATE, path_argument
+
+
+def _short(value, limit=240):
+    return str(value)[:limit]
+
+
+def _command(*parts, runs=False):
+    # Present data, not a shell command. Never include arbitrary workload argv.
+    action, *tail = parts
+    # The final token is always the output directory or a plan path. Path("./--agent")
+    # normalizes away the dot and could otherwise dispatch against a default plan.
+    return {"argv": ["blood-anything", action, *tail[:-1], path_argument(tail[-1]), "--agent"],
+            "runs_code": runs}
+
+
+def _translation(data, out):
+    view = {k: data[k] for k in ("status", "kind", "partial", "emitted", "exports", "blocked",
+                                 "unreadable", "verified_samples", "generated_samples", "targets")
+            if k in data}
+    view.setdefault("kind", "library")
+    failures, outputs, plans = [], [], []
+    for record in data["files"]:
+        src = record["path"]
+        if "error" in record:
+            failures.append({"file": src, "reason": _short(record["error"])})
+        if out and record.get("plan"):
+            plans.append(str(out / record["plan"]))
+        if out and record.get("output"):
+            outputs.append(str(out / "port" / record["output"]))
+        for fn in record["functions"]:
+            if "reason" in fn:
+                failures.append(dict(file=src, line=fn["line"], function=_short(fn["name"]),
+                                     reason=_short(fn["reason"])))
+    for name in data.get("missing", []):
+        failures.append(dict(function=_short(name), reason="requested function not found"))
+    view["issues"] = failures[:5]
+    view["more_issues"] = max(0, len(failures) - 5)
+    view["file_count"] = len(data["files"])
+    if out:
+        view["report"] = str(out / "translation.json")
+        if outputs:
+            view["edit"] = outputs[:5]
+        if plans:
+            view.update(plans=plans[:5], plan_count=len(plans))
+        if data["status"] == "sampled":
+            view["next"] = _command("status", out)
+        elif data["exports"] or data.get("kind") == "app":
+            view["next"] = _command("verify", out, runs=True)
+    else:
+        view["code"] = data["code"]
+    return view
+
+
+def _evidence(data):
+    rows = data["observations"]
+    count = len(rows)
+    if data.get("batch_key") == "inputs":
+        count = sum(len(row["input"]["inputs"]) for row in rows)
+    view = dict(status=data["status"], targets=data["targets"], verified_samples=count)
+    if data.get("directory"):
+        view["build"] = data["directory"]
+    if "benchmark" in data:
+        buckets = [dict(target=name, label=_short(row["label"], 80), speedup=row["speedup"],
+                        interval=row["interval"], decision=row["decision"])
+                   for name, series in data["benchmark"]["results"].items() for row in series["buckets"]]
+        view["measurements"] = buckets[:8]
+        view["more_measurements"] = max(0, len(buckets) - 8)
+    return view
+
+
+def response(args, data, code):
+    """Bound lists, preserve outcome paths and distinguish running trusted code from inspection."""
+    name = args.action
+    report = {"version": 1, "command": name, "exit": code}
+    if code == 130:
+        return {**report, **data}
+    if data.get("status") == "mismatch" and "reduced" in data:
+        result = data["reduced"]
+        report.update(status="mismatch", target=data["target"], path=result["difference"]["path"],
+                      before_bytes=result["before_bytes"], after_bytes=result["after_bytes"],
+                      regression=data["regression"])
+        if (name == "verify" and args.draft) or name == "translate":
+            directory = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
+            report["regression"] = str(directory / data["regression"])
+            report["next"] = _command("verify", directory, runs=True)
+        elif getattr(args, "plan", None):
+            from .session import session_root
+            import os
+            base = session_root(args.plan.resolve())
+            report["regression"] = os.path.relpath(base / data["regression"])
+            report["next"] = _command("verify", "--plan", args.plan, runs=True)
+        if data.get("port", {}).get("blood"):
+            report["review"] = "Inspect the failing fixture locally. Fix the port and rerun verification."
+    elif data.get("status") == "blocked" and "reason" in data and "scope" not in data:
+        # Subprocess diagnostics can contain the user's raw inputs and stderr.
+        report.update(status="blocked", reason=_short(data["reason"].splitlines()[0] if data["reason"] else "Blocked"))
+        if "\n" in data["reason"]:
+            report["review"] = "Open the full diagnostic locally without --agent before retrying."
+        if name == "translate" and str(args.source) != "-":
+            out = args.out or args.destination or Path("blood-port")
+            if (out / "translation.json").is_file():
+                report["next"] = _command("status", out)
+        if name == "verify" and args.draft:
+            report["next"] = _command("status", args.draft)
+    elif name == "status":
+        report.update({k: v for k, v in data.items() if k not in report})
+        for field in ("plans", "evidence"):
+            if isinstance(report.get(field), list) and len(report[field]) > 5:
+                report["more_" + field] = len(report[field]) - 5
+                report[field] = report[field][:5]
+        if data["status"] == "empty":
+            report["start"] = ["translate PATH --agent", "go --agent -- COMMAND"]
+        elif "draft" in data and data["status"] == "profiled":
+            report["next"] = _command("status", data["draft"])
+        elif data["status"] in {"emitted", "edited", "checked", "mismatch", "incomplete"}:
+            if data.get("translation") and (data.get("exports") or data.get("kind") == "app"):
+                report["next"] = _command("verify", data["translation"], runs=True)
+            elif data.get("plan") and not data.get("translation"):
+                report["next"] = _command("verify", "--plan", data["plan"], runs=True)
+        elif data["status"] == "stale":
+            report["review"] = "Review changed sources and saved evidence before rechecking. Keep the original active."
+    elif name == "translate" or name == "verify" and args.draft:
+        out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
+        report.update(_translation(data, None if "code" in data else out))
+    elif name in {"go", "profile"}:
+        report["status"] = "profiled"
+        report["method"] = data["method"]
+        report["candidates"] = [
+            dict(members=row["members"][:6], crossings=row["crossings"],
+                 modeled_speedup=row["modeled_speedup"], clears_target=row["clears_target"],
+                 risks=row["risks"][:5]) for row in data["candidates"][:3]]
+        if name == "go":
+            report.update(plan=data["plan"], task=f"{STATE}/TASK.md", profile=f"{STATE}/profile.json")
+            report["next"] = _command("status", "--plan", data["plan"])
+            if draft := data.get("draft"):
+                report["draft"] = draft
+                report["next"] = _command("status", draft["directory"])
+            if data.get("evidence"):
+                report.update(_evidence(data["evidence"]))
+                report["next"] = _command("status", "--plan", data["plan"])
+    elif "observations" in data:
+        report.update(_evidence(data))
+        if getattr(args, "plan", None):
+            report["plan"] = str(args.plan)
+            if name != "audit":
+                report["next"] = _command("audit", "--plan", args.plan)
+    elif name == "record":
+        report.update(status="recorded", count=len(data["cases"]))
+    elif name == "build":
+        report.update(status="built", directory=str(args.out), files=list(data["artifacts"])[:10])
+    elif name == "verify" and args.against:
+        report.update(status="sampled", compilers=[r["compiler"]["version"] for r in data["runs"]])
+    else:
+        report.update(status="ok" if code == 0 else "blocked")
+        report.update({k: v for k, v in data.items() if k not in report})
+    if report["status"] == "sampled":
+        report["scope_note"] = "Only the recorded inputs, targets and observed effects were checked."
+    return report

@@ -86,6 +86,12 @@ def un64(text):
         raise Problem("expected base64 bytes") from exc
 
 
+def path_argument(path):
+    """Keep a leading dash in a relative path from becoming a command option."""
+    name = os.fspath(path)
+    return "./" + name if name.startswith("-") else name
+
+
 def within(root, name):
     require(isinstance(name, str) and name and "\0" not in name and not Path(name).is_absolute(),
             f"expected a relative path, got {name!r}")

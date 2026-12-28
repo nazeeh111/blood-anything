@@ -303,15 +303,53 @@ def audit_application():
         hashes(base, {"tasks.py": row["source"]})
         check(set(row["generated"]) == {"package.blood", "port.blood"}, "incomplete generated app")
         hashes(base / "standalone", row["generated"])
-        pairs = row["pairs"]
-        check(len(pairs) == 11 and all(len(p) == 4 and all(type(v) is int and v > 0 for v in p)
-                                       for p in pairs), "invalid standalone measurements")
-        ratios = [p[0] / p[2] for p in pairs]
-        low, high = interval(ratios)
-        decision = "migrate" if low > 1.1 else "keep" if high <= 1.1 else "inconclusive"
-        check(row["speedup"] == median(ratios) and row["interval"] == [low, high]
-              and row["decision"] == decision, f"inconsistent {host} application decision")
-        print(f"{host:16} standalone · {len(pairs)} pairs · {median(ratios):.2f}x · {decision}")
+        audit_pairs(row, f"{host} standalone")
+        print(f"{host:16} standalone · 11 pairs · {row['speedup']:.2f}x · {row['decision']}")
+
+
+def audit_pairs(row, name):
+    pairs = row["pairs"]
+    check(len(pairs) == 11 and all(len(p) == 4 and all(type(v) is int and v > 0 for v in p)
+                                   for p in pairs), f"invalid paired measurements in {name}")
+    ratios = [p[0] / p[2] for p in pairs]
+    low, high = interval(ratios)
+    decision = "migrate" if low > 1.1 else "keep" if high <= 1.1 else "inconclusive"
+    check(row["speedup"] == median(ratios) and row["interval"] == [low, high]
+          and row["decision"] == decision, f"inconsistent paired decision for {name}")
+
+
+def audit_automatic():
+    """Compare both application runs and recompute every timed Unicode test response."""
+    first, again = (document(EVIDENCE / f) for f in ("application.json", "automatic.json"))
+    check(again["method"] == first["method"] and set(again["hosts"]) == set(first["hosts"])
+          and again["pairs"] == ["python_wall_ns", "python_max_rss_bytes", "candidate_wall_ns",
+                                  "candidate_max_rss_bytes"], "automatic experiment scope")
+    expected = {}
+    for size, repeat in ((8, 1), (128, 16), (384, 16)):
+        left, right = ("abcZ"*size)[:size], ("aZcd"*size)[:size]
+        request = dict(function="levenshtein_distance_optimized", inputs=[[left, right]]*repeat)
+        # Independent full DP grid. Even the largest trial has fewer than 150,000 cells.
+        grid = [[i + j for j in range(size+1)] for i in range(size+1)]
+        for i, a in enumerate(left, 1):
+            for j, b in enumerate(right, 1):
+                grid[i][j] = min(grid[i][j-1]+1, grid[i-1][j]+1, grid[i-1][j-1]+int(a != b))
+        response = dict(exit=0, files={}, stderr="", stdout=[grid[-1][-1]]*repeat)
+        expected[f"{size} x {repeat}"] = identity(request), identity(response)
+    for host, suite in again["hosts"].items():
+        app = suite["standalone"]
+        previous = first["hosts"][host]
+        for key in ("platform", "compiler", "generated", "source", "output"):
+            check(app[key] == previous[key], f"{host} application {key} changed")
+        audit_pairs(app, f"{host} standalone repeat")
+        trials = suite["distance"]
+        labels = {(row["target"], row["label"]) for row in trials}
+        check(len(trials) == 6 and labels == {(t, label) for t in ("native", "wasm") for label in expected},
+              f"{host} incomplete automatic edit distance comparison")
+        for row in trials:
+            check((row["inputs"], row["observed"]) == expected[row["label"]],
+                  f"{host} different edit distance workload or answer")
+            audit_pairs(row, f"{host} translated {row['target']} {row['label']}")
+        print(f"{host:16} translated app repeat and 6 distance buckets · 77 pairs")
 
 
 def audit_boundary(saved, table):
@@ -389,6 +427,7 @@ if __name__ == "__main__":
         audit_compilers()
         audit_translations()
         audit_application()
+        audit_automatic()
         if args.directory:
             if (args.directory / "group.json").is_file():
                 audit_boundary(args.directory, table)

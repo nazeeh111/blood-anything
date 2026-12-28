@@ -20,6 +20,14 @@ All measurements are local. Start with trusted code and a disposable copy of any
 The toolkit executes the commands you supply. A profiler, a fresh working directory and a timeout
 are not security sandboxes. See [execution and privacy](../SECURITY.md).
 
+## Resume a migration
+
+Run `blood-anything status --agent` before starting work. Pass an existing
+translation directory or `--plan FILE` to select a specific result. The command
+reads local state and audits a saved pass without executing the project.
+`empty` means it found no default plan or conventional draft. It never crawls
+your disk for old work. [Agent guide](agents.md)
+
 ## 1. Find a candidate
 
 Run from the project root. Use a representative operation, including realistic data volumes.

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 from .build import blood_sources, compiler_info
 from .core import (ROOT, Problem, atomic, digest, file_hash, key, mkdir,
-                   load, parse, require, save, within)
+                   load, parse, path_argument, require, save, within)
 from .process import checked
 from .session import Failure, Session
 from .translate_cases import cases
@@ -306,6 +306,9 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
                     regressions=f"{label}/regressions",
                     port=dict(kind="library", dir="port", entry="translated",
                               node=node, adapters=adapters, calls="inputs"))
+    if custom is None:
+        manifest["domain"] = {"type": "calls", "min": low, "max": high,
+                              "functions": {name: fn["params"] for name, fn in exports.items()}}
     path = out / ("blood-anything.json" if label == "caller" else label + ".json")
     save(path, manifest, new=True)
     record["plan"] = path.name
@@ -351,7 +354,7 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
                   records=report["files"])
 
 
-def _replay(out, report, compiler, budget=40):
+def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
     """Verify the editable port in place. A project shares one native and Wasm build."""
     selected = [rec for rec in report["files"] if "plan" in rec]
     app = report.get("kind") == "app"
@@ -359,10 +362,10 @@ def _replay(out, report, compiler, budget=40):
         fn.get("exported") for fn in r["functions"])]
     require(selected and selected == expected, "incomplete caller plans, review the translation report")
     shared = None
-    report.update(status="incomplete", verified_samples=0, verified_exports=0)
+    report.update(status="incomplete", verified_samples=0, verified_exports=0, generated_samples=0)
     for rec in selected:
         session = Session.from_path(within(out, rec["plan"]))
-        evidence = session.verify(compiler=compiler, shared=shared, budget=budget)
+        evidence = session.verify(compiler=compiler, shared=shared, budget=budget, fresh=fresh, seed=seed)
         if shared is None:
             shared = (out / evidence["directory"], evidence["build"])
         rec["evidence"] = str(session.latest.relative_to(out))
@@ -374,6 +377,8 @@ def _replay(out, report, compiler, budget=40):
             seen = {r["input"]["function"] for r in observations if r["expected"]["exit"] == 0}
             require(seen == exports, f"missing or unexpected export in {rec['plan']}")
             report["verified_exports"] += len(exports)
+            report["generated_samples"] += sum(len(r["input"]["inputs"]) for r in observations
+                                               if r["source"] == "generated")
             rec["verified_samples"] = sum(len(r["input"]["inputs"]) for r in observations)
         report["verified_samples"] += rec["verified_samples"]
         report.update(targets=evidence["targets"], compiler=evidence["build"]["compiler"],
@@ -384,7 +389,7 @@ def _replay(out, report, compiler, budget=40):
     report["status"] = "sampled"
 
 
-def _verify(base, out, units, report, *, compiler, budget=40, **options):
+def _verify(base, out, units, report, *, compiler, budget=40, fresh=None, **options):
     report["status"] = "incomplete"
     report.pop("difference", None)
     save(out / "translation.json", report)
@@ -411,7 +416,7 @@ def _verify(base, out, units, report, *, compiler, budget=40, **options):
                 if "plan" in rec:
                     rec["plan_sha256"] = file_hash(out / rec["plan"])
             save(out / "translation.json", report)
-        _replay(out, report, compiler, budget)
+        _replay(out, report, compiler, budget, fresh, options.get("seed"))
     except Failure as exc:
         report["status"] = "mismatch"
         report["difference"] = exc.report["difference"]
@@ -431,7 +436,7 @@ def _batches(inputs):
 
 
 def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, low=None, high=None,
-                 compiler="blood", budget=40):
+                 compiler="blood", budget=40, fresh=None):
     """Prepare and verify an existing translation without regenerating any Blood files."""
     require(not out.is_symlink(), "expected a translation directory, not a symlink")
     out = out.resolve()
@@ -441,9 +446,12 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     require(isinstance(report, dict) and report.get("version") == 1 and report.get("emitted")
             and report.get("files"), "expected a translation with emitted functions")
     blood_sources(within(out, "port"))
+    if fresh:
+        require(report.get("kind") != "app" and inputs is None,
+                "--fresh requires a library with generated inputs, not custom cases or an application")
     if any("plan" in r for r in report["files"]):
-        require(all(v is None for v in (inputs, count, low, high, seed)),
-                "this translation already has inputs, replay without sampling flags")
+        require(all(v is None for v in (inputs, count, low, high)) and (seed is None or fresh),
+                "this translation already has inputs. Use --fresh N with --seed to add new rows.")
         for rec in report["files"]:
             if "plan" in rec:
                 plan_file = within(out, rec["plan"])
@@ -451,10 +459,12 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                         f"plan changed, review before verifying it directly with --plan {plan_file}")
                 plan = load(plan_file)
                 port = plan["port"]
+                require(not fresh or plan.get("domain", {}).get("type") == "calls",
+                        "--fresh needs a library translated with generated inputs and sample bounds")
                 targets = list(port.get("adapters", port.get("targets", [])))
                 require(target is None or targets == (["native", "wasm"] if target == "both" else [target]),
                         "this translation already has targets, replay without --target")
-        return _verify(None, out, None, report, compiler=compiler, budget=budget)
+        return _verify(None, out, None, report, compiler=compiler, budget=budget, fresh=fresh, seed=seed)
 
     require("source_root" in report, "this draft predates in-place verification, use translate --verify")
     base = (out / report["source_root"]).resolve()
@@ -476,7 +486,7 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     return _verify(base, out, units, report, target=target or "native", custom=_batches(inputs),
                    count=32 if count is None else count, seed=42 if seed is None else seed,
                    low=-16 if low is None else low, high=16 if high is None else high,
-                   compiler=compiler, budget=budget)
+                   compiler=compiler, budget=budget, fresh=fresh)
 
 
 def translate(source: Path, out: Path, *, functions=(), languages=None, verify=False, check=False, app=False,
@@ -512,7 +522,8 @@ def describe(report, out):
     if report["status"] == "sampled":
         scope = ("the application" if report.get("kind") == "app"
                  else f"{report['verified_exports']} exports")
-        text.append(f"Matched {report['verified_samples']} inputs on {', '.join(report['targets'])} "
+        extra = f" including {report['generated_samples']} fresh rows" if report.get("generated_samples") else ""
+        text.append(f"Matched {report['verified_samples']} inputs{extra} on {', '.join(report['targets'])} "
                     f"through {scope}. Sampled agreement only.")
     elif report["status"] == "checked":
         text.append("Blood check passed. No source comparison requested.")
@@ -531,7 +542,7 @@ def describe(report, out):
     from shlex import quote
     plans = [r["plan"] for r in report["files"] if "plan" in r]
     if report["status"] == "sampled" and len(plans) == 1:
-        text.append(f"Audit   blood-anything audit --plan {quote(str(out / plans[0]))}")
+        text.append(f"Audit   blood-anything audit --plan {quote(path_argument(out / plans[0]))}")
     elif not plans and (report.get("exports") or report.get("kind") == "app"):
-        text.append(f"Verify trusted source   blood-anything verify {quote(str(out))}")
+        text.append(f"Verify trusted source   blood-anything verify {quote(path_argument(out))}")
     return "\n".join(text)

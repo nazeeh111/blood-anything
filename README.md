@@ -13,15 +13,15 @@
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
 
-**Blood Anything** translates supported Python, JavaScript, TypeScript, Rust, Go, C and C++ functions into editable [Blood](https://github.com/anomalyco/blood). Check behavior and speed against the original. The CLI runs locally without an AI account.
+**Blood Anything** gives coding agents a local translator for [Blood](https://github.com/anomalyco/blood). Turn supported Python, JavaScript, TypeScript, Rust, Go, C and C++ functions into editable Blood. Compare behavior and speed with the original. No AI account required.
 
 ```sh
-blood-anything translate src --out blood-port
+blood-anything translate src blood-port --agent
 ```
 
 On [17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched **4,886 calls** to the originals.
 
-[Install](#install) · [First translation](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Agents](#bring-your-coding-agent) · [Docs](llms.txt)
+[Install](#install) · [Agents](#bring-your-coding-agent) · [First port](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Docs](llms.txt)
 
 ## Install
 
@@ -33,6 +33,24 @@ blood-anything doctor
 ```
 
 From a checkout, use `./bin/blood-anything`. [Packages and toolchain](docs/install.md)
+
+## Bring your coding agent
+
+```sh
+blood-anything skill codex       # or claude, opencode, all
+blood-anything status --agent
+```
+
+> Translate the hot function in src/score.py to Blood. Keep my edits. Test real inputs and edge cases. Show me the smallest failure or the evidence, and how to roll back.
+
+`--agent` returns compact JSON with paths, skipped work and a suggested next command. `status` checks saved work without running it. For a pasted function, use [MCP](docs/agents.md#optional-mcp-server) or pipe source directly.
+
+```sh
+printf 'def fee(n): return 3 * n + 7\n' |
+  blood-anything translate - --language python --agent
+```
+
+[Agent quickstart](docs/agents.md) · [Machine contract](docs/agents.md#machine-contract) · [Portable skill](src/blood_anything/skills/blood-anything/SKILL.md)
 
 ## Migrate a function
 
@@ -101,13 +119,15 @@ blood-anything go -- python3 workload.py
 
 Open `.blood-anything/TASK.md` for the ranking. For a supported candidate, review the code in `.blood-anything/draft/port/` and run `blood-anything verify .blood-anything/draft` on trusted sources. Your original stays in use.
 
-In [this Python command](examples/boundary/tasks.py), translating one helper meant **150,000 calls** into Blood. Moving the loop too cut that to **one**. Python still won. Translating the [whole command](examples/boundary/standalone/port.blood) also removed Python startup. The generated executable printed the same `133085076` and ran **27.82× faster on Linux** and **8.17× faster on macOS** in this test.
+In [this Python command](examples/boundary/tasks.py), moving the loop and its helper together cut **150,000 calls** into Blood to **one**. Python still won. Translating the [whole command](examples/boundary/standalone/port.blood) also removed Python startup. The generated executable printed the same `133085076` and ran **27.82× faster on Linux** and **8.17× faster on macOS**. The [repeat](evidence/automatic.json) measured 29.19× and 7.40×.
 
 [Reproduce the 11 paired runs](docs/evidence.md#a-whole-command-generated-by-go) · [Raw timings](evidence/application.json) · [Ranking](docs/workflow.md#why-would-i-move-two-functions-together)
 
 ## Is Blood faster?
 
-A [handwritten Blood library](examples/distance/port/edit.blood) beat Python on long edit-distance comparisons and lost to JavaScript on short ones. Each cell shows **first run / repeat**. Each median covers 11 process pairs, including startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
+The [automatic translation](docs/evidence.md#automatic-unicode-edit-distance) of Python edit distance reached **6.27× on Linux** and **4.89× on macOS** for 384 characters × 16 calls on native builds. On Linux, Python won the shortest case.
+
+We also tested a [handwritten Blood library](examples/distance/port/edit.blood) with Python and JavaScript. Each cell shows **first run / repeat**. Each median covers 11 process pairs, including startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
 
 | Caller and workload | Target | Linux x64 | macOS arm64 |
 | --- | --- | ---: | ---: |
@@ -130,12 +150,6 @@ Feed two executables the same [JSON Lines cases](docs/protocol.md). Each reads a
 ```sh
 blood-anything compare --cases inputs.jsonl -- ./original ::: ./candidate
 ```
-
-## Bring your coding agent
-
-Run `blood-anything skill codex`, `blood-anything skill claude` or `blood-anything skill opencode` to install [one skill](src/blood_anything/skills/blood-anything/SKILL.md). After `go`, [ask your agent](docs/agents.md) to start here.
-
-> Read .blood-anything/TASK.md. Port one function to Blood. Check fresh inputs, measure through the caller and show me how to roll back. Keep the original selected.
 
 ## Commands
 

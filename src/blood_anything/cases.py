@@ -63,7 +63,10 @@ def generate(domain, count, seed, corpus):
     require(type(seed) is int, "seed must be an integer")
     if not count:
         return []
-    require(domain is not None, "fresh inputs require a JSON domain in the plan")
+    require(isinstance(domain, dict), "fresh inputs require a JSON domain in the plan")
+    if domain.get("type") == "calls":
+        from .translate_cases import fresh_batches
+        return fresh_batches(domain, count, seed, corpus)
     rng, seen, cases = random.Random(seed), {key(v) for v in corpus}, []
     for i in range(100 + count * 8):
         value = draw(domain, rng, i, [65536])
@@ -82,6 +85,9 @@ def valid(value, spec):
     if not spec:
         return True
     kind = spec["type"]
+    if kind == "calls":
+        from .translate_cases import valid_batch
+        return valid_batch(value, spec)
     if kind == "choice":
         return any(wire(v) == wire(value) for v in spec["values"])
     if kind == "int":

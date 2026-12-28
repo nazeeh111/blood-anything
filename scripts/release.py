@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
-NEEDED = ("api.py", "translate.py", "translate_app.py", "translate_links.py", "translate_vectors.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
+NEEDED = ("agent.py", "mcp.py", "status.py", "snippet.py", "api.py", "translate.py", "translate_app.py", "translate_links.py", "translate_vectors.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
@@ -97,10 +97,47 @@ print(load_port(plan).subtotal(cents=12, qty=3))
     require(result.strip() == "36", "installed Python API failed to call the original")
 
 
+def agent_smoke(cli, cwd, env):
+    """Use only the installed command. The MCP and stdin preview must emit identical code."""
+    def run(*args, stdin=b""):
+        result = subprocess.run([cli, *args], cwd=cwd, env=env, input=stdin,
+                                capture_output=True, timeout=180)
+        require(result.returncode == 0 and not result.stderr,
+                f"{args[0]} agent check failed: {result.stderr[:200]!r}")
+        return result.stdout
+
+    require(json.loads(run("status", "--agent"))["status"] == "empty", "unexpected project state")
+    source = "raise RuntimeError('do not execute')\ndef fee(n): return n * 3 + 7\n"
+    preview = json.loads(run("translate", "-", "--language", "python", "--agent", stdin=source.encode()))
+    require("port_fee" in preview["code"]["port.blood"] and preview["status"] == "emitted",
+            "inline source translation failed")
+    calls = [("initialize", dict(protocolVersion="2025-11-25", capabilities={},
+                                 clientInfo=dict(name="smoke", version="1"))),
+             ("notifications/initialized", {}), ("tools/list", {}),
+             ("tools/call", dict(name="translate_source", arguments=dict(language="python", source=source)))]
+    lines = []
+    for index, (method, params) in enumerate(calls, 1):
+        req = dict(jsonrpc="2.0", method=method, params=params)
+        if index != 2:
+            req["id"] = index
+        lines.append(json.dumps(req).encode())
+    transport = run("mcp", stdin=b"\n".join(lines) + b"\n")
+    replies = [json.loads(line) for line in transport.splitlines()]
+    require([r["id"] for r in replies] == [1, 3, 4] and
+            replies[1]["result"]["tools"][0]["name"] == "translate_source" and
+            replies[2]["result"]["structuredContent"]["code"] == preview["code"],
+            "packaged MCP tool differs from static translator")
+    require(not any(cwd.iterdir()), "read-only preview left project files")
+    setup = json.loads(run("skill", "all", "--agent"))
+    require(setup["current"] and setup == json.loads(run("skill", "all", "--check", "--agent")),
+            "failed to install or inspect project skills")
+
+
 def exercise(cli, cwd, env, full):
     def invoke(*args, allowed=0):
         return command([cli,*args], cwd, env, allowed=allowed)
     require(invoke("--version").strip() == "blood-anything " + VERSION, "version drift")
+    agent_smoke(cli, cwd, env)
     invoke("doctor", "--json")
     invoke("demo")
     page = cwd / "blood-anything-demo.html"
@@ -118,6 +155,8 @@ def exercise(cli, cwd, env, full):
     require(p.get("draft", {}).get("emitted") == 1, "no automatic Blood draft on first run")
     draft = cwd / ".blood-anything/draft/port/port.blood"
     require("port_score" in draft.read_text(), "missing measured function")
+    resume = json.loads(invoke("status", ".blood-anything/draft", "--agent"))
+    require(resume["status"] == "emitted" and resume["next"]["runs_code"], "wrong draft handoff")
     emitted = json.loads(invoke("translate", "calc.py", "review", "--json"))
     require(emitted["status"] == "emitted" and emitted["emitted"] == 1, "bad source translation")
     if cwd.parent.name == "wheel":
