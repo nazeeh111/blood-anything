@@ -41,6 +41,7 @@ function scalar(kind, value) {
 }
 
 function argument(kind, value) {
+  if (kind === "strings") return filters.checkedStrings(value);
   if (isText(kind)) {
     if (typeof value !== "string" || !value.isWellFormed())
       throw TypeError("expected a Unicode string without surrogates");
@@ -116,20 +117,41 @@ if (fn.params.includes("utf16") && !["javascript", "typescript"].includes(spec.l
   throw TypeError("UTF-16 inputs require a JavaScript or TypeScript source");
 if (fn.params.includes("utf8") && !["go", "rust"].includes(spec.language))
   throw TypeError("UTF-8 inputs require a Go or Rust source");
+const filters = fn.result === "strings" ? await import("../port.mjs") : null;
+if (filters && (!["javascript", "typescript"].includes(spec.language) ||
+    fn.params.length !== 1 || fn.params[0] !== "strings"))
+  throw TypeError("expected a JavaScript or TypeScript string-array filter");
 const batches = inputs.map(row => {
   if (!Array.isArray(row) || row.length !== fn.params.length)
     throw Error("expected a row of " + fn.params.length + " arguments");
   return row.map((v, i) => argument(fn.params[i], v));
 });
-const call = await bind(name, fn);
+const bound = await bind(name, fn);
+const call = filters ? filters.stringFilter(bound, mode === "blood") : bound;
 const encoded = mode === "blood" && fn.params.some(isText);
+function tagged(kind, args) {
+  const option = kind === "option_i32";
+  const error = option ? null : new Uint8Array(4096);
+  const value = option ? call(...args) : call(...args, error);
+  if (typeof value !== "bigint") throw TypeError("expected a tagged i64");
+  if (value >= -2147483648n && value < 2147483648n)
+    return JSON.stringify({[option ? "some" : "ok"]: Number(value)});
+  if (option && value === 2147483648n) return '{"none":true}';
+  const length = value - 2147483648n;
+  if (!option && length >= 0n && length <= BigInt(error.length))
+    return JSON.stringify({err: utf8.decode(error.subarray(0, Number(length)))});
+  throw RangeError("invalid tagged result");
+}
+
 const results = batches.map((args, i) => {
+  if (filters) return JSON.stringify(call(...args));
   // Buffer.slice shares its backing store. Copy encoded strings before checking for mutation.
   const before = encoded ? inputs[i].map((v, j) => isText(fn.params[j]) ? Uint8Array.from(args[j]) : v) : inputs[i];
-  const value = call(...args);
+  const text = fn.result === "option_i32" || fn.result === "result_i32"
+    ? tagged(fn.result, args) : result(fn.result, call(...args));
   for (const [j, arg] of args.entries())
     if (arg instanceof Uint8Array && (arg.length !== before[j].length || arg.some((v, k) => v !== before[j][k])))
       throw Error("changed a read-only byte argument");
-  return result(fn.result, value);
+  return text;
 });
 console.log("[" + results.join(",") + "]");

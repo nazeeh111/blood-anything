@@ -65,6 +65,10 @@ def arguments(params, row):
     for kind, value in zip(params, row):
         if kind in ENCODINGS:
             args.append(text(value))
+        elif kind == "strings":
+            if not isinstance(value, list):
+                raise TypeError("expected an array of strings")
+            args.append([text(item) for item in value])
         elif kind != "bytes":
             args.append(scalar(kind, value))
         elif isinstance(value, list) and all(type(b) is int and 0 <= b <= 255 for b in value):
@@ -150,13 +154,17 @@ def oracle(library, fn):
         signature.append(types[kind])
         if kind == "bytes":
             signature.append(c.c_size_t)
+    if fn["result"] == "result_i32":
+        signature.extend((types["bytes"], c.c_size_t))
     target.argtypes = signature
-    target.restype = types[fn["result"]]
+    target.restype = types["i64" if fn["result"] in ("result_i32", "option_i32") else fn["result"]]
 
     def call(*args):
         flat, buffers = [], []
         for arg in args:
-            if isinstance(arg, bytes):
+            if isinstance(arg, bytearray):
+                flat.extend(((c.c_uint8 * len(arg)).from_buffer(arg), len(arg)))
+            elif isinstance(arg, bytes):
                 array = (c.c_uint8 * len(arg)).from_buffer_copy(arg)
                 buffers.append((array, arg))
                 flat.extend((array, len(arg)))
@@ -195,6 +203,25 @@ def bind(mode, spec, name, fn):
     raise ValueError("unsupported original language")
 
 
+def invoke(fn, call, args):
+    """Read a tagged return without using a table of expected error values."""
+    kind = fn["result"]
+    if kind not in ("option_i32", "result_i32"):
+        return result(kind, call(*args))
+    option = kind == "option_i32"
+    error = bytearray(4096) if not option else None
+    value = call(*args) if option else call(*args, error)
+    if type(value) is not int:
+        raise ValueError("invalid tagged result")
+    if -2**31 <= value < 2**31:
+        return {"some" if option else "ok": value}
+    if option and value == 2**31:
+        return {"none": True}
+    if not option and 2**31 <= value <= 2**31 + len(error):
+        return {"err": error[:value - 2**31].decode("utf-8")}
+    raise ValueError("invalid tagged result")
+
+
 def main():
     sys.dont_write_bytecode = True
     spec = json.loads((HERE / "spec.json").read_bytes())
@@ -213,7 +240,7 @@ def main():
         raise ValueError("UTF-8 inputs require a Go or Rust source")
     batches = [arguments(fn["params"], row) for row in rows]
     call = bind(sys.argv[1], spec, name, fn)
-    print(json.dumps([result(fn["result"], call(*args)) for args in batches], allow_nan=False))
+    print(json.dumps([invoke(fn, call, args) for args in batches], allow_nan=False))
 
 
 if __name__ == "__main__":

@@ -17,7 +17,8 @@ from tempfile import TemporaryDirectory
 from .core import (ROOT, Failure, Problem, atomic, blood_sources, digest, file_hash, key, mkdir,
                    load, parse, path_argument, require, save, within)
 from .translate_cases import cases, input_hints
-from .translate_emit import emit
+from .translate_emit import TYPES, emit
+from .translate_tagged import TAGGED, wrapper
 from .translate_tree import discover, language
 
 _PARSERS = {"python": "py", "ruby": "ruby", "rust": "rust", "javascript": "js", "typescript": "js",
@@ -186,7 +187,13 @@ def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=Fal
                                         params=[t for _, t in fn.params], result=fn.result)
                 if hints and fn.name in hints:
                     row.update(params=exports[fn.name]["params"], result=fn.result)
-                definition = f'@export("{symbol}")\n' + definition
+                if fn.result in TAGGED:
+                    wire = "wire_" + symbol
+                    exports[fn.name].update(symbol=wire, result=TAGGED[fn.result])
+                    definition += "\n\n" + wrapper(fn, symbol, wire, TYPES)
+                    row.update(wire_symbol=wire, result=fn.result)
+                else:
+                    definition = f'@export("{symbol}")\n' + definition
             location = rel.encode("unicode_escape").decode("ascii")
             code.append(f"// {location}:{fn.line}\n{definition}")
         if code:
@@ -345,6 +352,8 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
     inputs = [original, *sorted(linked)] + [base / name for name in record.get("crate", {}) if base / name != original]
     command = caller(kind in _JS, "original") + [os.path.relpath(file, out) for file in inputs]
     tracked = [str((here / "spec.json").relative_to(out))]
+    if any(fn["result"] == "strings" for fn in exports.values()):
+        tracked.append("port.mjs")
     if "library" in spec:
         tracked.append(str(library.relative_to(out)))
     requests = custom if custom is not None else cases(exports, count, seed, low, high)

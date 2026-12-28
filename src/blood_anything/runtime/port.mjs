@@ -27,8 +27,58 @@ function scalar(type, value) {
   throw RangeError("expected a lossless " + type);
 }
 
+// Each string is one little-endian u32 byte length followed by UTF-16LE.
+// The Blood filter writes the selected strings, preserving duplicates and order.
+export function checkedStrings(xs) {
+  if (!Array.isArray(xs) || Object.getPrototypeOf(xs) !== Array.prototype)
+    throw TypeError("expected an array of strings");
+  for (let i = 0; i < xs.length; i++) {
+    const value = Object.getOwnPropertyDescriptor(xs, i)?.value;
+    if (typeof value !== "string" || !value.isWellFormed())
+      throw TypeError("expected dense, well-formed strings");
+  }
+  return xs;
+}
+
+export function stringFilter(call, blood) {
+  return function (...args) {
+    if (args.length !== 1) throw TypeError("expected one string array");
+    const xs = checkedStrings(args[0]);
+    if (!blood) {
+      const before = xs.slice();
+      const result = checkedStrings(call(xs));
+      if (!equal(xs, before)) throw Error("changed a read-only string array");
+      return result;
+    }
+    const length = xs.reduce((n, x) => n + 4 + 2 * x.length, 0);
+    if (length > 32 * 1024 * 1024) throw RangeError("encoded array exceeds 32 MiB");
+    const data = Buffer.alloc(length);
+    let offset = 0;
+    for (const x of xs) {
+      offset = data.writeUInt32LE(x.length * 2, offset);
+      offset += data.write(x, offset, x.length * 2, "utf16le");
+    }
+    const output = Buffer.alloc(length);
+    const used = call(data, output);
+    if (typeof used !== "bigint" || used < 0n || used > BigInt(length))
+      throw RangeError("invalid output length");
+    const end = Number(used);
+    const result = [];
+    for (let i = 0; i < end;) {
+      if (i + 4 > end) throw RangeError("truncated record");
+      const width = output.readUInt32LE(i);
+      i += 4;
+      if (width % 2 || i + width > end) throw RangeError("invalid string length");
+      result.push(output.toString("utf16le", i, i + width));
+      i += width;
+    }
+    return checkedStrings(result);
+  };
+}
+
 function typed(name, fn, call, blood = false) {
   if (typeof call !== "function") throw Error("missing export " + name);
+  if (fn.result === "strings") return stringFilter(call, blood);
   return function (...args) {
     if (args.length !== fn.params.length) throw TypeError("wrong argument count for " + name);
     for (const [i, type] of fn.params.entries()) {
@@ -70,8 +120,10 @@ async function verified(cli, path, command, spec, specHash, target) {
   ).map(row => row.input.function));
   for (const [name, fn] of Object.entries(spec.functions)) {
     if (!sampled.has(name)) throw Error("no verified inputs for " + name);
-    const args = fn.params.map(type => type === "utf16" ? "bytes" : type);
-    if (!equal(abi.exports[fn.symbol], {args, result: fn.result}))
+    const signature = fn.result === "strings"
+      ? {args: ["bytes", "mut_bytes"], result: "u64"}
+      : {args: fn.params.map(type => type === "utf16" ? "bytes" : type), result: fn.result};
+    if (!equal(abi.exports[fn.symbol], signature))
       throw Error("wrong ABI for " + name);
   }
   // Bind the audited target explicitly. Concurrent loads must never change BA_TARGET.
@@ -102,10 +154,12 @@ export async function loadPort(plan, {mode = "original", target = "native", repo
       original[2] !== "original" || !/^caller(?:_[a-f0-9]+)?\/call\.mjs$/.test(original[1]))
     throw Error("expected a generated Node translation plan");
   const specName = join(dirname(original[1]), "spec.json");
-  if (!equal(sources, [specName])) throw Error("expected a tracked Node translation spec");
   const here = resolve(root, dirname(specName));
   const data = readFileSync(resolve(root, specName));
   const spec = JSON.parse(data);
+  const filters = Object.values(spec.functions).some(fn => fn.result === "strings");
+  if (!equal(sources, filters ? [specName, "port.mjs"] : [specName]))
+    throw Error("expected a tracked Node translation spec");
   const source = resolve(here, spec.source);
   const imports = Object.entries(spec.imports ?? {});
   if (!["javascript", "typescript"].includes(spec.language) ||
@@ -131,9 +185,19 @@ export async function loadPort(plan, {mode = "original", target = "native", repo
     const owner = mod && !Object.hasOwn(mod, key) && Object.hasOwn(mod, "module.exports") ? mod.default : mod;
     const originalFn = mod && typed(name, fn, owner && Object.hasOwn(owner, key) && owner[key]);
     const blood = bridge && typed(name, fn, bridge.exports[fn.symbol], true);
-    const run = bridge
+    let run = bridge
       ? bridge.route(originalFn, blood, mode, event => report({function: name, ...event}))
       : originalFn;
+    if (fn.result === "strings" && mode === "shadow") {
+      run = (...args) => {
+        const expected = originalFn(...args);
+        let actual;
+        try { actual = blood(...args); }
+        catch (error) { report({function: name, error: String(error)}); return expected; }
+        if (!equal(expected, actual)) report({function: name, expected, actual});
+        return expected;
+      };
+    }
     api[name] = Object.defineProperties(run, {name: {value: name}, length: {value: fn.params.length}});
   }
   return Object.freeze(api);

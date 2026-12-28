@@ -7,6 +7,7 @@ from typing import NamedTuple
 from .core import Problem
 from .translate_tokens import ASSIGN, Cursor, Token, lex
 from .translation import Function
+from .translate_tagged import TESTS, error_message, tagged_return
 
 
 _NARROW = {"i8": (-128, 127), "u8": (0, 255), "i16": (-32768, 32767), "u16": (0, 65535)}
@@ -270,7 +271,10 @@ class _Rust(Cursor):
         sig.take(")")
         if not sig.accept("->"):
             raise sig.error("Rust function must return a scalar")
-        result = sig.take() if sig.peek() in _NARROW else _type(sig)
+        if sig.peek() in {"Option", "Result"}:
+            result = tagged_return(sig)
+        else:
+            result = sig.take() if sig.peek() in _NARROW else _type(sig)
         if sig.peek() or result in {"bytes", "utf8"}:
             raise sig.error("unsupported Rust return type or signature")
         body = self._statements()
@@ -545,6 +549,8 @@ class _Rust(Cursor):
             name = node.func.id
             if not getattr(node.func, "builtin", False):
                 return self.results.get(name)
+            if name in {"__variant_try", "__variant_unwrap_or"}:
+                return "i32"
             if name in {"len", "__utf8_count"}:
                 return "u64"
             if name in _SCALARS:
@@ -734,6 +740,17 @@ class _Rust(Cursor):
 
     def primary(self) -> ast.expr:
         token = self.peek()
+        if token in {"None", "Some", "Ok", "Err"}:
+            if any(token in scope for scope in self.scopes) or "__".join((*self.module, token)) in self.results:
+                raise self.error(f"shadowed Rust variant {token}")
+            self.take()
+            if token == "None":
+                return _call("__variant_None")
+            self.take("(")
+            arg = error_message(self.take()) if token == "Err" else self.expr()
+            self.accept(",")
+            self.take(")")
+            return _call("__variant_" + token, arg)
         if self.i == self.rhs_start and token.isidentifier() and self._starts_iterator():
             return self._reduction()
         if token == "b" and self.peek(1).startswith("'"):
@@ -830,6 +847,12 @@ class _Rust(Cursor):
                 self.take("count")
                 self.take("(")
                 value = _call("__utf8_count", value)
+            elif method in TESTS:
+                value = _call("__variant_" + method, value)
+            elif method in {"ok_or", "unwrap_or"}:
+                arg = error_message(self.take()) if method == "ok_or" else self.expr()
+                self.accept(",")
+                value = _call("__variant_" + method, value, arg)
             elif method in {"len", "abs"}:
                 value = _call(method, value)
             elif method == "is_empty":
@@ -840,4 +863,6 @@ class _Rust(Cursor):
             else:
                 raise self.error(f"unsupported Rust method {method!r}")
             self.take(")")
+        if self.accept("?"):
+            value = _call("__variant_try", value)
         return value

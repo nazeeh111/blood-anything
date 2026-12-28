@@ -12,6 +12,7 @@ from .bindings import SCALARS
 from .core import Problem, digest, file_hash, mkdir, require
 from .process import checked
 from .translate_tokens import lex
+from .translate_tagged import TAGGED
 
 
 _NAME = r"[A-Za-z_][A-Za-z_0-9]*"
@@ -64,8 +65,24 @@ def _rust(symbol, origin, params, result, edition):
     # For a package the wrapper lives beside its function in the original module.
     scope = "self" if edition else "crate"
     attr = "unsafe(no_mangle)" if edition == "2024" else "no_mangle"
+    call = f"{scope}::{origin}({', '.join(args)})"
+    if result == "option_i32":
+        result = "i64"
+        call = f"match {call} {{ Some(v) => v as i64, None => 2147483648i64 }}"
+    elif result == "result_i32":
+        result = "i64"
+        decl.extend(["error: *mut u8", "capacity: usize"])
+        call = f"""match {call} {{
+        Ok(v) => v as i64,
+        Err(message) => {{
+            let bytes = message.as_bytes();
+            if bytes.len() > capacity || error.is_null() {{ return -2147483649i64; }}
+            unsafe {{ ::core::ptr::copy_nonoverlapping(bytes.as_ptr(), error, bytes.len()); }}
+            2147483648i64 + bytes.len() as i64
+        }}
+    }}"""
     return (f'#[{attr}]\npub extern "C" fn {symbol}({", ".join(decl)}) -> {result} {{\n'
-            f"    {scope}::{origin}({', '.join(args)}){cast}\n}}\n")
+            f"    {call}{cast}\n}}\n")
 
 
 def _go(symbol, origin, params, result):
@@ -106,7 +123,8 @@ def _units(source: bytes, language: str, functions: dict[str, dict], *, edition=
                 f"invalid native name for {name!r}")
         require(symbol not in seen, f"duplicate oracle symbol {symbol}")
         seen.add(symbol)
-        require(result in SCALARS and all(t in SCALARS or t in sequences for t in params),
+        require((result in SCALARS or language == "rust" and result in TAGGED.values())
+                and all(t in SCALARS or t in sequences for t in params),
                 f"unsupported native signature for {name!r}")
         if language == "rust":
             wrappers.append(_rust(symbol, origin, params, result, edition))

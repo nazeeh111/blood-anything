@@ -10,6 +10,7 @@ from .core import Problem, require
 from .translation import Function, Value
 from .translate_vectors import vector_statement
 from .translate_text import TEXT_PREDICATES, text_predicate
+from .translate_tagged import TAGGED, rust_call
 
 INT = {"i32", "u32", "i64", "u64"}
 NUMBER = INT | {"f64"}
@@ -117,7 +118,11 @@ class Emitter:
     def render(self):
         fn = self.fn
         require(not fn.reason, fn.reason)
-        require(fn.result in SCALAR, f"expected a scalar return type, got {fn.result!r}")
+        if fn.result == "strings" and self.lang in ("javascript", "typescript"):
+            from .translate_filters import emit_filter
+            return emit_filter(self)
+        require(fn.result in SCALAR or self.lang == "rust" and fn.result in TAGGED,
+                f"expected a scalar return type, got {fn.result!r}")
         written = {n.id for line in fn.body for n in ast.walk(line)
                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         params = []
@@ -424,11 +429,14 @@ class Emitter:
         name, args = node.func.id, node.args
         builtin = getattr(node.func, "builtin", False)
         require(builtin or name not in self.env, f"local {name!r} shadows a function")
+        if builtin and self.lang == "rust" and name.startswith("__variant_"):
+            return rust_call(self, name.removeprefix("__variant_"), args)
         if builtin and name in TEXT_PREDICATES:
             return text_predicate(self, name, args)
         if name in self.symbols and not builtin:
             callee = self.symbols[name]
             require(not callee.reason, f"cannot call {name!r}: {callee.reason}")
+            require(callee.result != "strings", "call a string filter as a top-level function")
             require(len(args) == len(callee.params), f"wrong argument count for {name!r}")
             values = [self.expr(n, kind).code for n, (_, kind) in zip(args, callee.params)]
             return Value(f"{self.target(name)}({', '.join(values)})", callee.result)
@@ -469,7 +477,8 @@ class Emitter:
         raise Problem(f"unknown helper or unsupported arguments to {name!r}")
 
     def store(self, name, value, declare=False):
-        require(value.kind in SCALAR or value.kind == "char", "only scalar locals can be assigned")
+        require(value.kind in SCALAR or value.kind == "char" or self.lang == "rust" and value.kind in TAGGED,
+                "only scalar locals can be assigned")
         if name in self.env and not declare:
             var = self.env[name]
             require(var.kind == value.kind, f"cannot change the type of {name!r}")

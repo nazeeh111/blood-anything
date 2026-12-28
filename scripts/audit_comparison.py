@@ -121,6 +121,43 @@ def unique(pairs):
     return result
 
 
+def report(path, summary):
+    """Display a job summary and retain per-group receipts in the public Checks API."""
+    host = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    rows = host.pop("tasks")
+    lines = [f"## Native translation on {host['system']} {host['machine']}", "",
+             "A pass requires all seed and held-out cases. Controls are separate.", "",
+             "| Task | Inputs | nazeeh111 | vincentkoc |", "| --- | ---: | --- | --- |"]
+
+    def notice(title, payload):
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        print(f"::notice title={title}::{text.replace('%', '%25')}")
+
+    def cell(row, tool):
+        verified, independent = score(row, tool)
+        if verified:
+            return "Pass"
+        return "Matched separately" if independent else row[tool]["reason"].capitalize()
+
+    times = host["draft_ns"]
+    medians = [f"{median(times[t]) / 1e6:.2f} ms" for t in TOOLS]
+    totals = [sum(score(row, tool)[0] for row in rows if row["group"] != "control") for tool in TOOLS]
+    notice("Toolchain and 10 paired draft times (ns)", host)
+    for group in ("peer", "ours", "external", "control"):
+        subset = [r for r in rows if r["group"] == group]
+        notice(f"Native verification — {group}", subset)
+        for row in subset:
+            name = row["id"]
+            count = row["seeds"] + row["probes"]
+            lines.append(f"| {name} | {count} | {cell(row, TOOLS[0])} | {cell(row, TOOLS[1])} |")
+    lines += [f"| **Verified tasks** | **12** | **{totals[0]}** | **{totals[1]}** |",
+              f"| Python draft median | 10 pairs | {medians[0]} | {medians[1]} |",
+              "", f"SHA-256 of native.json `{sha(path.read_bytes())}`", "",
+              "Download native.json for the complete report. The C diagnostic cannot add a CLI pass."]
+    with summary.open("a") as out:
+        print("\n".join(lines), file=out)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, nargs="?", default=EVIDENCE / "comparison.json")

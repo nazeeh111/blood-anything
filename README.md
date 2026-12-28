@@ -88,13 +88,14 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 | Start with | What to try |
 | --- | --- |
 | Python | Unicode strings, integer lists, loops and local helpers |
-| JavaScript, TypeScript | UTF-16 text, byte reductions, branches and named imports |
-| Rust, Go | UTF-8 strings, byte slices, loops and local functions |
+| JavaScript, TypeScript | [String filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
+| Rust | Byte iterators, [Option and Result](docs/translation.md#return-a-list-or-an-error), scalar matches and local modules |
+| Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Ruby | Top-level methods with scalar arguments, guards and implicit returns |
 | Any executable | Compare arguments or stdin, stdout, errors and declared file effects |
 
-Two tests cover all eight languages. Replay [608 calls across 19 exports](scripts/translations.py) or [164 calls covering Unicode, booleans and Ruby arithmetic](scripts/check_text.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
+Replay [608 calls across 19 exports](scripts/translations.py), [164 Unicode and arithmetic cases](scripts/check_text.py) and [47 checks of lists and tagged results](scripts/check_structured.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
 
 ## Try the offline demo
 

@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- Translate string-array filters in JavaScript and TypeScript and preserve tagged Rust option and error results.
+- Add the two-host [native translation challenge](docs/comparison.md) and a separate C recording diagnostic.
+
 - Return compact agent results and inspect a migration without executing it. Preview source from stdin or the local MCP tool.
 - Install and check Codex, Claude Code and OpenCode skills together. Test additional unseen argument rows after a repair.
 

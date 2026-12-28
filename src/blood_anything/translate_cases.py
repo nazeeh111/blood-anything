@@ -42,12 +42,22 @@ def input_hints(batches, *, defer_width=False) -> dict[str, list[str]]:
             require(len(row) == len(params), f"{where}: expected {len(params)} arguments")
             for i, value in enumerate(row):
                 kind = kinds.get(type(value))
-                require(kind, f"{where} argument {i+1}: expected a scalar or byte array")
+                require(kind, f"{where} argument {i+1}: expected a scalar, byte array or string array")
+                if isinstance(value, list):
+                    if not value:
+                        kind = "array"
+                    elif isinstance(value[0], str):
+                        kind = "strings"
+                    if params[i] == "array" or kind == "array" and params[i] in ("bytes", "strings"):
+                        kind = kind if params[i] == "array" else params[i]
+                        params[i] = kind
                 if params[i] and params[i] != kind:
                     require({params[i], kind} == {"i32", "f64"},
                             f"{where} argument {i+1}: inconsistent types {params[i]} and {kind}")
                     kind = "f64"
                 params[i] = kind
+    for name, params in hints.items():
+        hints[name] = ["bytes" if kind == "array" else kind for kind in params]
     # Check values after promotion. An integer may fit f64 but exceed i32,
     # and the answer must not depend on which batch contained the float.
     for index, batch in enumerate(batches, 1):
@@ -68,6 +78,8 @@ def _domain(kind, low, high, count):
         return (False, True), (False, True)
     if kind == "bytes":
         return _BYTES, None
+    if kind == "strings":
+        return ([], [""], ["", "x", "", "x"], ["é", "e\u0301", "🙂", "\0"], [" ", "\n", "中"]), None
     if kind in _TEXT_KINDS:
         return _TEXT, None
     if kind == "f64":
@@ -110,6 +122,8 @@ def _candidates(params, count, rng, low, high):
     def draw(kind, grid):
         if grid is not None:
             return rng.choice(grid)
+        if kind == "strings":
+            return rng.choices(_TEXT, k=rng.randint(2, 12))
         if kind == "bytes":
             return rng.randbytes(rng.randint(1, 64))
         if kind in _TEXT_KINDS:

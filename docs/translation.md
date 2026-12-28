@@ -313,6 +313,42 @@ module cache survives repeated imports. Both in-process APIs send shadow
 incidents to your callback. Your application controls routing and rollback.
 Only the CLI’s `run --mode shadow` invalidates a saved pass on mismatch.
 
+## Return a list or an error
+
+A TypeScript string filter can keep the same array interface in Node.
+
+```ts
+// labels.mts
+export const visible = (labels: string[]): string[] =>
+  labels.filter(label => label !== "" && !label.startsWith("#"))
+```
+
+```sh
+blood-anything translate labels.mts labels --verify --target both
+printf '%s' '{"function":"visible","inputs":[[["#private","😀","","😀"]],[[]]]}' |
+  blood-anything run --plan labels/blood-anything.json --mode blood --target wasm
+```
+
+Expect `[["😀","😀"],[]]`. For untyped JavaScript pass `--cases` with a
+nonempty string array. A stable filter may return `xs.filter(x => predicate)`
+or push each retained item into a fresh array in a `for…of` loop. The input
+must be a dense array of well-formed strings. Sorting, mapping, and mutation
+of the input are outside this subset. The bridge sends a four-byte
+little-endian byte count before each UTF-16LE string. A single call writes
+the retained records back to a distinct output buffer.
+
+Rust functions can return `Option<i32>` or `Result<i32, &'static str>`.
+The adapters distinguish `{"some":0}` from `{"none":true}` and
+`{"ok":0}` from `{"err":""}`. The generated Blood uses native variants,
+including explicit early returns for Rust's `?` operator. The exported
+adapter reserves integers starting at 2³¹ for missing values or error
+lengths and returns error bytes separately. Use literal UTF-8 error
+strings up to 4,096 bytes. Other result payload types require a manual port.
+
+Run [`python3 scripts/check_structured.py`](../scripts/check_structured.py) to
+check native and Wasm outputs against independently calculated values,
+including the full signed i32 endpoints, error text and duplicate strings.
+
 ## What fits
 
 Start with functions that return one scalar and use local arithmetic, branches,
@@ -325,7 +361,7 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 | --- | --- | --- |
 | Python | `int` and untyped parameters default to `i32`, plus `float`, `bool`, `bytes`, `str` | Decorators, default arguments, list comprehensions |
 | JavaScript | Named exports, booleans, numbers, strings and byte loops | Async functions, dynamic property calls |
-| TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `Uint8Array` | Union parameters, generic functions |
+| TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `string[]` filters, `Uint8Array` | Union parameters, generic functions |
 | Go | `int` uses `i64`, `string`, `[]byte`, byte range loops | Maps, multiple return values |
 | Rust | Fixed-width numbers, `&str`, `&[u8]` iterators, [scalar matches](languages.md#rust-to-blood) | Generic functions, mutable slices |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |

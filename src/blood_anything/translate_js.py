@@ -18,7 +18,7 @@ _DECL = {"let", "const", "var"}
 _START = _DECL | {"function", "export", "import", "declare", "class", "interface",
                   "type", "module", "exports", "async"}
 _TYPES = {"number": "i32", "boolean": "bool", "Uint8Array": "bytes", "string": "utf16"}
-_INPUTS = frozenset(_TYPES.values()) | {"f64"}
+_INPUTS = frozenset(_TYPES.values()) | {"f64", "strings"}
 _TEXT_METHODS = {"startsWith": "__text_starts", "endsWith": "__text_ends", "includes": "__text_includes"}
 _NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
@@ -176,6 +176,9 @@ class _JS(Cursor):
         name = self.identifier()
         if name not in _TYPES:
             raise self.error(f"unsupported TypeScript type {name}")
+        if name == "string" and self.accept("["):
+            self.take("]")
+            return "strings"
         return _TYPES[name]
 
     def declare(self, name, writable):
@@ -477,6 +480,14 @@ class _JS(Cursor):
             if self.newline():
                 raise self.error("line break before arrow")
             self.take("=>")
+        if any(t == "strings" for _, t in params) or result == "strings":
+            from .translate_filters import parse_filter
+            fn = parse_filter(self, name, params, result, line, arrow)
+            if self.literals:
+                _TextComparisons(self).visit(ast.Module(fn.body, []))
+                require(not self.literals, "expected a strict literal comparison")
+            require(not self.byte_inputs, "use charCodeAt on string filter items")
+            return fn
         if arrow and self.peek() != "{":
             body = []
             value = self.initializer(body)

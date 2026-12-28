@@ -10,6 +10,7 @@
 - [Standalone commands](docs/translation.md#translate-a-python-command) — Python integer stdin or [Node argument arrays](docs/translation.md#translate-a-node-command) with local JS/TS helpers.
 - [Python Unicode example](docs/translation.md#translate-unicode-text) — Translate two unmodified edit-distance algorithms and call them on text.
 - [Python API](docs/translation.md#call-a-verified-port-from-python) — Switch between Python, shadow and native execution.
+- [Structured results](docs/translation.md#return-a-list-or-an-error) — JavaScript and TypeScript string-array filters and Rust Option and Result.
 - [Node API](docs/translation.md#call-from-node) — Load verified JavaScript and TypeScript exports with native or WebAssembly targets.
 - [README](README.md) — Install, run a first port and check the tested scope.
 - [Try Pixelmatch](docs/launch.md) — Inspect the wrong image, reduce it and apply the repair offline.

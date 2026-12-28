@@ -52,6 +52,14 @@ jobs:
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
       - name: Generate and replay each task on both CLIs
         run: python3 scripts/compare_tools.py --peer .peer --out "$RUNNER_TEMP/native.json"
+      - name: Summarize verification stages and paired measurements
+        run: |
+          python3 - "$RUNNER_TEMP/native.json" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys
+          from pathlib import Path
+          from scripts.audit_comparison import report
+          report(*map(Path, sys.argv[1:]))
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-comparison-${{ runner.os }}

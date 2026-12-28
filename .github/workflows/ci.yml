@@ -88,12 +88,24 @@ jobs:
           python3 scripts/abi.py
           python3 scripts/lifts.py --both
           python3 scripts/translations.py
-          python3 scripts/check_programs.py
+      - name: Check standalone programs, Node arguments and repair
+        if: inputs.measurements != true
+        run: python3 scripts/check_programs.py
+      - name: Replay Unicode, tagged Rust results and JS filters
+        if: inputs.measurements != true
+        run: |
           python3 scripts/check_text.py
+          python3 scripts/check_structured.py
+      - name: Check upstream and standard library translations
+        if: inputs.measurements != true
+        run: |
           python3 scripts/verify_distance.py --bench
           python3 scripts/translation_scale.py --check
           python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
           python3 scripts/verify_translations.py --go-stdlib --out "$RUNNER_TEMP/translated-go"
+      - name: Verify whole processes and the Pixelmatch repair
+        if: inputs.measurements != true
+        run: |
           (cd examples/boundary/port && blood test && blood lint)
           ./bin/blood-anything verify --plan examples/cli/blood-anything.json
           ./bin/blood-anything verify --plan examples/distance/blood-anything.json
@@ -112,6 +124,7 @@ jobs:
         run: |
           python3 scripts/release.py --full --out "$RUNNER_TEMP/local-release"
           (cd "$RUNNER_TEMP/local-release" && shasum -a 256 -c SHA256SUMS && cat SHA256SUMS)
+          echo "::notice title=Checked package manifest::$(shasum -a 256 "$RUNNER_TEMP/local-release/SHA256SUMS" | cut -d' ' -f1)"
 
       - name: Test the packaged interactive demo on the Linux runner
         if: runner.os == 'Linux' && inputs.measurements != true
