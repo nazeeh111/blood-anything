@@ -37,6 +37,13 @@ The [Go replay](evidence/go-stdlib.json) uses four files from a local Go 1.26.12
 installation under the [Go authors’ BSD license](https://github.com/golang/go/blob/go1.26.12/LICENSE).
 This repository includes the source digests, input generator and expected result digests.
 
+The [native comparison](docs/comparison.md) reads the Rust inventory, shop,
+shipping examples and two JavaScript test functions from a separate checkout
+of [vincentkoc/blood-anything v0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b)
+under its [MIT license](https://github.com/vincentkoc/blood-anything/blob/8119453d9958005fea70ecec985a385c58dfc80b/LICENSE).
+The comparison stores hashes, measured results and diagnostics. The peer
+tool and its examples remain in that separate checkout.
+
 ## Related projects
 
 [Erkam Yaman's Rust Anything](https://github.com/erkamyaman/rust-anything) inspired the

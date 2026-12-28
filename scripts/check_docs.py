@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 from blood_anything import __version__
 from lifts import SOURCES
+from audit_comparison import TOOLS, audit, unique
 
 
 def check(test, message):
@@ -82,6 +83,22 @@ if __name__=="__main__":
     runs = [json.loads((ROOT/"evidence"/file).read_text())["hosts"]
             for file in ("hosted.json", "repeat.json")]
     readme = (ROOT/"README.md").read_text()
+    comparison = (ROOT/"docs/comparison.md").read_text()
+    challenge = json.loads((ROOT/"evidence/comparison.json").read_bytes(), object_pairs_hook=unique)
+    results = audit(challenge)
+    check(f"actions/runs/{challenge['run']}" in comparison, "wrong native comparison link")
+    for host in challenge["hosts"]:
+        check(host["revision"] in comparison and host["peer"] in comparison, "comparison revisions drifted")
+        for tool in TOOLS:
+            result = results[host["system"], tool]
+            passes, native, count = result["groups"]["total"]
+            times = host["draft_ns"][tool]
+            cell = (f"{result['median_ms']:.2f} ({min(times) / 1e6:.2f}–{max(times) / 1e6:.2f})")
+            check(cell in comparison.replace("**", ""), f"draft timing drifted for {tool}")
+            check(f"{passes}/{count}" in readme and f"{passes}/{count}" in comparison,
+                  f"translation score drifted for {tool}")
+            check(result["groups"]["control"] == (6, 6, 6) and native == passes + (tool == "vincentkoc"),
+                  "control or C diagnostic result drifted")
     proofs = [json.loads((ROOT / "evidence" / name).read_bytes())
               for name in ("translated.json", "go-stdlib.json", "unicode.json")]
     check(f"{sum(v['inputs'] for v in proofs):,} calls" in readme and

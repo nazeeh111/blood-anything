@@ -130,6 +130,21 @@ class Status(unittest.TestCase):
         save(out / "translation.json", {**data, "status": "sampled"})
         self.assertEqual(self.inspect(out)["status"], "stale")
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system temp aliases")
+    def test_system_temp_alias_retains_project_symlink_checks(self):
+        with TemporaryDirectory(prefix="ba-aliased-", dir="/tmp") as d:
+            base = Path(d)
+            self.assertNotEqual(base, base.resolve())
+            plan = base / "test.json"
+            save(plan, self.config)
+            report = inspect_status(base.resolve(), plan=plan)
+            self.assertEqual(report["status"], "planned")
+            self.assertEqual(report["plan"], "test.json")
+            fake = base / "fake.json"
+            fake.symlink_to(plan)
+            with self.assertRaisesRegex(Problem, "symlinked"):
+                inspect_status(base.resolve(), plan=fake)
+
     def test_symlinks_and_damaged_reports(self):
         save(self.plan, self.config)
         self.plan.with_name("alias.json").symlink_to(self.plan)

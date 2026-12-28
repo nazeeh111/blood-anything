@@ -1,12 +1,77 @@
-# Native translation challenge
+# Blood Anything vs. vincentkoc/blood-anything
 
-Can two tools turn the same source into editable Blood, compile it and reproduce
-its behavior on new calls? The [driver](../scripts/compare_tools.py) runs this
-checkout and [vincentkoc/blood-anything v0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b).
-Both use Blood 0.0.25 on the same machine. The comparison uses native builds,
-the common target.
+**12 of 12 automatic native migrations verified here, 5 of 12 verified by
+vincentkoc v0.3.0.** Both tools passed all six additional controls. A separate
+check confirmed that a sixth port from v0.3.0 computed the right answers
+even though its CLI could not record the C original.
+
+This project maintains the test. We chose a small set of tasks, saw the source
+and used failures to improve the translator. The input generator was fixed
+[before the first run](https://github.com/nazeeh111/blood-anything/blob/65adab56169956940360d7dfddadb4f36ab3b5db/scripts/comparison_tasks.py).
+The 32 additional inputs per task were withheld from both generators. They
+are public and repeatable. These results apply to this set of tasks.
+
+[Run on GitHub](https://github.com/nazeeh111/blood-anything/actions/runs/52397671352) · [Results and timings](../evidence/comparison.json) · [Check the report](../scripts/audit_comparison.py)
+
+## Which programs worked?
+
+[Linux x64](https://github.com/nazeeh111/blood-anything/actions/runs/52397671352/job/162077874860)
+and [macOS arm64](https://github.com/nazeeh111/blood-anything/actions/runs/52397671352/job/162077875671)
+gave the same outcomes. The columns compare
+[nazeeh111 at 9113782](https://github.com/nazeeh111/blood-anything/tree/91137820869e2d66a0ec79d809c8c5a2402b0754)
+and [vincentkoc at 8119453](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b)
+using Blood 0.0.25. Native is the common target. Each pass required an automatic
+editable implementation, an unedited build, the tool's own replay and a check
+against independent expected values.
+
+| Source | Task | Calls | nazeeh111 | vincentkoc |
+| --- | --- | ---: | --- | --- |
+| vincentkoc | Rust inventory, optional stock and errors | 40 | Pass | Pass |
+| vincentkoc | JavaScript float arithmetic | 36 | Pass | Pass |
+| vincentkoc | JavaScript string-array filter | 36 | Pass | Pass |
+| vincentkoc | Three-file Node shop command | 40 | Pass | Pass |
+| This project | Optimized Python Levenshtein from TheAlgorithms | 36 | Pass | Declined `range` |
+| This project | Rust discount in a Cargo workspace | 36 | Pass | Requires standalone source |
+| This project | JavaScript charge with imported helper | 36 | Pass | Declined imported call |
+| This project | Python fare command | 36 | Pass | Declined entry statement |
+| CPython | Leap-year predicate | 36 | Pass | Pass |
+| PNGJS | Paeth pixel predictor | 36 | Pass | Could not select CommonJS export |
+| TheAlgorithms/Rust | Iterative Lucas numbers | 36 | Pass | Declined `u32` |
+| New C11 example | Loop with negative remainders | 36 | Pass | Recording failed, 36/36 separately |
+| **Verified by CLI** | **12 tasks** | **440** | **12/12** | **5/12** |
+| Separate controls | Shipping in Python, JS, TS, Rust, Go and Ruby | 210 | 6/6 | 6/6 |
+
+The C example matters. For `balance(1, 2)`, the original returns `-2`.
+The peer observer read `4294967294`. Passing the declared C integer widths
+to its observer restored `-2`. The [separate replay](#check-the-c-observer-separately)
+credited the resulting agreement, while preserving the CLI failure.
+
+## How long did the first draft take?
+
+Median elapsed milliseconds, with the fastest and slowest of ten runs in
+parentheses. This measures starting the CLI and writing one editable Python
+translation. It says nothing about the speed of the generated application.
+
+| Host | nazeeh111 | vincentkoc |
+| --- | ---: | ---: |
+| Linux x64 | **132.04** (128.35–138.02) | 153.58 (151.56–160.63) |
+| macOS arm64 | **93.54** (88.79–96.59) | 105.54 (102.60–126.60) |
+
+The [earlier run](https://github.com/nazeeh111/blood-anything/actions/runs/52375210486)
+verified nine tasks here, and vincentkoc drafted the Python example faster.
+We deferred imports during static translation, then added Node commands,
+Rust variants and string-array filters. Different runs can land on different
+machines. Compare each tool with its partner on the same host.
 
 ## Reproduce
+
+Run the offline audit first. It checks the two host reports, frozen corpus
+fingerprint, per-stage outcomes, generated source digests and raw timings.
+It does not execute either translator.
+
+```sh
+python3 scripts/audit_comparison.py
+```
 
 The [manual workflow](../.github/workflows/compare.yml) runs on clean Linux
 and macOS hosts, one at a time. To run locally use a disposable environment,
@@ -18,12 +83,17 @@ before running. This executes third-party tools and inputs.
 git clone --depth 1 --branch v0.3.0 https://github.com/vincentkoc/blood-anything.git ../peer
 git -C ../peer rev-parse HEAD
 (cd ../peer && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-python3 scripts/compare_tools.py --peer ../peer --out native.json
+python3 scripts/compare_tools.py --peer ../peer --cache ../inputs --out native.json
+python3 scripts/audit_comparison.py --peer ../peer --cache ../inputs
 ```
 
 The driver requires peer commit `8119453d9958005fea70ecec985a385c58dfc80b`.
 [Upstream files](../scripts/translation-inputs.json) are pinned and checked
-before use. Pass `--cache DIR` to reuse previously checked sources.
+before use. The second audit rebuilds the task fingerprints from those
+files and the peer checkout. Each hosted job attaches its own `native.json`.
+The [combined file](../evidence/comparison.json) keeps both sets of raw
+results with their run ID. To repeat the exact run, check out the revision
+linked above first. Latency varies with machine, load and runtime versions.
 
 ## What counts
 

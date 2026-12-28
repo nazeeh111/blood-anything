@@ -1,7 +1,7 @@
 {
   "name": "@nazeeh111/blood-anything",
   "version": "0.1.0",
-  "description": "Translate Python, JavaScript, TypeScript, Rust, Go, C and C++ functions to Blood. Verify native and Wasm results.",
+  "description": "Translate Python, JavaScript, TypeScript, Rust, Go, C, C++ and Ruby to Blood. Verify native and Wasm results from the CLI or use MCP for static translation.",
   "keywords": [
     "blood",
     "blood-lang",

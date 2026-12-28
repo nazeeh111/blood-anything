@@ -13,11 +13,14 @@
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
 
-**Blood Anything** gives coding agents a local translator for [Blood](https://github.com/anomalyco/blood). Turn supported Python, JavaScript, TypeScript, Rust, Go, C, C++ and Ruby functions into editable Blood. Compare behavior and speed with the original. No AI account required.
+**Blood Anything** translates supported functions and small commands into editable [Blood](https://github.com/anomalyco/blood). Start with Python, JavaScript, TypeScript, Rust, Go, C, C++ or Ruby. Verify the result locally with your coding agent or the CLI. No AI account required.
 
 ```sh
-blood-anything translate src blood-port --agent
+blood-anything go -- python3 workload.py        # Run a trusted workload
+blood-anything translate src blood-port --agent  # Or draft without running it
 ```
+
+**[12/12 automatic migrations verified](docs/comparison.md)** on Linux and macOS. On our 440-call challenge, [vincentkoc/blood-anything v0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b) verified **5/12**. Its C port also matched in a [separate replay](docs/comparison.md#check-the-c-observer-separately).
 
 On [17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched **4,886 calls** to the originals.
 

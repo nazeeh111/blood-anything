@@ -49,7 +49,7 @@ trusted code. Importing a module can run top-level statements. Keep workload
 drivers separate from pure libraries or guard the Python entry point with
 `if __name__ == "__main__":`. Function checks cover the library boundary.
 The workload plan tests your integrated application separately. For a supported
-[integer stdin command](translation.md#translate-a-python-command), the first
+[integer stdin command](translation.md#translate-a-python-command) or [Node command](translation.md#translate-a-node-command), the first
 run can wire the generated application into the workload plan directly. Repeat
 `go` to verify the command on the saved input. No production switch occurs.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 
 from .build import blood_sources
 from .core import STATE, Problem, file_hash, key, load, open_seal, require
@@ -15,6 +16,13 @@ _ERRORS = (Problem, OSError, TypeError, ValueError, KeyError, AttributeError, In
 
 def _path(base, name, *, inside=False):
     path = Path(os.path.abspath(base / name))
+    # Python's macOS temp directory often starts at /var, while getcwd()
+    # reports /private/var. Normalize only the two OS-owned temp aliases.
+    if sys.platform == "darwin" and path.parts[1:2] in (("var",), ("tmp",)):
+        alias = Path("/") / path.parts[1]
+        target = Path("/private") / alias.name
+        if alias.is_symlink() and alias.resolve() == target:
+            path = target / path.relative_to(alias)
     require(not inside or path.is_relative_to(base), "path escapes the project")
     require(not any(part.startswith(".env") for part in path.parts), "private file")
     # Inspect before resolving. A symlinked report must never redirect inspection.
