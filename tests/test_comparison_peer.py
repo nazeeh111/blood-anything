@@ -81,6 +81,27 @@ class Peer(unittest.TestCase):
         compare(self.root, self.task, self.root, error("unsupported integral type"), self.result)
         self.assertEqual(self.result, dict(reason="draft", detail="unsupported integral type"))
 
+    def test_diagnostic_can_never_override_a_failed_recording(self):
+        self.task.source = "balance.c"
+        self.task.expected = [-2, 1]
+
+        def run(args):
+            if args[2] == "bridge":
+                dest = self.root / "converted"
+                dest.mkdir()
+                (dest / "port.blood").write_text("pub fn port()")
+                return 0, dict(status="BRIDGED", translation="automatic")
+            if args[2] == "record":
+                return 2, dict(status="ERROR", error="result type differs from i64")
+            self.assertEqual(args[1].name, "comparison_c.mjs")
+            return 0, dict(raw=[4294967294, 1], declared=[-2, 1], actual=[-2, 1])
+
+        compare(self.root, self.task, self.root, run, self.result)
+        self.assertEqual(self.result["independent"], 2)
+        self.assertEqual(self.result["reason"], "record")
+        self.assertNotIn("verified", self.result)
+        self.assertNotIn("matched", self.result)
+
     def test_application_gate_observes_the_same_binary_and_exact_streams(self):
         binary = sha256(b"test").hexdigest()
 

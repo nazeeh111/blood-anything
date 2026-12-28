@@ -2,12 +2,22 @@
 require "bigdecimal"
 require "digest/sha2"
 require "json"
+require "forwardable"
 
 module RubyCaller
-  class UniqueObject < Hash
+  # Some JSON extensions insert directly into Hash subclasses, bypassing []=.
+  # A distinct object receives every decoded key, including escaped repeats.
+  class UniqueObject
+    extend Forwardable
+    def_delegators :@fields, :keys, :key?, :[], :fetch
+
+    def initialize
+      @fields = {}
+    end
+
     def []=(key, value)
-      raise "duplicate JSON key" if key?(key)
-      super
+      raise "duplicate JSON key" if @fields.key?(key)
+      @fields[key] = value
     end
   end
 
@@ -60,7 +70,7 @@ module RubyCaller
     # positions admit numbers and the supported function names contain no '-'.
     raw = STDIN.read.gsub(/(?<=[\[,])\s*-0(?=\s*[\],])/, "-0.0")
     request = JSON.parse(raw, decimal_class: BigDecimal, object_class: UniqueObject)
-    unless request.is_a?(Hash) && request.keys.sort == %w[function inputs] &&
+    unless request.is_a?(UniqueObject) && request.keys.sort == %w[function inputs] &&
            request["function"].is_a?(String) && spec["functions"].key?(request["function"]) &&
            request["inputs"].is_a?(Array) && !request["inputs"].empty?
       raise "expected a known function and a nonempty inputs array"

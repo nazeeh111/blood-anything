@@ -98,6 +98,7 @@ end
         self.invoke('{"function":"f","inputs":[[-0]]}', "lossless JSON i32")
         self.invoke([[]], "row of 1 arguments")
         self.invoke('{"function":"f","function":"f","inputs":[[1]]}', "duplicate JSON key")
+        self.invoke(r'{"function":"f","inputs":[[1]],"inpu\u0074s":[[1]]}', "duplicate JSON key")
         for raw in ('{"function":"f","inputs":[[1]],"other":true}', '{"function":"exit","inputs":[[]]}', '[]'):
             self.invoke(raw, "known function")
         self.spec("raise 'source should not execute'\n", ["bool"])

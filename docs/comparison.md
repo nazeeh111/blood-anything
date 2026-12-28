@@ -48,6 +48,15 @@ languages. They are reported separately.
    `app gate`. A refusal earns no credit. An unexpected tool failure, invalid
    reference or missing dependency makes a run inconclusive.
 
+### Check the C observer separately
+
+The C task declares a signed `int` result. If the peer CLI rejects the recorded
+type, [a separate probe](../scripts/comparison_c.mjs) reads its bridge metadata,
+runs its observer unchanged, then repeats with the source's declared C types.
+It compiles the untouched draft through the peer's own native harness. The
+driver compares all outputs to the independent formula and records
+`independent` matches separately. The official recording still failed.
+
 ## Draft latency
 
 Time the first editable implementation of the annotated Python shipping

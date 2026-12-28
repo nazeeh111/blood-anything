@@ -27,7 +27,8 @@ def check_decline(stage, detail):
         detail, re.I,
     ) or not re.search(
         r"unsupported|not supported|outside the|only supports|cannot translate|expected an array of bytes"
-        r"|--app expects|no supported source|bridge without --draft|provide --types",
+        r"|--app expects|no supported source|bridge without --draft|provide --types"
+        r"|^expected one top-level function or named export: ",
         detail, re.I,
     ):
         raise RuntimeError(f"inconclusive {stage}: {detail}")
@@ -46,6 +47,22 @@ def _outputs(directory, app):
     return sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _c_diagnostic(peer, dest, task, run, result):
+    # This probe can only add independent agreement, never a CLI verification.
+    script = Path(__file__).resolve().with_name("comparison_c.mjs")
+    code, evidence = run(["node", script, peer, dest])
+    rows = task.seed + task.probe
+    if (code or _outputs(dest, False) != result["digest"] or not _same(evidence["declared"], task.expected)
+            or not _same(json.loads((dest / "cases.json").read_text()), rows)
+            or not _same(evidence["raw"], [v % 2**32 for v in task.expected])
+            or len(evidence["actual"]) != len(rows)):
+        raise RuntimeError("inconclusive C observer diagnosis")
+    first = next(i for i, v in enumerate(task.expected) if v != evidence["raw"][i])
+    result.update(compiled=True, observer=dict(input=rows[first], raw=evidence["raw"][first],
+                  declared=task.expected[first]), independent=sum(_same(x, y)
+                  for x, y in zip(evidence["actual"], task.expected)))
+
+
 def compare(peer: Path, task, root: Path, run, result: dict) -> None:
     """Withhold probes until the emitted code is fixed. Never supply an implementation."""
     def invoke(stage, *args):
@@ -54,7 +71,8 @@ def compare(peer: Path, task, root: Path, run, result: dict) -> None:
             if code != 2:
                 raise RuntimeError("inconsistent peer error status")
             detail = doc["error"]
-            check_decline(stage, detail)
+            if not (stage == "record" and task.source == "balance.c" and detail == "result type differs from i64"):
+                check_decline(stage, detail)
             result.update(reason=stage, detail=detail)
             return None
         if code != (1 if doc.get("status") == "FAIL" else 0):
@@ -107,6 +125,7 @@ def compare(peer: Path, task, root: Path, run, result: dict) -> None:
         expected = task.expected
         replay = ["diff", dest]
     if record is None:
+        _c_diagnostic(peer, dest, task, run, result)
         return
     if record["status"] != "RECORDED" or record["cases" if app else "calls"] != n:
         raise RuntimeError("incomplete source recording")
