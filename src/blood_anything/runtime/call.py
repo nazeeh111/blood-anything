@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import sys
+from threading import RLock
 
 HERE = Path(__file__).resolve().parent
 TYPES = dict(i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
@@ -64,14 +65,53 @@ def checked(spec, key):
     return path, data
 
 
-def module(path, data):
-    # Execute the checked bytes, even if an old timestamp-based .pyc still exists.
-    spec = importlib.util.spec_from_file_location("_ba_module", path)
-    loaded = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = loaded
-    sys.path.insert(0, str(path.parent))
-    exec(spec.loader.source_to_code(data, str(path)), vars(loaded))
-    return loaded
+class _Sources:
+    """Resolve sibling imports on demand, bypassing stale timestamp-based .pyc files."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname in self.files:
+            return importlib.util.spec_from_file_location(fullname, self.files[fullname][0], loader=self)
+
+    def create_module(self, spec):
+        return None  # Use the standard module object.
+
+    def exec_module(self, loaded):
+        path, data = self.files[loaded.__name__]
+        exec(compile(data, str(path), "exec", dont_inherit=True), vars(loaded))
+
+
+_load_lock = RLock()
+
+
+def module(path, data, imports=None):
+    path = path.resolve()
+    files = {"_ba_module": (path, data)}
+    for sibling, sha in (imports or {}).items():
+        sibling = sibling.resolve()
+        if (sibling.parent != path.parent or sibling.suffix != ".py" or sibling == path
+                or not sibling.stem.isidentifier() or sibling.stem in files):
+            raise ValueError(f"expected a Python sibling import: {sibling.name}")
+        raw = sibling.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise ValueError(f"original import {sibling.name} changed, translate again")
+        files[sibling.stem] = (sibling, raw)
+    # Resolve the same names as a fresh adapter, then restore the host application.
+    finder = _Sources(files)
+    with _load_lock:
+        saved = {name: sys.modules.pop(name) for name in files if name in sys.modules}
+        previous = sys.path, sys.meta_path
+        sys.path = [str(path.parent), *sys.path]
+        sys.meta_path = [finder, *sys.meta_path]
+        try:
+            return importlib.import_module("_ba_module")
+        finally:
+            sys.path, sys.meta_path = previous
+            for name in files:
+                sys.modules.pop(name, None)
+            sys.modules.update(saved)
 
 
 def oracle(library, fn):
@@ -113,8 +153,12 @@ def bind(mode, spec, name, fn):
     for relative, sha in spec.get("crate", {}).items():
         if hashlib.sha256((HERE / relative).read_bytes()).hexdigest() != sha:
             raise ValueError("Rust package changed, translate again")
+    imports = {(HERE / name).resolve(): sha for name, sha in spec.get("imports", {}).items()}
+    for file, sha in imports.items():
+        if hashlib.sha256(file.read_bytes()).hexdigest() != sha:
+            raise ValueError(f"original dependency {file.name} changed, translate again")
     if spec["language"] == "python":
-        return getattr(module(path, data), fn.get("origin") or name)
+        return getattr(module(path, data, imports), fn.get("origin") or name)
     if spec["language"] in ("c", "cpp", "go", "rust"):
         library, _ = checked(spec, "library")
         return oracle(c.CDLL(str(library)), fn)

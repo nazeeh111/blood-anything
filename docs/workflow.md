@@ -30,11 +30,22 @@ request is profiled unless the plan supplies a separate `workload`. Without eith
 blood-anything go -- python3 app.py
 ```
 
-The first run executes the workload once. For supported source files the CLI also
-writes a static translation of a measured module to `.blood-anything/draft/port/`.
-Review `draft/translation.json` for functions it skipped. This draft is separate from
-the configured application plan. No automatic switch or extra execution takes place.
-Use `--profile-only` to skip draft generation. It writes private state under `.blood-anything/`.
+The first run executes the workload once. The CLI selects a measured function
+and its reachable helpers where it has a profile. For short or uninstrumented
+commands it can try the source file passed to the program. Inspect the result
+in `.blood-anything/draft/port/` and the skipped functions in
+`.blood-anything/draft/translation.json`. A repeat keeps your edits.
+
+Run `blood-anything verify .blood-anything/draft` to test that draft against
+trusted code. Importing a module can run top-level statements. Keep workload
+drivers separate from pure libraries or guard the Python entry point with
+`if __name__ == "__main__":`. Function checks cover the library boundary.
+The workload plan tests your integrated application separately. For a supported
+[integer stdin command](translation.md#translate-a-python-command), the first
+run can wire the generated application into the workload plan directly. Repeat
+`go` to verify the command on the saved input. No production switch occurs.
+
+Use `--profile-only` to skip drafting. Private state lives in `.blood-anything/`.
 Open `TASK.md` and `profile.json` for the ranked choices, inventory, imports, local dependencies,
 call graph, cost assumptions and limitations. Source files are never patched by this command.
 Use `--plain` if instrumentation changes the program's behavior. With a JSONL corpus

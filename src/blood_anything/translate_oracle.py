@@ -221,15 +221,62 @@ def _crate_units(source, hashes, functions):
     return units, root.relative_to(directory).as_posix(), edition
 
 
+def _header_hashes(depfile: Path, entry: str) -> dict[Path, str]:
+    """Read one compiler-produced Make rule. Never run make or a shell."""
+    try:
+        raw = depfile.read_bytes().decode().removesuffix("\n").replace("\\\n", " ")
+    except (OSError, UnicodeError) as exc:
+        raise Problem(f"cannot read C/C++ compiler dependencies: {exc}") from exc
+    require(raw.startswith("oracle: ") and raw.isprintable(),
+            "invalid C/C++ dependency rule, check header paths for control characters")
+    work = depfile.parent
+    headers = {}
+    seen_entry = False
+    for word in re.split(r"(?<!\\) +", raw.removeprefix("oracle: ").strip(" ")):
+        # Clang/GCC escape spaces and # with a backslash, and $ by doubling.
+        require(re.fullmatch(r"(?:\\[ #]|\$\$|[^\\ $#])+", word),
+                "unsupported escape in C/C++ dependency path")
+        name = word.replace(r"\ ", " ").replace(r"\#", "#").replace("$$", "$")
+        if name == entry:
+            seen_entry = True
+            continue
+        path = work / name
+        # Apple Clang inserts SDK metadata before the unit, even with -MM.
+        if (sys.platform == "darwin" and not seen_entry and path.name == "SDKSettings.json"
+                and path.parent.suffix == ".sdk" and path.parent.parent.name == "SDKs"):
+            continue
+        require(not any(s.lower().startswith(".env") for s in path.parts),
+                "refusing a private .env C/C++ dependency")
+        try:
+            header = path.resolve(strict=True)
+            require(header == Path(os.path.abspath(path)) and not header.is_relative_to(work)
+                    and header.is_file(), f"expected a regular, non-symlink local header: {path}")
+            headers[header] = file_hash(header)
+        except (OSError, RuntimeError) as exc:
+            raise Problem(f"cannot track C/C++ header {path}: {exc}") from exc
+    require(seen_entry, "C/C++ dependency output omitted the translation unit")
+    return headers
+
+
 def compile_oracle(source: Path, out: Path, language: str, functions: dict[str, dict], *,
-                   rust_crate: dict[Path, str] | None = None) -> Path:
+                   rust_crate: dict[Path, str] | None = None,
+                   dependencies: dict[Path, str] | None = None) -> Path:
     """Build from one snapshot. Publish only a complete library, without replacement."""
+    require(dependencies is None or isinstance(dependencies, dict) and not dependencies,
+            "expected an empty dependency map")
+    headers = {}
     if rust_crate is not None:
         require(language == "rust", "crate inputs require a Rust source")
         hashes = rust_crate
         units, entry, edition = _crate_units(source.absolute(), hashes, functions)
     else:
+        require(not any(p.lower().startswith(".env") for p in (*source.parts, *source.resolve().parts)),
+                "refusing a private .env source")
         snapshot = source.read_bytes()
+        if language in {"c", "cpp"}:
+            require(not re.search(rb'(?im)^\s*#\s*(?:include(?:_next)?|import|define)\b[^\r\n]*["</]\.env',
+                                  snapshot.replace(b"\\\n", b"")),
+                    "refusing a private .env C/C++ dependency")
         hashes = {source: digest(snapshot)}
         units = _units(snapshot, language, functions)
         entry, edition = "caller.rs", "2021"
@@ -250,18 +297,33 @@ def compile_oracle(source: Path, out: Path, language: str, functions: dict[str, 
         else:
             cpp = language == "cpp"
             cc = os.environ.get("CXX", "c++") if cpp else os.environ.get("CC", "cc")
-            cmd = [cc, "-std=c++17" if cpp else "-std=c11", "-O3", "-fPIC",
-                   "-dynamiclib" if sys.platform == "darwin" else "-shared",
-                   "-iquote", str(source.resolve().parent), "caller." + language,
-                   "-o", library.name]
+            entry = "caller." + language
+            common = [cc, "-std=c++17" if cpp else "-std=c11", "-O3", "-fPIC",
+                      "-iquote", str(source.resolve().parent), "-MT", "oracle", entry]
+            # Compare a preflight against the actual compile, including nested includes.
+            try:
+                checked([*common, "-MM", "-MF", "before.d"], work, timeout=1800)
+            except Problem as exc:
+                if ".env" in str(exc).lower():
+                    raise Problem("refusing a private .env C/C++ dependency") from None
+                raise
+            headers = _header_hashes(work / "before.d", entry)
+            cmd = [*common, "-MMD", "-MF", "after.d",
+                   "-dynamiclib" if sys.platform == "darwin" else "-shared", "-o", library.name]
         checked(cmd, work, env={**os.environ, "CGO_ENABLED": "1", "GOTOOLCHAIN": "local",
                                 "GOWORK": "off", "GOPROXY": "off"}, timeout=1800)
         built = work / library.name
         require(built.is_file() and not built.is_symlink(), "compiler produced no original library")
+        if language in {"c", "cpp"}:
+            require(_header_hashes(work / "after.d", entry) == headers,
+                    "C/C++ header dependencies changed during compilation")
+            headers.pop(source.resolve(), None)
         for path, sha in hashes.items():
             require(file_hash(path) == sha, f"original changed during compilation: {path}")
         try:
             os.link(built, library)
         except FileExistsError as exc:
             raise Problem(f"{library} already exists, kept its contents") from exc
+    if dependencies is not None:
+        dependencies.update(headers)
     return library

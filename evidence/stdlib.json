@@ -1,0 +1,102 @@
+{
+  "python": "CPython 3.14.7",
+  "platform": [
+    "Darwin",
+    "arm64"
+  ],
+  "sources_sha256": "8be5883e0677cc238300f4df0633f141abdb388fadc08c7066cad9ddd9e76461",
+  "status": "checked",
+  "compiler": {
+    "sha256": "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6",
+    "version": "blood 0.0.25 (store vintage #e480e909)"
+  },
+  "totals": {
+    "files": 152,
+    "lines": 129696,
+    "functions": 1603,
+    "emitted": 53,
+    "blocked": 1550,
+    "exports": 45,
+    "unreadable": 0
+  },
+  "emitted_by_module": {
+    "_pydatetime.py": [
+      "_cmp",
+      "_is_leap",
+      "_days_before_year"
+    ],
+    "argparse.py": [
+      "_identity"
+    ],
+    "calendar.py": [
+      "isleap",
+      "leapdays"
+    ],
+    "difflib.py": [
+      "_calculate_ratio"
+    ],
+    "enum.py": [
+      "_is_single_bit"
+    ],
+    "locale.py": [
+      "_strxfrm"
+    ],
+    "operator.py": [
+      "lt",
+      "le",
+      "eq",
+      "ne",
+      "ge",
+      "gt",
+      "not_",
+      "truth",
+      "add",
+      "and_",
+      "floordiv",
+      "inv",
+      "lshift",
+      "mod",
+      "mul",
+      "neg",
+      "or_",
+      "pos",
+      "rshift",
+      "sub",
+      "truediv",
+      "xor",
+      "iadd",
+      "iand",
+      "ifloordiv",
+      "ilshift",
+      "imod",
+      "imul",
+      "ior",
+      "irshift",
+      "isub",
+      "ixor"
+    ],
+    "stat.py": [
+      "S_IMODE",
+      "S_IFMT",
+      "S_ISDOOR",
+      "S_ISPORT",
+      "S_ISWHT"
+    ],
+    "tarfile.py": [
+      "fully_trusted_filter"
+    ],
+    "token.py": [
+      "ISTERMINAL",
+      "ISNONTERMINAL",
+      "ISEOF"
+    ],
+    "typing.py": [
+      "cast",
+      "assert_type"
+    ],
+    "zipimport.py": [
+      "_eq_mtime"
+    ]
+  },
+  "measure": "Top-level Python functions including private helpers. No behavior was tested."
+}

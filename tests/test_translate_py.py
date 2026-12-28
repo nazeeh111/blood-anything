@@ -6,13 +6,14 @@ import calendar
 import inspect
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from blood_anything.core import Problem
+from blood_anything.core import Problem, digest
 from blood_anything.translate_emit import emit
-from blood_anything.translate_py import parse
+from blood_anything.translate_py import dependencies, parse, sibling_links
 
 
 KERNELS = '''from __future__ import annotations
@@ -222,6 +223,94 @@ def imported(x): return min(x, 2)
                 [fn] = parse(source, "unsupported.py")
                 self.assertTrue(fn.reason)
                 self.assertEqual(fn.body, [])
+
+    def test_sum_reductions(self):
+        source = """
+def all_bytes(data: bytes):
+    return sum(data)
+def weighted(data: bytes):
+    return sum(b * 3 for b in data if b > 2 if b != 255)
+def nonzero(data: bytes):
+    result: int = sum(b != 0 for b in data)
+    return result
+def zeros(data: bytes):
+    return sum(not b for b in data)
+def length(data: bytes):
+    return sum(True for b in data)
+def squares(n):
+    return sum(i * i for i in range(n))
+def stepped(n):
+    subtotal = sum(range(n, -8, -3))
+    sum_item = sum(1 for i in range(n) if i % 2 == 0)
+    return subtotal + sum_item
+def scoped(n):
+    if n > 0:
+        x = sum(n for n in range(n))
+        return n + x
+    return sum(i for i in range(n, 0))
+def repeated(n):
+    total = 0
+    for k in range(n):
+        x = sum(range(k))
+        total += x
+    return total
+"""
+        original = {}
+        exec(source, original)
+        functions = parse(source, "sums.py")
+        ir = normalized(functions)
+        for fn in functions:
+            with self.subTest(fn=fn.name):
+                self.assertEqual(fn.result, "i32")
+                code = emit(fn, {fn.name: fn}, {fn.name: "ba_" + fn.name}, "python")
+                self.assertIn("for ", code)
+                self.assertNotIn("sum(", code)
+                byte_cases = (b"", b"\0\x01\x02\x03\xff", bytes(range(256)))
+                cases = byte_cases if fn.params[0][1] == "bytes" else range(-17, 29)
+                for arg in cases:
+                    self.assertEqual(ir[fn.name](arg), original[fn.name](arg))
+
+    def test_sum_refusals_and_helper_named_sum(self):
+        for body, reason in [
+            ("return sum(data, 3)", "start"),
+            ("return sum(data, start=4)", "start"),
+            ("return sum(b for b in data for c in data)", "one generator"),
+            ("return sum(k + b for b in data)", "capture"),
+            ("return sum(b for b in data if k)", "capture"),
+            ("return sum(b for b in data if effect())", "side effects"),
+            ("return sum((k := b) for b in data)", "side effects"),
+            ("return sum(b / 3 for b in data)", "integer"),
+            ("return sum(0.25 for b in data)", "integer"),
+            ("return sum(k)", "bytes parameter or range"),
+            ("sum = 4; return sum(data)", "shadowed"),
+            ("range = 2; return sum(range(k))", "shadowed"),
+            ("return 1 + sum(data)", "directly"),
+        ]:
+            with self.subTest(body=body):
+                [fn] = parse("def f(data: bytes, k): " + body, "sums.py")
+                self.assertIn(reason, fn.reason)
+                self.assertFalse(fn.body)
+        functions = parse("def sum(x): return x + 7\ndef f(x): return sum(x)", "local.py")
+        self.assertEqual(normalized(functions)["f"](10), 17)
+        [fn] = parse("def f(sum, data: bytes): return sum(data)", "shadowed.py")
+        self.assertIn("shadowed", fn.reason)
+
+    def test_sibling_imports_use_real_bindings_and_track_nested_files(self):
+        with TemporaryDirectory(prefix="ba-py-siblings-") as tmp:
+            folder = Path(tmp)
+            sale, tax, policy = (folder / name for name in ("sale.py", "tax.py", "policy.py"))
+            sale.write_text("from tax import allowed as eligible\ndef rebate(n): return eligible(n)\n")
+            tax.write_text("import policy\ndef allowed(n): return n > 2\n")
+            policy.write_text("raise RuntimeError('do not run during analysis')\n")
+            records = {p: digest(p.read_bytes()) for p in (sale, tax, policy)}
+            links = sibling_links(sale.name, sale.read_text(), {p.name for p in records})
+            self.assertEqual(links, {"eligible": ("tax.py", "allowed")})
+            [fn] = parse(sale.read_text(), sale.name, imported={"eligible": "bool"})
+            self.assertEqual(fn.result, "bool")
+            self.assertEqual(dependencies(sale, records), {p: records[p] for p in (tax, policy)})
+            policy.write_text("pass\n")
+            with self.assertRaisesRegex(Problem, "policy.py changed"):
+                dependencies(sale, records)
 
     def test_invalid_module(self):
         for source in ("def broken(: pass", "def f(x, x): return x", "return 0"):

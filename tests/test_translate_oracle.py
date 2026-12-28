@@ -1,13 +1,18 @@
-"""Inspect generated source using real front-end signatures, without a compiler."""
+"""Inspect generated source and verify header evidence against local Clang builds."""
+import ctypes
+import os
 from pathlib import Path
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything import translate_c, translate_go, translate_rust
 from blood_anything.core import Problem, file_hash
-from blood_anything.translate_oracle import _crate_units, _units, crate_sources
+from blood_anything.translate_oracle import (_crate_units, _header_hashes, _units,
+                                             checked, compile_oracle, crate_sources)
 
 
 def render(language, text):
@@ -114,6 +119,69 @@ func Enabled(b bool) bool { return b }"""
             _units(b"// package sample\n", "go", {"x": spec})
         with self.assertRaisesRegex(Problem, "no functions"):
             _units(b"", "go", {})
+
+
+class HeaderEvidence(unittest.TestCase):
+    functions = {"score": {"params": ["i32"], "symbol": "ba_score", "result": "i32"}}
+
+    def setUp(self):
+        folder = TemporaryDirectory(prefix="oracle path #$ ")
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name).resolve()
+        self.src = self.base / "src"
+        self.src.mkdir()
+        self.header = self.src / "local scores.h"
+        self.nested = self.base / "weight #$.h"
+        self.header.write_text('#include "../weight #$.h"\n')
+        self.nested.write_text("#define WEIGHT 7\n")
+
+    def build(self, language, dependencies):
+        compiler = shutil.which("clang++" if language == "cpp" else "clang")
+        if not compiler:
+            self.skipTest(f"no Clang compiler for {language}")
+        source = self.src / ("score." + language)
+        source.write_text('#include <stdint.h>\n#include "local scores.h"\n'
+                          '#if 0\n#include "inactive.h"\n#endif\n'
+                          'int32_t score(int32_t x) { return x * WEIGHT; }\n')
+        with patch.dict(os.environ, CC=compiler, CXX=compiler):
+            return compile_oracle(source, self.base / language, language, self.functions,
+                                  dependencies=dependencies)
+
+    def test_actual_nested_headers_and_no_sdk_entries(self):
+        for language in ("c", "cpp"):
+            with self.subTest(language=language):
+                dependencies = {}
+                library = self.build(language, dependencies)
+                self.assertEqual(dependencies, {p: file_hash(p) for p in (self.header, self.nested)})
+                self.assertEqual(ctypes.CDLL(str(library)).oracle_ba_score(6), 42)
+
+    def test_drift_between_preflight_and_compile_discards_library(self):
+        def change_header(cmd, *args, **kwargs):
+            if "-MMD" in cmd:
+                self.nested.write_text("#define WEIGHT 9\n")
+            return checked(cmd, *args, **kwargs)
+
+        dependencies = {}
+        with patch("blood_anything.translate_oracle.checked", side_effect=change_header):
+            with self.assertRaisesRegex(Problem, "header dependencies changed"):
+                self.build("c", dependencies)
+        self.assertEqual(dependencies, {})
+        self.assertEqual(list((self.base / "c").iterdir()), [])
+
+    def test_malformed_and_private_paths_are_not_hashed(self):
+        dep = self.base / "test.d"
+        for rule in ("oracle: caller.c ../.env.local", "oracle: caller.c .env/header.h",
+                     "oracle: caller.c bad\\q.h", "oracle: caller.c foo\nextra: bar",
+                     "oracle: caller.c path\tname.h", "other: caller.c", "oracle: "):
+            dep.write_text(rule + "\n")
+            with self.subTest(rule=rule), self.assertRaises(Problem):
+                _header_hashes(dep, "caller.c")
+        source = self.src / "score.c"
+        source.write_text('#include "../.env.secret"\n')
+        with patch("blood_anything.translate_oracle.checked") as check:
+            with self.assertRaisesRegex(Problem, "private"):
+                compile_oracle(source, self.base / "caller", "c", self.functions)
+            check.assert_not_called()
 
 
 class RustCrate(unittest.TestCase):

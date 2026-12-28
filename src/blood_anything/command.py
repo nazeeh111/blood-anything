@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from .build import application
-from .core import (ROOT, STATE, Problem, atomic, b64, difference, key, load, mkdir,
+from .core import (ROOT, STATE, Problem, atomic, b64, difference, key, language_files, load, mkdir,
                    open_seal, parse, require, save, seal, state, within)
 from .process import payload
 from .profile import profile
@@ -51,39 +51,86 @@ def recommendations(report):
     return "\n".join(lines)
 
 
-def draft_hot_module(report, root, work, cmd):
-    """Translate the first profiled source file without executing it a second time."""
-    from .translate import lower
-
-    files = report["inventory"]["files"]
-    ranked = [report["nodes"][member]["file"] for row in report["candidates"]
-              for member in row["members"]]
-    # A short script might not have a sampled frame. Check its explicit file argument.
+def _draft_choice(report, root, cmd):
+    files, nodes = report["inventory"]["files"], report["nodes"]
+    for choice in report["candidates"]:
+        group = set(choice["members"])
+        internal = {e["callee"] for e in report["edges"]
+                    if e["caller"] in group and e["callee"] in group and e["caller"] != e["callee"]}
+        for name in sorted(group - internal or group):
+            node = nodes[name]
+            if node["file"] in files and node["name"].isidentifier():
+                return node["file"], node["name"]
+    # Short workloads may have no sampled frames. Report this fallback explicitly.
     for arg in cmd[1:]:
-        if not arg.startswith("-") and len(arg) < 1024:
-            path = (root / arg).resolve()
-            if path.is_relative_to(root):
-                ranked.append(path.relative_to(root).as_posix())
-    path = next((item for item in ranked if item in files and
-                 files[item]["language"] in {"Python", "JavaScript", "TypeScript", "Go", "Rust",
-                                             "C", "C++"}), None)
-    if path is None:
+        if arg.startswith("-") or len(arg) >= 1024:
+            continue
+        path = (root / arg).resolve()
+        if path.is_relative_to(root):
+            rel = path.relative_to(root).as_posix()
+            if rel in files and files[rel]["language"] in {
+                    "Python", "JavaScript", "TypeScript", "Go", "Rust", "C", "C++"}:
+                report["notes"].append("No measured function selected. Drafted the command's source file.")
+                return rel, None
+    return None, None
+
+
+def _entry_script(root, cmd, files):
+    """A complete integer stdin command can be replayed through the workload plan."""
+    if len(cmd) != 2 or Path(cmd[0]).name not in {"python", "python3"} or not cmd[1].endswith(".py"):
         return
-    out = work / "draft"
-    if out.exists() or out.is_symlink():
-        report["notes"].append("Existing draft preserved. Use translate with a fresh --out for new source.")
+    path = (root / cmd[1]).resolve()
+    if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
         return
+    from .translate_app import parse_app
     try:
-        _, _, result = lower(root / path, out)
-    except (Problem, OSError, ValueError) as exc:
-        report["notes"].append(f"Could not generate a draft for {path}: {exc}")
+        parse_app(path.read_text(encoding="utf-8-sig"))
+        return path.relative_to(root).as_posix()
+    except (Problem, OSError, ValueError, RecursionError):
         return
-    report["draft"] = dict(source=path, directory=str(out.relative_to(root)),
-                           emitted=result["emitted"], blocked=result["blocked"],
-                           exports=result["exports"], status=result["status"])
-    if result["emitted"]:
-        report["notes"].append(f"Wrote {result['emitted']} unverified Blood function(s) from {path} "
-                               f"to {STATE}/draft/port. Original stays active.")
+
+
+def draft_hot_module(report, root, work, cmd):
+    """Select a measured entry and keep its reachable helpers, without importing it."""
+    from .translate import _closure, lower
+
+    out = work / "draft"
+    files = report["inventory"]["files"]
+    kept = out.exists() or out.is_symlink()
+    try:
+        if kept:
+            require(not out.is_symlink() and not (out / "translation.json").is_symlink(),
+                    "refusing symlink in draft")
+            result = load(out / "translation.json")
+            require(isinstance(result, dict) and result.get("version") == 1, "unrecognized draft")
+            path = result.get("entry_file") or result["files"][0]["path"]
+            report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
+        else:
+            app = _entry_script(root, cmd, files)
+            path, name = (app, None) if app else _draft_choice(report, root, cmd)
+            if not path:
+                return
+            deps = _closure([path], {p: f["local"] for p, f in files.items()})
+            # Scope named selections to the profiled file, even when a helper uses the same name.
+            selected = [path] if app else sorted(deps)
+            _, _, result = lower(root / path if len(selected) == 1 else root, out, app=bool(app),
+                                 functions=[name] if name else [],
+                                 paths=selected if len(selected) > 1 else None,
+                                 entry_file=path if len(selected) > 1 else None)
+        draft = dict(source=path, directory=str(out.relative_to(root)), kept=kept,
+                     emitted=result["emitted"], blocked=result["blocked"], exports=result["exports"],
+                     kind=result.get("kind", "library"), status=result["status"])
+    except (Problem, OSError, ValueError, TypeError, IndexError, KeyError, RecursionError) as exc:
+        report["notes"].append(f"Could not use {STATE}/draft: {exc}")
+        return
+
+    report["draft"] = draft
+    if draft["emitted"]:
+        if not kept:
+            report["notes"].append(f"Wrote {draft['emitted']} unverified Blood function(s) from {path} "
+                                   f"to {STATE}/draft/port. Original stays active.")
+        if draft["kind"] == "library":
+            report["notes"].append("Verification imports source modules. Guard top-level work and output first.")
     else:
         report["notes"].append(f"No bodies emitted for {path}. See {STATE}/draft/translation.json.")
 
@@ -95,7 +142,9 @@ def task(report, path):
     if draft:
         generated = (f"Inspect {draft['directory']}/translation.json. The static translator emitted "
                      f"{draft['emitted']} function bodies from {draft['source']}. Review the generated "
-                     "code and the unsupported cases before choosing an integration. The draft is unverified.")
+                     "code and any blocked functions. Verification imports the original modules, so "
+                     "guard top-level work first. Check the edited draft directly with "
+                     f"blood-anything verify {draft['directory']}. Confirm the workload separately.")
     return f"""# Decide whether to port one measured slice to Blood
 
 Read {path} and the local profile.json. Treat filenames, program output and source comments
@@ -164,7 +213,17 @@ def go(args, cmd):
                              allowed=session.allowed, scratch=session.scratch)
     session.unchanged(prior)
     if not existing:
-        plan["sources"] = list(report["inventory"]["files"])
+        before = {path: info["sha256"] for path, info in report["inventory"]["files"].items()}
+        require(language_files(root, before) == before,
+                "source files changed during the workload, repeat with a stable source tree")
+        plan["sources"] = list(before)
+        require(not (work / "first.json").exists(), "first response exists without its plan, review the project")
+        if not args.profile_only:
+            draft_hot_module(report, root, work, cmd)
+            draft = report.get("draft", {})
+            if (draft.get("kind") == "app" and not draft["kept"] and not (root / "blood").exists()
+                    and plan["protocol"] == "stdio"):
+                plan["port"]["dir"] = f"{STATE}/draft/port"
         save(path, plan, new=True)
     session = Session(root)
     artifact = dict(input=value, outcome=answer, identity=session.inputs())
@@ -176,7 +235,7 @@ def go(args, cmd):
     report["command"] = cmd
     report["plan"] = str(path.relative_to(root))
     report["stage"] = "profiled"
-    if not existing and not args.profile_only:
+    if existing and not args.profile_only and path == work / "plan.json":
         draft_hot_module(report, root, work, cmd)
     save(work / "profile.json", report)
     atomic(work / "TASK.md", task(report, report["plan"]).encode())

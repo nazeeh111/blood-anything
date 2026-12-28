@@ -1,12 +1,27 @@
 # Port a function to Blood in seven languages
 
-Choose **one** example in a fresh directory. Each computes a product minus three. All seven use the same two integer inputs, each between 2 and 4 inclusive. This gives nine possible calls, small enough to replay the entire grid. The [test driver](../scripts/lifts.py) also builds the same port for native and WebAssembly and tests switching back to the original.
+For loops, helper calls and multi-file inputs, start with
+[`translate`](translation.md). To try it without a compiler, save one of the
+files below and substitute its name in this command.
 
-Install [Blood Anything and the compiler](install.md) first. The examples use the default target for each language. Pass `--target both` when Node 24 and the Wasm toolchain are available. Native Node bindings also need the Node headers.
+```sh
+blood-anything translate bill.py draft -f calculate --strict
+```
+
+The seven `lift` examples below check a narrower problem. Each computes a
+product minus three for two integers from 2 through 4. Choose **one** in a
+fresh directory. The [test driver](../scripts/lifts.py) replays all nine
+possible calls on native and WebAssembly and switches back to the original.
+
+For `lift`, install [Blood Anything and the compiler](install.md). Pass
+`--target both` when Node 24 and the Wasm toolchain are available. Native
+Node bindings also need Node headers.
 
 ## Python to Blood
 
-Use an undecorated top-level function. Blood Anything imports the module to call the original. Keep module initialization safe to repeat.
+Keep module initialization safe to repeat. For an in-process call, use
+[`load_port` with a translated library](translation.md#call-a-verified-port-from-python).
+For a single integer on stdin, see [`translate --app`](translation.md#translate-a-python-command).
 
 Save as `bill.py`.
 
@@ -21,7 +36,8 @@ blood-anything lift bill.py calculate --min 2 --max 4 --out calc
 
 ## JavaScript to Blood
 
-Use a named ECMAScript module export. The default port uses WebAssembly. Choose a domain where the function never produces negative zero.
+Use a named ECMAScript module export. JavaScript `lift` defaults to WebAssembly.
+For named imports from relative paths, [translate the containing directory](translation.md#select-files-and-functions).
 
 Save as `bill.mjs`.
 
@@ -78,7 +94,8 @@ blood-anything lift bill.cpp calculate --min 2 --max 4 --out calc
 
 ## Rust to Blood
 
-Use an i32 expression or return statement. The original compiles as a cdylib. For a direct Rust integration, link the generated bridge and handle its Result.
+Use an `i32` expression or return statement for `lift`. The original compiles
+as a `cdylib`.
 
 Save as `bill.rs`.
 
@@ -89,6 +106,23 @@ pub fn calculate(x: i32, y: i32) -> i32 { x * y - 3 }
 ```sh
 blood-anything lift bill.rs calculate --min 2 --max 4 --out calc
 ```
+
+For [linked crate modules](translation.md#select-files-and-functions) or
+integer and boolean `match` expressions, use `translate`. This helper uses
+alternatives, an inclusive range and a final wildcard.
+
+```rust
+pub fn discount(n: i32) -> i32 {
+    match n {
+        0 | 1 => 0,
+        2..=5 => 1,
+        _ => 2,
+    }
+}
+```
+
+Give each arm a single expression. End with `_` or cover both boolean values.
+Guards and destructuring patterns need a manual port.
 
 ## Go to Blood
 
@@ -123,6 +157,9 @@ Read `calc/port/port.blood` for the generated function and `calc/port/port_tests
 
 ## What about larger functions?
 
-Automatic lifting covers [one arithmetic expression](workflow.md#automatic-lifting). Inputs, intermediate values and the result must fit a signed 32-bit integer. It does not translate arbitrary control flow or project dependencies. For a loop, parser, image operation or complete executable, [profile the real workload](workflow.md), select a boundary and implement the port manually or with an [agent](agents.md).
+[`lift`](workflow.md#automatic-lifting) bounds one arithmetic expression.
+Inputs, intermediates and the result must fit a signed 32-bit integer. For a
+larger port, check [what translates](translation.md#what-fits) and
+[profile the workload](workflow.md) before deciding which calls to move.
 
 For C, C++, Go and Rust, the lift checks a compiled original via Python's foreign function interface. The harness includes Python startup and conversion costs. Benchmark the [direct binding](bridges.md) in the application before making a performance decision.

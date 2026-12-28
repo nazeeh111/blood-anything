@@ -7,9 +7,106 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem
 from blood_anything.translate_c import parse
+from blood_anything.translate_emit import emit
+from blood_anything.translate_oracle import _units
 
 
 class CTranslation(unittest.TestCase):
+    def test_c_byte_sum_uses_one_checked_slice_in_both_signatures(self):
+        source = """#include <stdint.h>
+#include <stddef.h>
+uint64_t weight(const uint8_t *data, size_t size) {
+    uint64_t total = 0;
+    for (size_t i = 0; i < size; ++i) {
+        if (data[i] == 0) continue;
+        total += data[i];
+    }
+    return total;
+}
+"""
+        fn, = parse(source, "weight.c")
+        self.assertFalse(fn.reason, fn.reason)
+        self.assertEqual(fn.params, [("data", "bytes")])
+        code = emit(fn, {}, {"weight": "weigh"}, "c")
+        self.assertIn("fn weigh(v_data: [u8]) -> u64", code)
+        self.assertIn("let v_size: u64 = v_data.len()", code)
+        self.assertIn("while (v_i < v_size)", code)
+        self.assertIn("v_data[v_i].to_i32()", code)
+        self.assertEqual(code.count("v_i = (v_i).wrapping_add"), 2)
+        spec = {"weight": {"symbol": "weigh", "params": [t for _, t in fn.params],
+                           "result": fn.result}}
+        caller = _units(source.encode(), "c", spec)["caller.c"]
+        self.assertIn(b"oracle_weigh(const uint8_t *a0, size_t n0)", caller)
+        self.assertIn(b"return weight(a0, n0);", caller)
+
+    def test_cpp_independent_lengths_and_integer_promotion(self):
+        fn, = parse("""#include <cstdint>
+#include <cstddef>
+double delta(int fallback, std::uint8_t const *const a, const std::size_t n,
+             const unsigned char *b, std::size_t m) {
+    for (std::size_t i = 0; i < n && i < m; ++i) {
+        if (a[i] != b[i]) return (a[i] - b[i]) / 2;
+    }
+    return fallback;
+}
+""", "delta.cpp")
+        self.assertFalse(fn.reason, fn.reason)
+        self.assertEqual(fn.params, [("fallback", "i32"), ("a", "bytes"), ("b", "bytes")])
+        code = emit(fn, {}, {"delta": "delta"}, "cpp")
+        self.assertIn("let v_n: u64 = v_a.len()", code)
+        self.assertIn("let v_m: u64 = v_b.len()", code)
+        self.assertIn("(v_a[v_i].to_i32() - v_b[v_i].to_i32()) / 2i32", code)
+
+    def test_guards_short_circuit_and_length_alias(self):
+        for body in ("return len ? p[0] : -1;",
+                     "if (!len) return -1; return p[len - 1];",
+                     "if (len < 2) return 0; return p[1] - p[0];",
+                     "return len && p[0] == 255;",
+                     "return index >= len || p[index] == 0;",
+                     "size_t end = len; return end ? p[end - 1] : -1;",
+                     "const size_t end = len; return index < end ? p[index] : -1;",
+                     "int sum = 0; while (index < len) { sum += p[index]; index++; } return sum;"):
+            with self.subTest(body=body):
+                fn, = parse("int read(const unsigned char *p, size_t len, unsigned index) {"
+                            + body + "}", "data.c")
+                self.assertFalse(fn.reason, fn.reason)
+                code = emit(fn, {}, {"read": "read"}, "c")
+                self.assertIn("let v_len: u64 = v_p.len()", code)
+                self.assertIn("v_p[", code)
+
+    def test_invalid_pair_and_pointer_escape_are_local_refusals(self):
+        for args in ("uint8_t *p, size_t n", "const char *p, size_t n",
+                     "uint8_t *const p, size_t n", "const uint8_t **p, size_t n",
+                     "const uint8_t *p", "const uint8_t *p, unsigned n",
+                     "const uint8_t *p, size_t n, size_t width",
+                     "const uint8_t *p, const uint8_t *b, size_t n",
+                     "const uint8_t *p, size_t p", "const uint8_t p[], size_t n"):
+            with self.subTest(args=args):
+                fn, = parse(f"int f({args}) {{ return 0; }}", "pairs.c")
+                self.assertTrue(fn.reason)
+        for body in ("p++;", "n--;", "p = 0;", "n = 0;", "p[0] = 0;", "return *p;",
+                     "return other(p, n);", "return p + n;", "return p == 0;", "return p;"):
+            with self.subTest(body=body):
+                bad, good = parse("int bad(const uint8_t *p, size_t n) {" + body + " return 0; }"
+                                  "int good(int n) { return n; }", "pointer.c")
+                self.assertTrue(bad.reason)
+                self.assertFalse(good.reason)
+
+    def test_mismatched_and_invalidated_guards_are_refused_before_compilation(self):
+        for body in ("return p[0];", "return n ? p[1] : -1;", "return p[n - 1];",
+                     "if (i <= n) return p[i];", "if (i < m) return p[i];",
+                     "if (i < n) return p[i + 1];", "if (i < n) { ++i; return p[i]; }",
+                     "if (i < n) { if (m) i++; return p[i]; }",
+                     "if (i < n) while (m) { if (p[i]) break; ++i; }",
+                     "size_t k = n; k++; if (i < k) return p[i];",
+                     "size_t k = m; if (i < k) return p[i];",
+                     "return i < n || p[i];", "if (n || m) return p[0];",
+                     "if (i < n && i < m) return q[n];", "if (n) return p[n];"):
+            with self.subTest(body=body):
+                fn, = parse("int f(const uint8_t *p, size_t n, const uint8_t *q, size_t m,"
+                            " unsigned i) {" + body + " return 0; }", "data.c")
+                self.assertIn("guard the index", fn.reason)
+
     def test_guarded_header_with_private_helper(self):
         functions = parse("""#ifndef SCORE_H
 #define SCORE_H

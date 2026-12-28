@@ -13,13 +13,15 @@
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
 
-**Blood Anything** turns functions and source trees into editable [Blood](https://github.com/anomalyco/blood). Start with Python, JavaScript, TypeScript, Rust, Go, C or C++. Compile the port and run the original inputs through native and WebAssembly builds. No AI account required.
+**Blood Anything** translates supported Python, JavaScript, TypeScript, Rust, Go, C and C++ functions into editable [Blood](https://github.com/anomalyco/blood). Check behavior and speed against the original. The CLI runs locally without an AI account.
 
 ```sh
 blood-anything translate src --out blood-port
 ```
 
-[Install](#install) · [First translation](#migrate-a-function) · [Try the demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Agents](#bring-your-coding-agent) · [Docs](llms.txt)
+On [15 functions from six open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched the originals on **2,838 inputs**.
+
+[Install](#install) · [First translation](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Agents](#bring-your-coding-agent) · [Docs](llms.txt)
 
 ## Install
 
@@ -30,37 +32,40 @@ uv tool install git+https://github.com/nazeeh111/blood-anything.git
 blood-anything doctor
 ```
 
-A checkout also works directly with `./bin/blood-anything`. Translating source and running the demo need no compiler. To verify a port, [install Blood 0.0.25 and Clang](docs/install.md#compile-ports). Blood is pre-alpha.
+From a checkout, use `./bin/blood-anything`. [Packages and toolchain](docs/install.md)
 
 ## Migrate a function
 
-Save this as `maths.py` in a fresh directory.
+Paste into a shell in an empty directory. No compiler needed.
 
-```python
+```sh
+cat > maths.py <<'PY'
 def gcd(a: int, b: int) -> int:
     while b != 0:
         a, b = b, a % b
     return abs(a)
-```
-
-```sh
+PY
 blood-anything translate maths.py draft
 cat draft/port/port.blood
 ```
 
-Review the generated loop. To compile and compare the two implementations, run this on trusted code. Add `--target both` with the [Wasm toolchain](docs/install.md#compile-ports).
+Python’s `-21 % 14` returns `7`. The generated loop uses `std.i64.rem_floor` to preserve that behavior.
+
+Install [Blood 0.0.25 and Clang](docs/install.md#compile-ports) to check 32 generated inputs. Only verify trusted code. The check executes the original module. Add `--target both` with the Wasm toolchain.
 
 ```sh
-blood-anything translate maths.py tested --verify
+blood-anything verify draft
 printf '%s' '{"function":"gcd","inputs":[[54,24],[-21,14],[0,0]]}' |
-  blood-anything run --plan tested/blood-anything.json --mode shadow
+  blood-anything run --plan draft/blood-anything.json --mode shadow
 ```
 
-Expect **[6,7,0]**. Shadow mode returns the original answer and reports differences. A mismatch blocks the port until it passes verification again. [Switch and roll back](docs/bridges.md#switch-and-roll-back)
+Expect `[6,7,0]`. Shadow mode returns Python’s answer and reports differences. A mismatch blocks the port until it passes again.
+
+[Call from Python](docs/translation.md#call-a-verified-port-from-python) · [Call from Node](docs/translation.md#call-from-node) · [Build an integer CLI from Python](docs/translation.md#translate-a-python-command) · [Switch and roll back](docs/bridges.md#switch-and-roll-back)
 
 ## Which languages work?
 
-The [seven-language test](scripts/translations.py) generates 12 function bodies in one package. All 320 inputs across 10 exports matched on native and Wasm. We also [replayed 1,685 inputs](evidence/translated.json) against selected functions from CPython, PNGJS, TheAlgorithms/Rust, imageproc and Ryu.
+Pass a file, directory or `Cargo.toml`. Select a function and its helpers with `-f NAME`. The [report](docs/translation.md) explains why functions were skipped. Add `--strict` to fail on partial output.
 
 | Start with | What to try |
 | --- | --- |
@@ -69,7 +74,7 @@ The [seven-language test](scripts/translations.py) generates 12 function bodies 
 | C, C++ | Free functions, typed locals and counted loops |
 | Any executable | Compare stdin, stdout, errors and declared file effects |
 
-Translate a file, directory or `Cargo.toml`. A [report](docs/translation.md) lists what translated and what needs work. Use `--strict` to fail on partial output. For general applications, migrate one boundary at a time. A passing replay covers only the cases checked.
+Our [seven-language test](scripts/translations.py) translated 21 functions into one package. All 608 inputs matched across 19 exports on native and Wasm. Explore the [upstream results](evidence/translated.json) and [Go standard-library replay](evidence/go-stdlib.json).
 
 ## Try the offline demo
 
@@ -77,7 +82,7 @@ Translate a file, directory or `Cargo.toml`. A [report](docs/translation.md) lis
 
 [![JavaScript paints a red 38. The broken Blood port paints a blue 38. Both return 38.](docs/assets/cover.svg)](src/blood_anything/demo.html)
 
-Run `blood-anything demo` or [download the HTML](src/blood_anything/demo.html) with **Download raw file**. Open it in your browser. The original JavaScript and two compiled Blood WebAssembly modules run offline.
+Run `blood-anything demo` or [download the HTML](src/blood_anything/demo.html) via **Download raw file**. Open it to run JavaScript and both Blood Wasm builds offline.
 
 1. Inspect `output[72]`. The port wrote **0** instead of **255**.
 2. Click **Isolate one pixel**. A [25-byte input](examples/pixelmatch/regressions/ba-29be3e1594568fb0.json) still triggers the bug.
@@ -87,19 +92,19 @@ The repaired native and Wasm builds each passed [26 upstream tests](evidence/ups
 
 ## Where should I start?
 
-If you already have a workload, run it from your project root.
+Profile a representative workload from your project root.
 
 ```sh
 blood-anything go -- python3 workload.py
 ```
 
-The first run profiles the command and writes a plan and agent task under `.blood-anything/`. For a supported module, it also drafts Blood under `draft/port/`. The original stays in use.
+Open `.blood-anything/TASK.md` for the ranking. For a supported candidate, review the code in `.blood-anything/draft/port/` and run `blood-anything verify .blood-anything/draft` on trusted sources. Your original stays in use.
 
-In [this Python loop](examples/boundary/tasks.py), moving a helper meant **150,000 calls** into Blood. Moving its caller too left **one call**. Python still won on both hosts. [How the ranking works](docs/workflow.md#why-would-i-move-two-functions-together)
+Moving [a Python helper](examples/boundary/tasks.py) meant **150,000 calls** into Blood. Moving the caller with it cut that to **one**. Python still won on both hosts. [How the ranking works](docs/workflow.md#why-would-i-move-two-functions-together)
 
 ## Is Blood faster?
 
-The same Blood edit-distance function beat Python on long strings and lost to JavaScript on short ones. Each cell shows **first run / repeat**, with 11 fresh process pairs per median. Times include startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
+Blood beat Python on long edit-distance comparisons and lost to JavaScript on short ones. Each cell shows **first run / repeat**. Each median covers 11 process pairs, including startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
 
 | Caller and workload | Target | Linux x64 | macOS arm64 |
 | --- | --- | ---: | ---: |
@@ -109,7 +114,7 @@ The same Blood edit-distance function beat Python on long strings and lost to Ja
 | [JavaScript](examples/distance/upstream/leven.mjs), 100,000 short comparisons | Native | 0.36× / 0.35× | 0.45× / 0.44× |
 | Same JavaScript workload | Wasm | 0.26× / 0.25× | 0.37× / 0.37× |
 
-**How long is long enough?** Holding Python at 16 calls, the repeat first cleared our 1.10× threshold at 128 characters on Linux and 384 on macOS. We require the whole interval to clear it.
+**When did Blood win?** At 16 Python calls per run, the full interval first cleared 1.10× at 128 characters on Linux and 384 on macOS in the repeat.
 
 ![Median speedups and intervals for 16 calls. At 256 characters on macOS the median reached 2.13×, but the interval crossed the threshold.](docs/assets/hosted.svg)
 
@@ -117,7 +122,7 @@ The same Blood edit-distance function beat Python on long strings and lost to Ja
 
 ## Compare programs from any language
 
-Give two executables the same [JSON Lines cases](docs/protocol.md). Each reads one request from stdin and prints one JSON value. Include any changed buffers in that value so the verifier can see them.
+Feed two executables the same [JSON Lines cases](docs/protocol.md). Each reads a request from stdin and prints a JSON value. Include changed buffers in that value so the verifier can see them.
 
 ```sh
 blood-anything compare --cases inputs.jsonl -- ./original ::: ./candidate
@@ -125,7 +130,7 @@ blood-anything compare --cases inputs.jsonl -- ./original ::: ./candidate
 
 ## Bring your coding agent
 
-Run `blood-anything skill codex`, `blood-anything skill claude` or `blood-anything skill opencode` in your project to install [one skill file](src/blood_anything/skills/blood-anything/SKILL.md). After `go`, [ask your agent](docs/agents.md) to start here.
+Run `blood-anything skill codex`, `blood-anything skill claude` or `blood-anything skill opencode` to install [one skill](src/blood_anything/skills/blood-anything/SKILL.md). After `go`, [ask your agent](docs/agents.md) to start here.
 
 > Read .blood-anything/TASK.md. Port one function to Blood. Check fresh inputs, measure through the caller and show me how to roll back. Keep the original selected.
 
@@ -142,7 +147,7 @@ Run `blood-anything skill codex`, `blood-anything skill claude` or `blood-anythi
 
 ## Security and privacy
 
-Commands run locally with your permissions. Review recordings for private data before sharing. A pass covers only the inputs and effects you checked. [Security policy](SECURITY.md)
+Commands run with your permissions. Review recordings for private data before sharing. Blood is pre-alpha. A pass covers only the inputs and effects you checked. [Security policy](SECURITY.md)
 
 ## Prior art and license
 

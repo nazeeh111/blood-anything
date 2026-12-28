@@ -15,7 +15,9 @@ checkout, use `./bin/blood-anything`.
    plan, first recorded response and latest result before writing anything.
 2. Run `blood-anything translate PATH --out PORT --json` with the actual file
    or directory and a fresh output path. This reads source without running it.
-   Add `--function NAME` to focus on one function.
+   Use `--function NAME` for a function and its reachable helpers. Select the
+   parent directory for linked calls. Use `--app` on a supported Python
+   integer command. Use `--strict` if the entire selection must translate.
 3. Match each requested function to its Blood implementation and helpers. Check
    inferred types against real inputs, especially integer widths, division with
    negative operands, loop endpoints and byte indexing. For each unsupported
@@ -32,12 +34,16 @@ JSON response. Keep recordings local and secrets out of fixtures.
 
 ```sh
 blood-anything doctor
-blood-anything translate PATH --out CHECKED_PORT --verify --target native --json
+blood-anything verify PORT --target native --json
 ```
 
-Use a new output path and the same function selection. Choose `--target both`
-for native and WebAssembly. For an edited port, test the edited files using
-the generated instructions. Regenerating would test a different copy.
+Use the existing translation directory as PORT, including `.blood-anything/draft`
+after `go`. On the first check choose `--target both` for native and WebAssembly.
+Use `--cases FILE` for real JSONL batches of the form
+`{"function":"name","inputs":[[3,4],[0,-1]]}`. Check `partial`, the export
+count and the targets. After edits rerun `blood-anything verify PORT` without
+sampling flags. Audit the per-module plans listed in `translation.json`.
+Distinguish a library pass from an end-to-end workload pass.
 
 Exercise a real caller input and an independently chosen edge case. Check errors,
 mutations and file effects separately when callers observe them. Preserve the

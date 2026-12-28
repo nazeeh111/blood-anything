@@ -19,6 +19,26 @@ function to avoid global names. The only source transformation removes the modul
 The optional upstream test runner fetches pinned test files and [pngjs](https://github.com/pngjs/pngjs/tree/c565210c602527eb459f857eeb78183997482d5b)
 into a local cache. Test fixtures and dependency packages are excluded from distribution.
 
+## Translation inputs
+
+The [replay](docs/evidence.md#automatic-translation-of-upstream-functions) fetches these sources
+on demand. The [manifest](scripts/translation-inputs.json) pins commits, hashes and Rust line
+ranges. The Rust selections follow [cmdr-chara’s external benchmark](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/benchmarks/external.py).
+
+| Input | Attribution and terms |
+| --- | --- |
+| CPython `Lib/calendar.py` | Python Software Foundation · [PSF license](https://github.com/python/cpython/blob/823f0323ee6ec1402088b73bce1a38473cac36dc/LICENSE) |
+| PNGJS `lib/paeth-predictor.js` saved as `.cjs` | Luke Page and original contributors, Kuba Niegowski · [MIT](https://github.com/pngjs/pngjs/blob/c565210c602527eb459f857eeb78183997482d5b/LICENSE) |
+| TheAlgorithms/Rust math functions | The Algorithms · [MIT](https://github.com/TheAlgorithms/Rust/blob/976f1cdcdab3fab85301c38b28c28e6c5c503e9a/LICENSE) |
+| imageproc Haar feature counts | PistonDevelopers · [MIT](https://github.com/image-rs/imageproc/blob/f28465ed1dcf35c55f9a7ebf2b22033bed168354/LICENSE) |
+| Ryu division functions | David Tolnay, based on Ulf Adams’s work · [Apache 2.0 or Boost 1.0](https://github.com/dtolnay/ryu/blob/75f9e707e77c89717ffb9c2a01fe2c28a016cc82/src/d2s_intrinsics.rs#L1-L18) |
+
+The [Go replay](evidence/go-stdlib.json) uses four files from a local Go 1.26.12
+installation under the [Go authors’ BSD license](https://github.com/golang/go/blob/go1.26.12/LICENSE).
+This repository includes the source digests, input generator and expected result digests.
+
+## Related projects
+
 [Erkam Yaman's Rust Anything](https://github.com/erkamyaman/rust-anything) inspired the
 profile-to-port workflow. [CLI-Anything](https://github.com/HKUDS/CLI-Anything) influenced
 the use of a CLI as a common user and agent interface. This independent implementation

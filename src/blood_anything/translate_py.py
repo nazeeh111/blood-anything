@@ -4,8 +4,10 @@ from __future__ import annotations
 import ast
 from collections import Counter
 import math
+from pathlib import Path
+import sys
 
-from .core import Problem, require
+from .core import Problem, digest, require
 from .translation import Function
 from .translate_types import resolve_results
 
@@ -63,6 +65,71 @@ def _bindings(module):
             names[node.target.id] += 1
     constants = {name: value for name, value in values.items() if names[name] == 1 and "*" not in names}
     return names, constants
+
+
+class _Sums(ast.NodeTransformer):
+    """Expand a whole-statement sum before validating the resulting scalar loop."""
+
+    def __init__(self, fn, params):
+        self.params = dict(params)
+        referenced = [n for n in ast.walk(fn) if isinstance(n, ast.Name)]
+        self.taken = set(self.params) | {n.id for n in referenced}
+        self.shadowed = "sum" in self.params or any(
+            n.id == "sum" and isinstance(n.ctx, ast.Store) for n in referenced)
+
+    def fresh(self, stem):
+        name, n = stem, 1
+        while name in self.taken:
+            n += 1
+            name = f"{stem}_{n}"
+        self.taken.add(name)
+        return name
+
+    def expand(self, stmt):
+        call = stmt.value
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "sum"):
+            return stmt
+        prefix = f"line {call.lineno}: "
+        require(not self.shadowed, prefix + "shadowed sum builtin")
+        require(len(call.args) == 1 and not call.keywords, prefix + "sum expects one iterable without a start")
+        source = call.args[0]
+        item, total = self.fresh("sum_item"), self.fresh("subtotal")
+        value, filters = ast.Name(item, ast.Load()), []
+        if isinstance(source, ast.GeneratorExp):
+            require(len(source.generators) == 1, prefix + "sum expects one generator loop")
+            loop = source.generators[0]
+            require(not loop.is_async and isinstance(loop.target, ast.Name),
+                    prefix + "sum needs a synchronous loop with one variable")
+            value, filters, source = source.elt, loop.ifs, loop.iter
+            # A comprehension has its own scope. Keep its binding out of the
+            # enclosing function, including inside the iterable expression.
+            for expr in [value, *filters]:
+                for part in ast.walk(expr):
+                    require(not isinstance(part, (ast.Call, ast.NamedExpr, ast.Await)),
+                            prefix + "calls and side effects in sum generators need a manual port")
+                    if isinstance(part, ast.Div) or (isinstance(part, ast.Constant)
+                                                     and type(part.value) not in (int, bool)):
+                        raise Problem(prefix + "sum requires integer terms")
+                    if isinstance(part, ast.Name):
+                        require(part.id == loop.target.id and isinstance(part.ctx, ast.Load),
+                                prefix + f"sum generator cannot capture {part.id!r}")
+                        part.id = item
+            # Python counts true predicates as one. Blood requires explicit integers.
+            match value:
+                case ast.Compare() | ast.UnaryOp(ast.Not()) | ast.Constant(True | False):
+                    value = ast.IfExp(value, ast.Constant(1), ast.Constant(0))
+        is_bytes = isinstance(source, ast.Name) and self.params.get(source.id) == "bytes"
+        is_range = isinstance(source, ast.Call) and isinstance(source.func, ast.Name) and source.func.id == "range"
+        require(is_bytes or is_range, prefix + "sum expects a bytes parameter or range")
+        init = ast.Assign([ast.Name(total, ast.Store())], ast.Constant(0))
+        body = ast.AugAssign(ast.Name(total, ast.Store()), ast.Add(), value)
+        for condition in reversed(filters):
+            body = ast.If(condition, [body], [])
+        loop = ast.For(ast.Name(item, ast.Store()), source, [body], [])
+        stmt.value = ast.Name(total, ast.Load())
+        return [ast.fix_missing_locations(ast.copy_location(n, stmt)) for n in (init, loop, stmt)]
+
+    visit_Return = visit_Assign = visit_AnnAssign = expand
 
 
 class _Body(ast.NodeTransformer):
@@ -158,6 +225,9 @@ class _Body(ast.NodeTransformer):
                 f"line {node.lineno}: cannot resolve shadowed call {name!r}")
         if name in self.helpers:
             require(self.names[name] == 1, f"line {node.lineno}: ambiguous helper {name!r}")
+        elif name == "sum":
+            require(name not in self.names, f"line {node.lineno}: shadowed sum builtin")
+            raise Problem(f"line {node.lineno}: assign or return sum directly")
         elif name in _BUILTINS:
             require(name not in self.names, f"line {node.lineno}: shadowed builtin {name!r}")
             require(name != "range", "range is only supported in a for loop")
@@ -185,6 +255,10 @@ def _function(node, names, constants, helpers):
     params = [(arg.arg, _annotation(arg.annotation) if arg.annotation else "i32") for arg in positional]
     result = _annotation(node.returns) if node.returns else ""
     require(result != "bytes", "bytes can only be passed as read-only input")
+    if "sum" not in names and "*" not in names:
+        sums = _Sums(node, params)
+        if "sum" in sums.taken:
+            sums.visit(node)
     visitor = _Body(node, params, names, constants, helpers)
     body = node.body[1:] if ast.get_docstring(node) is not None else node.body
     body = [visitor.visit(stmt) for stmt in body]
@@ -192,7 +266,7 @@ def _function(node, names, constants, helpers):
     return Function(node.name, params, result, body, node.lineno)
 
 
-def parse(source: str, path: str) -> list[Function]:
+def parse(source: str, path: str, *, imported=None) -> list[Function]:
     try:
         module = ast.parse(source.removeprefix("\ufeff"), filename=path, type_comments=True)
         # ast.parse alone accepts invalid scopes, duplicate parameters and misplaced break/return.
@@ -203,7 +277,7 @@ def parse(source: str, path: str) -> list[Function]:
         raise Problem(f"{path}: invalid Python module: {exc}") from exc
     names, constants = _bindings(module)
     definitions = [node for node in module.body if isinstance(node, _DEFS)]
-    helpers = {node.name for node in definitions}
+    helpers = {node.name for node in definitions} | set(imported or {})
     functions = []
     for node in definitions:
         try:
@@ -212,5 +286,67 @@ def parse(source: str, path: str) -> list[Function]:
             fn = Function.blocked(node.name, node.lineno, str(exc))
         fn.public = not node.name.startswith("_")
         functions.append(fn)
-    resolve_results(functions)
+    resolve_results(functions, imported=imported)
     return functions
+
+
+def sibling_links(path: str, text: str, files) -> dict[str, tuple[str, str]]:
+    """Resolve direct 'from sibling import name' bindings inside the selected tree."""
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return {}  # The real parser reports unreadable input.
+    result = {}
+    for node in module.body:
+        if (not isinstance(node, ast.ImportFrom) or node.level or not node.module
+                or "." in node.module or node.module in sys.stdlib_module_names):
+            continue
+        other = Path(path).with_name(node.module + ".py").as_posix()
+        package = Path(path).parent / node.module / "__init__.py"
+        if other in files and other != path and package.as_posix() not in files:
+            for name in node.names:
+                if name.name != "*":
+                    result[name.asname or name.name] = (other, name.name)
+    return result
+
+
+def dependencies(source: Path, records: dict[Path, str]) -> dict[Path, str]:
+    """Track the source module's local Python imports without executing them."""
+    seen = {source}
+    pending = [source]
+    hashes = {}
+    while pending:
+        path = pending.pop()
+        data = path.read_bytes()
+        sha = digest(data)
+        require(sha == records.get(path, sha), f"{path.name} changed since translation")
+        if path != source:
+            hashes[path] = sha
+        try:
+            tree = ast.parse(data, filename=str(path))
+        except SyntaxError as exc:
+            raise Problem(f"{path.name}:{exc.lineno}: {exc.msg}") from exc
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                require(not node.level, "package-relative imports require a project-specific caller")
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                head = name.split(".")[0]
+                if head == "__future__":
+                    continue
+                package = source.parent / head
+                local = source.with_name(head + ".py")
+                require(not package.is_symlink() and not (package / "__init__.py").is_file(),
+                        f"local package {head} needs a project-specific caller")
+                require(not local.is_symlink(), f"refusing symlink {local}")
+                if local.is_file():
+                    require(name == head and head not in sys.stdlib_module_names,
+                            f"ambiguous local Python import {name}")
+                    if local not in seen:
+                        seen.add(local)
+                        pending.append(local)
+    return hashes

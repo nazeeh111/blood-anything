@@ -1,73 +1,65 @@
 #!/usr/bin/env python3
-"""Screen the installed standard library for Python-to-Blood candidates.
-
-Run with python3 -B scripts/translation_scale.py [calendar difflib ...].
-By default, scan every direct .py file in the stdlib directory whose stem
-appears in sys.stdlib_module_names. Packages and site-packages are excluded.
-The scanner reads source as data. It does not build or run candidate functions.
-"""
+"""Translate the top-level modules of the installed standard library as one package."""
 import argparse
-import hashlib
-import io
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import platform
+import shutil
+import subprocess
 import sys
 import sysconfig
-import tokenize
+import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from blood_anything.core import Problem
-from blood_anything.translate_emit import emit
-from blood_anything.translate_py import parse
+CLI = Path(__file__).resolve().parents[1] / "bin/blood-anything"
 
 
-def screen(path):
-    data = path.read_bytes()
-    entry = dict(sha256=hashlib.sha256(data).hexdigest(), lines=len(data.splitlines()))
-    try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        functions = parse(data.decode(encoding), path.name)
-    except (Problem, SyntaxError, UnicodeError) as error:
-        return {**entry, "module_error": str(error)}
-
-    symbols = {fn.name: fn for fn in functions}
-    names = {name: "ba_" + name for name in symbols}
-    accepted = [fn for fn in functions if not fn.reason]
-    candidates = []
-    for fn in accepted:
-        try:
-            emit(fn, symbols, names, "python")
-        except Problem:
-            continue
-        candidates.append(dict(name=fn.name, line=fn.line, public=fn.public,
-                               params=[kind for _, kind in fn.params], result=fn.result))
-    return dict(entry, functions=len(functions), parsed=len(accepted),
-                emitted=len(candidates), candidates=candidates)
+def screen(folder, files, check):
+    src, out = folder / "src", folder / "port"
+    src.mkdir()
+    for f in files:
+        shutil.copyfile(f, src / f.name)
+    cmd = [CLI, "translate", src, out] + (["--check"] if check else [])
+    proc = subprocess.run(cmd, env={**os.environ, "BLOOD_DB": str(folder / "store")},
+                          capture_output=True, timeout=1800)
+    if proc.returncode:
+        raise SystemExit((proc.stderr or proc.stdout).decode(errors="replace")[-1500:])
+    data = json.loads((out / "translation.json").read_bytes())
+    names = {r["path"]: r["sha256"] for r in data["files"]}
+    if names != {f.name: sha256(f.read_bytes()).hexdigest() for f in files}:
+        raise SystemExit("standard library selection changed")
+    if data["status"] != ("checked" if check else "emitted"):
+        raise SystemExit("incomplete translation")
+    snapshot = json.dumps(names, separators=(",", ":"), sort_keys=True).encode()
+    return {
+        "python": platform.python_implementation() + " " + platform.python_version(),
+        "platform": [platform.system(), platform.machine()],
+        "sources_sha256": sha256(snapshot).hexdigest(),
+        "status": data["status"], "compiler": data.get("compiler"),
+        "totals": {"files": len(files), "lines": sum(len(p.read_bytes().splitlines()) for p in files),
+                   "functions": data["emitted"] + data["blocked"],
+                   **{k: data[k] for k in ("emitted", "blocked", "exports", "unreadable")}},
+        "emitted_by_module": {r["path"]: [f["name"] for f in r["functions"] if f["status"] == "emitted"]
+                              for r in data["files"] if r.get("output")},
+        "measure": "Top-level Python functions including private helpers. No behavior was tested.",
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("modules", nargs="*", help="optional stdlib module names without .py")
+    parser.add_argument("modules", nargs="*", help="limit to named modules, e.g. calendar")
+    parser.add_argument("--check", action="store_true", help="typecheck the whole generated package")
     args = parser.parse_args()
     root = Path(sysconfig.get_path("stdlib"))
-    files = {p.stem: p for p in root.glob("*.py") if p.stem in sys.stdlib_module_names}
-    unknown = sorted(set(args.modules) - files.keys())
-    if unknown or not files:
-        parser.error("missing top-level standard library source: " + ", ".join(unknown or [str(root)]))
-    results = {files[name].name: screen(files[name]) for name in sorted(set(args.modules or files))}
-    totals = {key: sum(row.get(key, 0) for row in results.values())
-              for key in ("lines", "functions", "parsed", "emitted")}
-    totals.update(files=len(results), module_errors=sum("module_error" in row for row in results.values()))
-    report = {
-        "python": platform.python_implementation() + " " + platform.python_version(),
-        "scope": "Selected modules" if args.modules else "Top-level stdlib .py files",
-        "measure": "Individual function emission only, including private names. "
-                   "No dependency closure, compilation or equivalence check.",
-        "totals": totals,
-        "modules": results,
-    }
-    print(json.dumps(report, indent=2))
+    paths = {p.stem: p for p in root.glob("*.py")
+             if p.stem in sys.stdlib_module_names and not p.is_symlink() and p.is_file()}
+    missing = sorted(set(args.modules) - paths.keys())
+    if missing or not paths:
+        parser.error("missing standard library source: " + ", ".join(missing or [str(root)]))
+    files = [paths[name] for name in sorted(set(args.modules or paths))]
+    with tempfile.TemporaryDirectory(prefix="ba-stdlib-") as tmp:
+        print(json.dumps(screen(Path(tmp), files, args.check), indent=2))
 
 
 if __name__ == "__main__":

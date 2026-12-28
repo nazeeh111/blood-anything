@@ -14,6 +14,65 @@ binomial coverage independently of the CLI. The second evaluates the exact embed
 and WebAssembly modules on both the full and reduced images. These checks do not reconstruct
 a timing experiment or render a browser.
 
+## Automatic translation of upstream functions
+
+Across six projects we replayed **2,838 inputs per target** through 15 selected functions.
+The [Go results](../evidence/go-stdlib.json) cover 1,153 inputs. The
+[other five projects](../evidence/translated.json) account for the remaining 1,685.
+
+The [first replay](../evidence/translated.json) matched the original results on
+**1,685 inputs per target**, native and WebAssembly. Blood Anything generated 11 function
+bodies for 10 selected exports. The extra body is imageproc’s private `num_features` helper.
+[CI repeated the replay on Ubuntu 24.04 and macOS 26](https://github.com/nazeeh111/blood-anything/actions/runs/52192867054)
+at [68a60f4](https://github.com/nazeeh111/blood-anything/tree/68a60f4e8eab95f2e421d39b187dbb5e2a71416b).
+
+| Source | Selected functions | Inputs per target |
+| --- | --- | ---: |
+| CPython | `isleap` for 1601–2000 and `leapdays` for 128 year pairs | 528 |
+| PNGJS | `paethPredictor` on all triples from seven byte values | 343 |
+| TheAlgorithms/Rust | `dynamic_lucas_number`, `square_pyramidal_number`, `signum` | 302 |
+| imageproc | `number_of_haar_features` | 128 |
+| Ryu | `div5`, `div10`, `div100` | 384 |
+
+Use Python 3.14, Node 24, Rust and the [Blood 0.0.25 toolchain](install.md#compile-ports).
+Run from the repository root with a new output directory. The [replay script](../scripts/verify_translations.py)
+downloads [pinned sources](../scripts/translation-inputs.json), checks their SHA-256 digests,
+then runs the originals and both compiled targets. It checks the input and output digests
+and the number of calls per function against the saved results.
+
+```sh
+python3 scripts/verify_translations.py --out translated-examples
+```
+
+The Rust inputs contain selected functions extracted by line range. The Python and JavaScript
+inputs are complete files. The results cover the listed functions and cases only. This
+check measures neither project-wide coverage nor speed. [Sources and licenses](../THIRD_PARTY.md#translation-inputs)
+
+### Go standard library
+
+The [Go replay](../evidence/go-stdlib.json) translates five functions directly
+from four complete source files in Go 1.26.12. It checks the installed sources
+against SHA-256 hashes before running them. Use a 64-bit Go installation with
+cgo and the same native and Wasm tools as above.
+
+```sh
+python3 scripts/verify_translations.py --go-stdlib --out translated-go
+```
+
+| Source | Selected functions | Inputs per target |
+| --- | --- | ---: |
+| [image/color](https://github.com/golang/go/blob/go1.26.12/src/image/color/color.go) | `sqDiff` on 11 × 11 ordered channel pairs, including unsigned wraparound | 121 |
+| [encoding/csv](https://github.com/golang/go/blob/go1.26.12/src/encoding/csv/reader.go) | `lengthNL` on empty, every one-byte value and four multi-byte lines | 261 |
+| [encoding/hex](https://github.com/golang/go/blob/go1.26.12/src/encoding/hex/hex.go) | `EncodedLen` and `DecodedLen` on lengths 0 through 256 | 514 |
+| [encoding/ascii85](https://github.com/golang/go/blob/go1.26.12/src/encoding/ascii85/ascii85.go) | `MaxEncodedLen` on lengths 0 through 256 | 257 |
+
+The five functions share a generated Blood package. Both replays check the
+generated source digests and exact invocation counts on each target.
+`python3 scripts/audit.py` recomputes all 2,838 expected answers with independent
+formulas using the same input generator, without any compiler or network.
+These samples establish agreement on selected functions. For broader coverage
+limits see the [standard-library scan](research.md).
+
 ## Hosted results
 
 We repeated all three experiments on [Ubuntu 24.04 x64](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/job/161256295031) and [macOS 15 arm64](https://github.com/nazeeh111/blood-anything/actions/runs/52147318451/job/161256295481) at [ca71b83](https://github.com/nazeeh111/blood-anything/tree/ca71b830768a5ac113acbaa85b53ea42833962b6). Each row used 11 process pairs. The versions were CPython 3.14.10 and Node 24.22.3 on Linux, CPython 3.14.11 and Node 24.24.0 on macOS, and Blood 0.0.25 on both. The large Python case used a different repeat count from the medium case. Use the fixed-call sweep for a comparison by length alone.

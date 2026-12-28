@@ -46,6 +46,32 @@ class Replay(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "stale"):
             session._recording()
 
+    def test_translated_batch_shrinks_the_failing_row_without_switching_exports(self):
+        session = Session(self.root, dict(self.plan, protocol="json", cases=[{}]))
+        # An unrelated shorter export also fails. It must never be a proposed repair target.
+        session.port["calls"] = "inputs"
+        observed = []
+        def execute(runner, request):
+            observed.append(request["function"])
+            if not request["inputs"] or any(len(row) != 1 for row in request["inputs"]):
+                raise Problem("invalid batch")
+            output = []
+            for n, in request["inputs"]:
+                if request["function"] == "first":
+                    output.append(n * n + int(bool(runner) and n == 9))
+                else:
+                    output.append(n + 1 + int(bool(runner)))
+            return {"exit": 0, "stdout": output}, {}
+        session.execute = execute
+        value = {"function": "first", "inputs": [[i] for i in range(64)]}
+        left = execute(None, value)[0]
+        right = execute("bad", value)[0]
+        result = session._failure("native", "bad", value, left, right, 20, None)
+        self.assertEqual(set(observed), {"first"})
+        self.assertEqual(result["reduced"]["input"], {"function": "first", "inputs": [[9]]})
+        self.assertEqual(session._saved()[0][1], result["reduced"]["input"])
+        self.assertEqual(result["reduced"]["difference"]["path"], "/stdout/0")
+
     def test_repeat_go_jsonl(self):
         path = self.root / "original.jsonl"
         path.write_text('{"first":1}\n{"second":2}\n')

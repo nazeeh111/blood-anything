@@ -10,7 +10,7 @@ import re
 import tempfile
 from urllib.parse import unquote, urlparse
 
-from .core import load, require
+from .core import digest, load, require
 from .process import observe
 
 LANGS = {".py": "Python", ".c": "C", ".cpp": "C++", ".cc": "C++", ".cxx": "C++",
@@ -40,7 +40,8 @@ def inventory(root, excluded=()):
             if path.stat().st_size > 1_000_000 or len(result) >= 2000:
                 skipped.append(rel)
                 continue
-            source = path.read_text(errors="replace")
+            raw = path.read_bytes()
+            source = raw.decode(errors="replace")
             imports = []
             functions = {}
             if path.suffix == ".py":
@@ -59,7 +60,7 @@ def inventory(root, excluded=()):
                 if path.suffix == ".go":
                     imports += re.findall(r'^\s*(?:import\s+)?"([\w./-]+)"\s*$', source, re.M)
             lines = source.splitlines()
-            result[rel] = dict(language=LANGS[path.suffix], imports=sorted(set(imports)),
+            result[rel] = dict(language=LANGS[path.suffix], imports=sorted(set(imports)), sha256=digest(raw),
                                lines=len(lines), spans=functions,
                                effects=[i for i, s in enumerate(lines, 1) if RISK.search(s)])
     for rel, info in result.items():

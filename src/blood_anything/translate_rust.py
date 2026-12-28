@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from typing import NamedTuple
 
 from .core import Problem
 from .translate_tokens import ASSIGN, Cursor, Token, lex
@@ -11,10 +12,50 @@ from .translation import Function
 _NARROW = {"i8": (-128, 127), "u8": (0, 255), "i16": (-32768, 32767), "u16": (0, 65535)}
 _SCALARS = {"i32", "u32", "i64", "u64", "f64", "bool"}
 _INERT = {"allow", "warn", "deny", "forbid", "inline", "cold", "doc", "must_use", "deprecated"}
+_LIMITS = {**_NARROW, **{f"i{n}": (-(1 << (n - 1)), (1 << (n - 1)) - 1) for n in (32, 64)},
+           **{f"u{n}": (0, (1 << n) - 1) for n in (32, 64)}}
+
+
+class _Item(NamedTuple):
+    module: tuple[str, ...]
+    header: list[Token]
+    body: list[Token] | None
+    public: bool
+    reason: str
 
 
 def parse(source: str, path: str) -> list[Function]:
-    functions = _items(Cursor(lex(source, "rust"), "rust"))
+    items = _items(Cursor(lex(source, "rust"), "rust"))
+    # Rust allows forward references. Keep module paths distinct and decline
+    # ambiguous or conditional definitions, even if one has a literal value.
+    constants = {}
+    for item in items:
+        if item.header[0].text == "const" and item.header[1].text != "_":
+            key = (*item.module, item.header[1].text)
+            constants[key] = None if key in constants else _constant(item)
+    results = {"__".join((*i.module, i.header[1].text)): i.header[-1].text.replace("size", "64")
+               for i in items if i.header[0].text == "fn" and i.header[-2].text == "->"}
+    functions = []
+    for module, header, body, public, reason in items:
+        if header[0].text != "fn":
+            continue
+        line = header[0].line
+        names = (*module, header[1].text)
+        name = "__".join(names)
+        try:
+            if reason:
+                raise Problem(reason)
+            if body is None:
+                raise Problem("Rust declaration has no function body")
+            fn = _Rust(body, module, constants, results).function(name, line, header[2:])
+        except RecursionError:
+            fn = Function.blocked(name, line, "Rust function nesting is too deep")
+        except Problem as exc:
+            fn = Function.blocked(name, line, str(exc))
+        fn.public = public
+        if module:
+            fn.origin = "::".join(names)
+        functions.append(fn)
     narrow = {fn.name for fn in functions if fn.result in _NARROW}
     if narrow:
         for fn in functions:
@@ -35,7 +76,7 @@ def parse(source: str, path: str) -> list[Function]:
 
 
 def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
-           blocked: str = "") -> list[Function]:
+           blocked: str = "") -> list[_Item]:
     """Isolate each item before parsing its signature, so a refusal stays local."""
     result = []
     while c.peek():
@@ -55,6 +96,8 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
             c.group("(", ")")
             public = False
         while c.peek() in {"const", "async", "unsafe", "extern"}:
+            if c.peek() == "const" and c.peek(2) == ":":
+                break
             modifier = c.take()
             if modifier != "const":
                 reason = f"unsupported Rust {modifier} item"
@@ -77,26 +120,10 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
                 c.take()
         header = c.tokens[start:c.i]
         body = None if c.accept(";") else c.group()
-        if kind == "fn":
+        if kind in {"fn", "const"}:
             if len(header) < 2 or not header[1].text.isidentifier():
-                raise c.error("Rust function requires an identifier")
-            line = header[0].line
-            names = (*module, header[1].text)
-            name = "__".join(names)
-            try:
-                if reason:
-                    raise Problem(reason)
-                if body is None:
-                    raise Problem("Rust declaration has no function body")
-                fn = _Rust(body, module).function(name, line, header[2:])
-            except RecursionError:
-                fn = Function.blocked(name, line, "Rust function nesting is too deep")
-            except Problem as exc:
-                fn = Function.blocked(name, line, str(exc))
-            fn.public = visible and public
-            if module:
-                fn.origin = "::".join(names)
-            result.append(fn)
+                raise c.error(f"Rust {kind} requires an identifier")
+            result.append(_Item(module, header, body, visible and public, reason))
         elif foreign and not header and body is not None:
             result.extend(_items(Cursor(body, "rust"), module, visible, reason))
         elif body is not None and kind in {"mod", "trait", "impl"}:
@@ -107,6 +134,53 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
             child = header[-1 if kind == "impl" else 1].text
             result.extend(_items(Cursor(body, "rust"), (*module, child), visible and public, reason))
     return result
+
+
+def _byte_literal(c: Cursor) -> int:
+    c.take("b")
+    text = c.take()[1:-1]
+    escapes = {r"\0": 0, r"\t": 9, r"\n": 10, r"\r": 13, r"\\": 92, r"\'": 39, r'\"': 34}
+    if text in escapes:
+        return escapes[text]
+    if len(text) == 1 and " " <= text <= "~" and text not in {"'", "\\"}:
+        return ord(text)
+    if len(text) == 4 and text.startswith("\\x") and all(t in "0123456789abcdefABCDEF" for t in text[2:]):
+        return int(text[2:], 16)
+    raise c.error("invalid Rust byte literal")
+
+
+def _literal(c: Cursor, kind: str) -> int | bool:
+    if kind == "u8" and c.peek() == "b" and c.peek(1).startswith("'"):
+        return _byte_literal(c)
+    if kind == "bool" and c.peek() in {"true", "false"}:
+        return c.take() == "true"
+    negative = c.accept("-")
+    if kind not in _LIMITS or not c.peek()[:1].isdigit() or negative and kind.startswith("u"):
+        raise c.error(f"expected a {kind} literal")
+    token = c.tokens[c.i]
+    c.take()
+    text = token.text.removesuffix(kind).rstrip("_") if kind in _NARROW else token.text
+    literal = Cursor([Token(text, token.line)], "rust").primary()
+    if type(literal.value) is not int or literal.kind not in (None, kind):
+        raise c.error(f"expected a {kind} literal")
+    n = -literal.value if negative else literal.value
+    low, high = _LIMITS[kind]
+    if not low <= n <= high:
+        raise c.error(f"integer literal outside {kind} range")
+    return n
+
+
+def _constant(item: _Item) -> tuple[str, int | bool] | None:
+    if item.reason or item.body is not None:
+        return None
+    c = Cursor(item.header[3:], "rust")
+    try:
+        kind = c.take() if c.peek() in _NARROW else _type(c)
+        c.take("=")
+        value = _literal(c, kind)
+        return None if c.peek() else (kind, value)
+    except Problem:
+        return None
 
 
 def _check_narrow(value: ast.expr, kind: str) -> None:
@@ -156,9 +230,13 @@ def _call(name: str, *args: ast.expr) -> ast.Call:
 
 
 class _Rust(Cursor):
-    def __init__(self, tokens: list[Token], module: tuple[str, ...]):
+    def __init__(self, tokens: list[Token], module: tuple[str, ...], constants, results):
         super().__init__(tokens, "rust")
         self.module = module
+        self.constants = constants
+        self.results = results
+        self.types = {}
+        self.rhs_start = None
         self.scopes = [{}]
         self.used = set()
         self.reserved = {t.text for t in tokens}
@@ -182,7 +260,7 @@ class _Rust(Cursor):
             sig.take(":")
             kind = _type(sig)
             params.append((local, kind))
-            self._bind(local, mutable)
+            self.types[self._bind(local, mutable)] = kind
             if not sig.accept(","):
                 break
         sig.take(")")
@@ -195,28 +273,50 @@ class _Rust(Cursor):
         if self.peek():
             raise self.error("unexpected closing brace")
         self._finish(body, True)
+        # Byte reads widen to i32 in the emitter. A comparison still works,
+        # but e.g. !byte must remain an eight-bit operation.
+        for node in ast.walk(ast.Module(body, [])):
+            # Comparisons and &, |, ^ on bytes give the same answer at either width.
+            if isinstance(node, ast.Compare) or (isinstance(node, ast.BinOp)
+                    and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor))):
+                pair = (node.left, node.comparators[0] if isinstance(node, ast.Compare) else node.right)
+                if any(self._kind(side) == "u8" for side in pair):
+                    for side in pair:
+                        if isinstance(side, ast.Constant):
+                            _check_narrow(side, "u8")
+                    continue
+            if isinstance(node, (ast.BinOp, ast.UnaryOp)) and self._kind(node) in _NARROW:
+                raise self.error("explicitly widen narrow Rust values before arithmetic")
         if result in _NARROW:
             for node in ast.walk(ast.Module(body, [])):
                 if isinstance(node, ast.Return):
                     _check_narrow(node.value, result)
         if any(n.kind for n in self.narrow_literals):
-            raise self.error("narrow Rust literals are only supported as direct return values")
+            raise self.error("use narrow literals in return values, byte comparisons or byte masks")
         return Function(name, params, result, body, line)
 
-    def _bind(self, local: str, mutable: bool, reference: bool = False) -> str:
-        # Name the new binding only after reading its initializer. Rust permits
-        # e.g. let x = x + 1, including inside a branch where x must not escape.
-        name = local
-        if name in self.used or name == "_":
-            n = 1
-            while f"{local}_{n}" in self.used or f"{local}_{n}" in self.reserved:
-                n += 1
-            name = f"{local}_{n}"
-        self.scopes[-1][local] = (name, mutable, reference)
+    def _fresh(self, stem: str) -> str:
+        n = 1
+        while f"{stem}_{n}" in self.used or f"{stem}_{n}" in self.reserved:
+            n += 1
+        name = f"{stem}_{n}"
         self.used.add(name)
         return name
 
-    def _lookup(self, name: str) -> tuple[str, bool, bool]:
+    def _bind(self, local: str, mutable: bool, reference: int = 0) -> str:
+        # Name the new binding only after reading its initializer. Rust permits
+        # e.g. let x = x + 1, including inside a branch where x must not escape.
+        if local != "_" and (*self.module, local) in self.constants:
+            raise self.error(f"Rust binding conflicts with constant {local}")
+        name = local
+        if name in self.used or name == "_":
+            name = self._fresh(local)
+        else:
+            self.used.add(name)
+        self.scopes[-1][local] = (name, mutable, reference)
+        return name
+
+    def _lookup(self, name: str) -> tuple[str, bool, int]:
         for scope in reversed(self.scopes):
             if name in scope and name != "_":
                 return scope[name]
@@ -289,6 +389,8 @@ class _Rust(Cursor):
                 raise self.error("expected a Rust range or byte slice")
             self.scopes.append({})
             binding = ast.Name(self._bind(local, False, not copied), ast.Store())
+            self.types[binding.id] = ("u8" if isinstance(items, ast.Name) else
+                                      self._kind(items.args[0]) or self._kind(items.args[1]) or "i32")
         else:
             test = self.expr() if kind == "while" else ast.Constant(True)
         self.loop_depth += 1
@@ -300,7 +402,14 @@ class _Rust(Cursor):
             return ast.For(binding, items, body, [])
         return ast.While(test, body, [])
 
+    def _rhs(self, setup: list[ast.stmt]) -> ast.expr:
+        # Hoist a leading reduction or match only. A nested expression might
+        # be short-circuited or depend on a previous operation.
+        self.rhs_start, self.rhs_setup = self.i, setup
+        return self.expr()
+
     def statement(self) -> list[ast.stmt]:
+        setup = []
         if self.accept(";"):
             return []
         if self.accept("let"):
@@ -308,12 +417,13 @@ class _Rust(Cursor):
             local = self.identifier()
             kind = _type(self) if self.accept(":") else None
             self.take("=")
-            value = self.expr()
+            value = self._rhs(setup)
             self.take(";")
             target = ast.Name(self._bind(local, mutable), ast.Store())
+            self.types[target.id] = kind or self._kind(value)
             if kind:
-                return [ast.AnnAssign(target, ast.Name(kind, ast.Load()), value, 1)]
-            return [ast.Assign([target], value)]
+                return [*setup, ast.AnnAssign(target, ast.Name(kind, ast.Load()), value, 1)]
+            return [*setup, ast.Assign([target], value)]
         if self.peek() in {"if", "{"}:
             body = [self._if()] if self.peek() == "if" else self.block()
             if self.accept(";"):
@@ -328,30 +438,33 @@ class _Rust(Cursor):
             self.end()
             return [node]
         if self.accept("return"):
-            value = self.expr()
+            value = self._rhs(setup)
             self.end()
-            return [ast.Return(value)]
+            return [*setup, ast.Return(value)]
         if self.peek(1) == "=" or self.peek(1) in ASSIGN:
             name, mutable, _ = self._lookup(self.identifier())
             if not mutable:
                 raise self.error(f"cannot update immutable Rust binding {name!r}")
             target = ast.Name(name, ast.Store())
             op = self.take()
-            value = self.expr()
+            value = self._rhs(setup)
             self.end()
             if op == "=":
-                return [ast.Assign([target], value)]
-            return [ast.AugAssign(target, ASSIGN[op](), value)]
-        value = self.expr()
+                return [*setup, ast.Assign([target], value)]
+            return [*setup, ast.AugAssign(target, ASSIGN[op](), value)]
+        value = self._rhs(setup)
         if self.peek() not in {"", "}"}:
             raise self.error("expected a Rust tail value or return statement")
-        return [ast.Expr(value)]
+        return [*setup, ast.Expr(value)]
 
     def _callee(self, path: list[str]) -> ast.Name:
         if path[:-1] in (["std", "cmp"], ["core", "cmp"]) and path[-1] in {"min", "max"}:
             return _builtin(path[-1])
-        if len(path) == 2 and path[0] in _SCALARS and path[1] == "from":
-            return _builtin(path[0])
+        if len(path) == 2 and path[0] in _SCALARS | {"usize", "isize"} and path[1] == "from":
+            return _builtin(path[0].replace("size", "64"))
+        return ast.Name("__".join(self._path(path)), ast.Load())
+
+    def _path(self, path: list[str]) -> tuple[str, ...]:
         prefix = self.module
         if path[0] == "crate":
             prefix = ()
@@ -365,11 +478,230 @@ class _Rust(Cursor):
                 prefix = prefix[:-1]
                 path.pop(0)
         if not path:
-            raise self.error("expected a Rust function path")
-        return ast.Name("__".join((*prefix, *path)), ast.Load())
+            raise self.error("expected a Rust path")
+        return (*prefix, *path)
+
+    def _kind(self, node: ast.expr) -> str | None:
+        """Find a match subject's type. The emitter still checks all operands."""
+        if isinstance(node, ast.Name):
+            return self.types.get(node.id)
+        if isinstance(node, ast.Constant):
+            return "bool" if type(node.value) is bool else node.kind
+        if isinstance(node, (ast.Compare, ast.BoolOp)):
+            return "bool"
+        if isinstance(node, ast.UnaryOp):
+            return self._kind(node.operand)
+        if isinstance(node, ast.BinOp):
+            return self._kind(node.left) or self._kind(node.right)
+        if isinstance(node, ast.IfExp):
+            return self._kind(node.body) or self._kind(node.orelse)
+        if isinstance(node, ast.Subscript):
+            return "u8"
+        if isinstance(node, ast.Call):
+            name = node.func.id
+            if not getattr(node.func, "builtin", False):
+                return self.results.get(name)
+            if name in _SCALARS or name == "len":
+                return "u64" if name == "len" else name
+            if node.args:
+                return self._kind(node.args[0])
+        return None
+
+    def _bound(self, kind: str) -> int | bool:
+        if (not self.peek().isidentifier() or self.peek() in {"true", "false"}
+                or self.peek() == "b" and self.peek(1).startswith("'")):
+            return _literal(self, kind)
+        path = [self.identifier()]
+        while self.accept("::"):
+            path.append(self.identifier())
+        const = self.constants.get(self._path(path))
+        if not const or const[0] != kind:
+            raise self.error(f"expected a literal or known {kind} constant in Rust match")
+        return const[1]
+
+    def _pattern(self, subject: ast.Name, kind: str) -> ast.expr:
+        lower = None if self.peek() in {"..", "..="} else self._bound(kind)
+        if self.peek() not in {"..", "..="}:
+            return ast.Compare(subject, [ast.Eq()], [ast.Constant(lower)])
+        inclusive = self.take() == "..="
+        if kind == "bool":
+            raise self.error("boolean Rust match ranges are unsupported")
+        tests = []
+        if lower is not None:
+            tests.append(ast.Compare(subject, [ast.GtE()], [ast.Constant(lower)]))
+        if inclusive or lower is None or self.peek() not in {"|", "=>"}:
+            upper = self._bound(kind)
+            if lower is not None and (lower > upper or lower == upper and not inclusive):
+                raise self.error("empty Rust match range")
+            tests.append(ast.Compare(subject, [ast.LtE() if inclusive else ast.Lt()], [ast.Constant(upper)]))
+        return tests[0] if len(tests) == 1 else ast.BoolOp(ast.And(), tests)
+
+    def _match(self) -> ast.expr:
+        setup = self.rhs_setup if self.i == self.rhs_start else None
+        self.take("match")
+        subject = self.expr()
+        kind = self._kind(subject)
+        if kind != "bool" and kind not in _LIMITS:
+            raise self.error("Rust match requires a known integer or boolean subject type")
+        if not isinstance(subject, ast.Name):
+            if setup is None:
+                raise self.error("bind this nested Rust match subject to a local first")
+            name = self._bind("_", False)
+            setup.append(ast.Assign([ast.Name(name, ast.Store())], subject))
+            subject = ast.Name(name, ast.Load())
+        self.take("{")
+        arms = []
+        booleans = set()
+        while not self.accept("}"):
+            if arms and arms[-1][0] is None:
+                raise self.error("Rust match wildcard must be last")
+            self.accept("|")
+            test = None
+            if not self.accept("_"):
+                patterns = [self._pattern(subject, kind)]
+                while self.accept("|"):
+                    patterns.append(self._pattern(subject, kind))
+                if kind == "bool":
+                    booleans.update(p.comparators[0].value for p in patterns)
+                test = patterns[0] if len(patterns) == 1 else ast.BoolOp(ast.Or(), patterns)
+            if self.peek() == "if":
+                raise self.error("unsupported Rust match guard")
+            self.take("=>")
+            braced = self.accept("{")
+            value = self.expr()
+            if braced:
+                self.take("}")
+            arms.append((test, value))
+            if not self.accept(",") and not braced and self.peek() != "}":
+                raise self.error("expected ',' between Rust match arms")
+        if not arms or (arms[-1][0] is not None and len(booleans) != 2):
+            raise self.error("Rust match requires a final wildcard or both boolean values")
+        _, result = arms.pop()
+        for test, value in reversed(arms):
+            result = ast.IfExp(test, value, result)
+        return result
+
+    def _closure(self, item: str, refs: int, total: str | None = None) -> ast.expr:
+        """Bind exactly the references the iterator passes to this callback."""
+        self.take("|")
+        scope = {}
+        if total:
+            scope[self.identifier()] = (total, False, 0)
+            self.take(",")
+        if self.peek() in {"&", "&&"}:
+            refs -= len(self.take())
+        name = self.identifier()
+        if refs < 0 or name in scope:
+            raise self.error("invalid Rust iterator closure parameter")
+        scope[name] = (item, False, refs)
+        if any((*self.module, key) in self.constants for key in scope):
+            raise self.error("Rust iterator closure requires a binding, not a constant")
+        self.take("|")
+        self.scopes.append(scope)
+        braced = self.accept("{")
+        value = self.expr()
+        if braced:
+            self.take("}")
+        self.scopes.pop()
+        self.accept(",")
+        self.take(")")
+        return value
+
+    def _reduction(self) -> ast.expr:
+        """Fuse byte filters with a terminal reduction at the current statement."""
+        setup = self.rhs_setup
+        source, _, _ = self._lookup(self.identifier())
+        if self.types.get(source) != "bytes":
+            raise self.error("Rust iterator reductions require a borrowed byte slice")
+        self.take(".")
+        self.take()  # iter or into_iter
+        self.take("(")
+        self.take(")")
+        self.take(".")
+        refs = 1
+        item = self._fresh("item")
+        self.types[item] = "u8"
+        body = []
+        while self.peek() in {"copied", "cloned", "filter"}:
+            method = self.take()
+            self.take("(")
+            if method == "filter":
+                predicate = self._closure(item, refs + 1)
+                body.append(ast.If(ast.UnaryOp(ast.Not(), predicate), [ast.Continue()], []))
+            else:
+                if not refs:
+                    raise self.error("expected a borrowed byte before copying")
+                refs = 0
+                self.take(")")
+            self.take(".")
+
+        total = self._fresh("total")
+        write = ast.Name(total, ast.Store())
+        read = ast.Name(total, ast.Load())
+        method = self.identifier()
+        if method == "map":
+            self.take("(")
+            if not refs and self.peek() in _SCALARS | {"usize", "isize"}:
+                kind = _type(self)
+                self.take("::")
+                self.take("from")
+                self.take(")")
+                value = _call(kind, ast.Name(item, ast.Load()))
+            else:
+                value = self._closure(item, refs)
+                kind = self._kind(value)
+            self.take(".")
+            self.take("sum")
+            if self.accept("::"):
+                self.take("<")
+                if _type(self) != kind:
+                    raise self.error("Rust sum type differs from mapped item")
+                self.take(">")
+            self.take("(")
+            self.take(")")
+            initial = ast.Constant(0)
+            body.append(ast.AugAssign(write, ast.Add(), value))
+        elif method == "fold":
+            self.take("(")
+            initial = self.expr()
+            self.take(",")
+            self.types[total] = self._kind(initial)
+            value = self._closure(item, refs, total)
+            kind = self.types[total] or self._kind(value)
+            body.append(ast.Assign([write], value))
+        elif method == "count":
+            self.take("(")
+            self.take(")")
+            if not body:
+                return _call("len", ast.Name(source, ast.Load()))
+            initial, kind = ast.Constant(0), "u64"
+            body.append(ast.AugAssign(write, ast.Add(), ast.Constant(1)))
+        elif method in {"any", "all"}:
+            self.take("(")
+            predicate = self._closure(item, refs)
+            stop = method == "any"
+            test = predicate if stop else ast.UnaryOp(ast.Not(), predicate)
+            initial, kind = ast.Constant(not stop), "bool"
+            body.append(ast.If(test, [ast.Assign([write], ast.Constant(stop)), ast.Break()], []))
+        else:
+            raise self.error("expected map followed by sum, fold, count, any or all")
+
+        if method not in {"any", "all"} and kind not in {"i32", "u32", "i64", "u64"}:
+            raise self.error("Rust reduction requires a known full-width integer, widen the byte first")
+        self.types[total] = kind
+        setup.append(ast.AnnAssign(write, ast.Name(kind, ast.Load()), initial, 1))
+        setup.append(ast.For(ast.Name(item, ast.Store()), ast.Name(source, ast.Load()), body, []))
+        return read
 
     def primary(self) -> ast.expr:
         token = self.peek()
+        if (self.i == self.rhs_start and token.isidentifier() and self.peek(1) == "."
+                and self.peek(2) in {"iter", "into_iter"}):
+            return self._reduction()
+        if token == "b" and self.peek(1).startswith("'"):
+            literal = ast.Constant(_byte_literal(self), kind="u8")
+            self.narrow_literals.append(literal)
+            return literal
         if token[:1].isdigit() and token.endswith(tuple(_NARROW)):
             kind = next(k for k in _NARROW if token.endswith(k))
             digits = token.removesuffix(kind).rstrip("_")
@@ -380,7 +712,9 @@ class _Rust(Cursor):
             literal.kind = kind
             self.narrow_literals.append(literal)
             return literal
-        if self.peek() in {"match", "unsafe", "async", "let", "move"}:
+        if self.peek() == "match":
+            return self._match()
+        if self.peek() in {"unsafe", "async", "let", "move"}:
             raise self.error(f"unsupported Rust {self.peek()} expression")
         if self.peek() == "if":
             branch = self._if()
@@ -394,10 +728,11 @@ class _Rust(Cursor):
                 raise self.error("Rust if expression requires two simple value arms")
 
             return value([branch])
-        if self.accept("*"):
+        if self.peek() in {"*", "**"}:
+            depth = len(self.take())
             name, _, reference = self._lookup(self.identifier())
-            if not reference:
-                raise self.error("only borrowed byte iteration supports dereferencing")
+            if depth != reference:
+                raise self.error("dereference the borrowed byte exactly once per reference")
             return ast.Name(name, ast.Load())
         if self.peek().isidentifier() and self.peek() not in {"true", "false"}:
             path = [self.identifier()]
@@ -409,8 +744,18 @@ class _Rust(Cursor):
                 if len(path) == 1 and any(path[0] in scope for scope in self.scopes):
                     raise self.error("cannot call a local Rust binding")
                 return self._callee(path)
+            key = self._path(path.copy())
+            if key in self.constants:
+                const = self.constants[key]
+                if not const:
+                    raise self.error(f"unsupported Rust constant {'::'.join(path)}")
+                kind, value = const
+                literal = ast.Constant(value, kind=None if kind == "bool" else kind)
+                if kind in _NARROW:
+                    self.narrow_literals.append(literal)
+                return literal
             if len(path) != 1:
-                raise self.error("only calls are supported for Rust paths")
+                raise self.error("expected a known Rust constant or function call")
             name, _, reference = self._lookup(path[0])
             if reference:
                 raise self.error("borrowed byte requires *byte or a for &byte pattern")

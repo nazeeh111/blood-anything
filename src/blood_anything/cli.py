@@ -66,6 +66,12 @@ def parser():
             a.add_argument("--budget", type=int, default=40, help="maximum shrink probes")
             a.add_argument("--compiler", type=compiler_path, default="blood", help="explicit compiler executable")
         if name == "verify":
+            a.add_argument("draft", nargs="?", type=Path, help="check a trusted translation directory, keeping your edits")
+            a.add_argument("--target", choices=["native", "wasm", "both"], help="targets for a new draft")
+            a.add_argument("--count", type=int, help="samples per export in a new draft")
+            a.add_argument("--min", type=int, help="lower sampling bound for a new draft")
+            a.add_argument("--max", type=int, help="upper sampling bound for a new draft")
+            a.add_argument("--cases", type=Path, help="JSONL batches or application inputs for a new draft")
             a.add_argument("--against", type=compiler_path, help="compare with another Blood executable using fresh stores")
         if name == "bench":
             a.add_argument("--pairs", type=int, default=11, help="pairs per size (11)")
@@ -81,8 +87,9 @@ def parser():
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
+    a.add_argument("--app", action="store_true", help="translate a Python command that reads integer lines and prints an integer")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
-    a.add_argument("--cases", type=Path, help="supply JSONL batches for one module")
+    a.add_argument("--cases", type=Path, help="supply JSONL batches for named exports, or stdin strings for --app")
     a.add_argument("--count", type=int, default=32, help="up to this many inputs per function")
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--min", type=int, default=-16, help="inclusive sampling bound")
@@ -119,9 +126,12 @@ def _profile_text(report):
     if report.get("plan") and not report.get("evidence"):
         lines.append(f"\nPlan  {report['plan']}   ·   Agent task  {STATE}/TASK.md")
         if report.get("draft", {}).get("emitted"):
-            from shlex import quote
-            source = quote(report["draft"]["source"])
-            lines.append(f"To run trusted code  blood-anything translate {source} --out checked --verify")
+            if report["draft"]["kind"] == "app":
+                lines.append(f"Verify the command  blood-anything verify {STATE}/draft")
+            elif report["draft"]["exports"]:
+                lines.append(f"Check trusted code  blood-anything verify {STATE}/draft")
+            else:
+                lines.append("No exported function. Select a callable entry with translate --function NAME.")
         else:
             lines.append("Review the plan. Add a Blood port, then rerun this command or use blood-anything verify.")
     if report.get("evidence"):
@@ -173,7 +183,7 @@ def dispatch(a):
         require(not (a.out and a.destination), "provide only one destination")
         out = a.out or a.destination or Path("blood-port")
         data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
-                         check=a.check, verify=a.verify, target=a.target, inputs=a.cases, count=a.count,
+                         check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
                          seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
         return data, describe(data, out)
     if a.action == "lift":
@@ -208,6 +218,16 @@ def dispatch(a):
         require(not a.node or options["kind"] == "library", "--node is for libraries")
         out, abi = build(root, options, destination=a.out, compiler=a.compiler)
         return abi, f"Built {a.target} · {out}\n" + "  ".join(abi["artifacts"])
+    if a.action == "verify":
+        if a.draft:
+            from .translate import describe, verify_draft
+            require(a.plan is None and a.against is None and a.fresh is None,
+                    "select a translation directory or use --plan with --against or --fresh")
+            report = verify_draft(a.draft, target=a.target, inputs=a.cases, count=a.count,
+                                  seed=a.seed, low=a.min, high=a.max, compiler=a.compiler, budget=a.budget)
+            return report, describe(report, a.draft)
+        require(all(v is None for v in (a.target, a.cases, a.count, a.min, a.max)),
+                "sampling and target options need a translation directory")
     session = Session.from_path(a.plan) if a.plan else Session(root)
     if a.action == "run":
         data = sys.stdin.buffer.read(LIMIT + 1)

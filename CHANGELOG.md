@@ -4,8 +4,9 @@
 
 - Translate files, directories and Cargo workspace sources to editable Blood across seven languages.
 - Replay a shared native and Wasm build through generated callers and report unsupported functions.
-- Draft a measured source module on the first go run, keeping activation explicit.
-
+- Draft a measured function and its helpers on the first `go` run. Check the edited draft with `verify DIRECTORY`.
+- Translate Python integer commands into native and WASI programs. Load verified libraries in Python and Node.
+- Track imported helpers and compiler-reported local headers. Preserve the failing function during batch reduction.
 - Profile Python and Node workloads and rank individual functions and caller groups.
 - Compare byte or JSON behavior, including application errors, explicit mutations and declared file effects.
 - Generate bounded inputs, shrink a discrepancy and replay the regression on subsequent builds.

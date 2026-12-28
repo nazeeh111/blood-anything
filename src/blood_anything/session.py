@@ -13,7 +13,7 @@ from time import time_ns
 from . import __version__
 from .bench import audit_timings, measure
 from .build import blood_sources, check_build, targets
-from .cases import generate, shrink
+from .cases import generate, shrink, valid
 from .core import (STATE, Problem, argv, difference, digest, executable, file_hash, key, language_files,
                    load, mkdir, open_seal, parse, require, save, seal, state, wire, within)
 from .process import observe, payload
@@ -301,7 +301,28 @@ class Session:
             return diff["kind"] == first["kind"] and shape(diff) == shape(first)
 
         binary = self.protocol == "stdio" and isinstance(value, dict)
-        small, count = shrink(value, reproduce, domain=domain, budget=budget, binary=binary)
+        if self.port.get("calls") == "inputs" and self.protocol == "json":
+            # Never reduce a function name into a different, also-broken export.
+            # Isolate the first differing output row before reducing arguments.
+            rows = value["inputs"]
+            remaining = budget
+            parts = first["path"].split("/")
+            if len(rows) > 1 and budget > 0 and len(parts) == 3 and parts[1] == "stdout" and parts[2].isdigit():
+                index = int(parts[2])
+                if index < len(rows):
+                    candidate = {**value, "inputs": [rows[index]]}
+                    if (not domain or valid(candidate, domain)) and reproduce(candidate):
+                        rows = candidate["inputs"]
+                    remaining -= 1
+
+            def same_export(batch):
+                request = {**value, "inputs": batch}
+                return bool(batch) and (not domain or valid(request, domain)) and reproduce(request)
+
+            reduced, probes = shrink(rows, same_export, budget=remaining)
+            small, count = {**value, "inputs": reduced}, probes + budget - remaining
+        else:
+            small, count = shrink(value, reproduce, domain=domain, budget=budget, binary=binary)
 
         def size(item):
             return len(wire(item)) if self.protocol == "json" else len(payload(item, "stdio"))

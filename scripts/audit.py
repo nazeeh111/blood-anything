@@ -185,6 +185,96 @@ def audit_compilers():
     print("Compiler replay   two binaries, same trace on", ", ".join(a["targets"]))
 
 
+def audit_translations():
+    """Share only the input generator. Recompute answers without running upstream or Blood."""
+    if __package__:
+        from .verify_translations import inputs, go_inputs
+    else:
+        from verify_translations import inputs, go_inputs
+
+    def isleap(year):
+        return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+    def leapdays(start, stop):
+        lo, hi = sorted((start, stop))
+        count = sum(map(isleap, range(lo, hi)))
+        return count if start <= stop else -count
+
+    def paeth(left, above, corner):
+        prediction = left + above - corner
+        return min((left, above, corner), key=lambda v: abs(v - prediction))
+
+    def lucas(n):
+        # L(n) = 2 F(n+1) - F(n).
+        a, b = 0, 1
+        for _ in range(n):
+            a, b = b, a + b
+        return 2 * b - a
+
+    def haar(width, height):
+        # Count every possible placement at each size, for both polarities.
+        def placements(side, blocks):
+            return sum(side + 1 - size for size in range(blocks, side + 1, blocks))
+        shapes = [(1, 2), (2, 1), (1, 3), (3, 1), (2, 2)]
+        return 2 * sum(placements(width, x) * placements(height, y) for x, y in shapes)
+
+    references = {
+        "isleap": ("calendar.py", isleap),
+        "leapdays": ("calendar.py", leapdays),
+        "paethPredictor": ("paeth-predictor.cjs", paeth),
+        "dynamic_lucas_number": ("algorithms.rs", lucas),
+        "square_pyramidal_number": ("algorithms.rs", lambda n: 2 * comb(n+1, 3) + comb(n+1, 2)),
+        "signum": ("algorithms.rs", lambda x: (x > 0) - (x < 0)),
+        "number_of_haar_features": ("imageproc.rs", haar),
+        "div5": ("ryu.rs", lambda n: n // 5),
+        "div10": ("ryu.rs", lambda n: n // 10),
+        "div100": ("ryu.rs", lambda n: n // 100),
+    }
+    data = document(EVIDENCE / "translated.json")
+    manifest = document(ROOT / "scripts/translation-inputs.json")
+    audit_exports(data, inputs(), references, manifest, helpers=1)
+    go = document(EVIDENCE / "go-stdlib.json")
+    go_refs = {
+        "MaxEncodedLen": ("encoding/ascii85/ascii85.go", lambda n: ((n + 3) // 4) * 5),
+        "lengthNL": ("encoding/csv/reader.go", lambda b: int(b[-1:] == [10])),
+        "EncodedLen": ("encoding/hex/hex.go", lambda n: 2 * n),
+        "DecodedLen": ("encoding/hex/hex.go", lambda n: n // 2),
+        "sqDiff": ("image/color/color.go", lambda x, y: abs(x-y) ** 2 // 4),
+    }
+    audit_exports(go, go_inputs(), go_refs)
+
+
+def audit_exports(data, batches, references, manifest=None, helpers=0):
+    check(set(batches) == set(references) == set(data["results"]), "translation export set")
+    check(set(data["files"]) == {source for source, _ in references.values()},
+          "translation source set")
+    if manifest is not None:
+        check(set(manifest) == set(data["files"]), "translation manifest")
+    for name, entry in data["files"].items():
+        check(re.fullmatch("[0-9a-f]{64}", entry["original"]), f"invalid source digest for {name}")
+        if manifest is not None:
+            check(entry["original"] == manifest[name]["sha256"], f"translation source drift {name}")
+        check(re.fullmatch("[0-9a-f]{64}", data["files"][name]["generated"]),
+              f"invalid generated source digest for {name}")
+    check(data["compiler"] == document(EVIDENCE / "compilers.json")["runs"][1]["compiler"],
+          "translation compiler differs from recorded compiler")
+    total = sum(map(len, batches.values()))
+    targets = ["native", "wasm"]
+    totals = dict(inputs=total, exports=len(batches), emitted=len(batches)+helpers, targets=targets)
+    for field, value in totals.items():
+        check(identity(data.get(field)) == identity(value), f"translation {field}")
+    for name, (source, reference) in references.items():
+        rows = batches[name]
+        answers = [reference(*args) for args in rows]
+        expected = dict(source=source, count=len(rows), calls={t: len(rows) for t in targets},
+                        inputs_sha256=identity(rows), outputs_sha256=identity(answers))
+        recorded = data["results"][name]
+        check(set(recorded) == set(expected), f"{name} translation fields")
+        for field, value in expected.items():
+            check(identity(recorded[field]) == identity(value), f"{name} translation {field}")
+    print(f"Translations      {len(batches)} exports · {total} recomputed answers · native and Wasm call counts")
+
+
 def audit_boundary(saved, table):
     root = ROOT / "examples/boundary"
     shared = document(EVIDENCE / "profiles.json")
@@ -258,6 +348,7 @@ if __name__ == "__main__":
     with redirect_stdout(sys.stderr if args.samples else sys.stdout):
         audit_pixelmatch()
         audit_compilers()
+        audit_translations()
         if args.directory:
             if (args.directory / "group.json").is_file():
                 audit_boundary(args.directory, table)

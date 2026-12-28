@@ -1,0 +1,83 @@
+{
+  "compiler": {
+    "sha256": "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6",
+    "version": "blood 0.0.25 (store vintage #e480e909)"
+  },
+  "emitted": 5,
+  "exports": 5,
+  "files": {
+    "encoding/ascii85/ascii85.go": {
+      "generated": "a0bae12902717e50120c428114609d159541265562141cc5cb882cefe2608ce6",
+      "original": "59f9d6933aec45b8c7ed5bbe760c15c2f340ae6802a799788e24159fb8ecb342"
+    },
+    "encoding/csv/reader.go": {
+      "generated": "34f8dfba2c60d6f1044b11b128c252302525d1b8e9fb03535aea98adf57f6f0a",
+      "original": "c37960d74220590547febce08339aa321f4d85c524740451e14692ebbc9fef1e"
+    },
+    "encoding/hex/hex.go": {
+      "generated": "be40088bcd9db2bc2d432ff2a01d9b6e7754a729a40b62ab4f0a8c17e7218956",
+      "original": "b3344957ddc5d4090972f94b552a5a7a5bdfb8174a189df033adb0ede97002ba"
+    },
+    "image/color/color.go": {
+      "generated": "8c87f86d82a08775d4fdb07c7b443403ebf47a0088fcdf6dd67cf1835a15e271",
+      "original": "03511ed250d0b4dd20605d5dc3465164e559033a6ff7e5cd8ac89d2e19c3ab6c"
+    }
+  },
+  "inputs": 1153,
+  "results": {
+    "DecodedLen": {
+      "calls": {
+        "native": 257,
+        "wasm": 257
+      },
+      "count": 257,
+      "inputs_sha256": "39d07a4c4e489aae9596204190dfe46fd8c4c71609dc99b9cdbb33bffe03a28a",
+      "outputs_sha256": "1c91e1373847e4de69fa9ba10382fc6a0c662b2c531370996b17f81a2aae292e",
+      "source": "encoding/hex/hex.go"
+    },
+    "EncodedLen": {
+      "calls": {
+        "native": 257,
+        "wasm": 257
+      },
+      "count": 257,
+      "inputs_sha256": "39d07a4c4e489aae9596204190dfe46fd8c4c71609dc99b9cdbb33bffe03a28a",
+      "outputs_sha256": "b20c8107aedb54ce02e72f52c1def017d821004efad05301f20cf9f2fe85ab1e",
+      "source": "encoding/hex/hex.go"
+    },
+    "MaxEncodedLen": {
+      "calls": {
+        "native": 257,
+        "wasm": 257
+      },
+      "count": 257,
+      "inputs_sha256": "39d07a4c4e489aae9596204190dfe46fd8c4c71609dc99b9cdbb33bffe03a28a",
+      "outputs_sha256": "4413a2d32a890678d6e5aa9e94cc3128bc870cb473436ca22711630a7cef2fee",
+      "source": "encoding/ascii85/ascii85.go"
+    },
+    "lengthNL": {
+      "calls": {
+        "native": 261,
+        "wasm": 261
+      },
+      "count": 261,
+      "inputs_sha256": "cca0f843bffa7cd0a0ca789fab893979105ccecc64ad3683aa99cd05b7a45e87",
+      "outputs_sha256": "c61da40ab31205d3ba51331cefd79f1cc67de42d86b318d7c52b490afd8c2d28",
+      "source": "encoding/csv/reader.go"
+    },
+    "sqDiff": {
+      "calls": {
+        "native": 121,
+        "wasm": 121
+      },
+      "count": 121,
+      "inputs_sha256": "632fbc33f2cce9e40c64429c6339d11bdfdd5b4364b036006a0e60cd3da55190",
+      "outputs_sha256": "c161a4dbccc5c83f3c77b13016e280924aaaba8daafb6aac2a7109522a186d2c",
+      "source": "image/color/color.go"
+    }
+  },
+  "targets": [
+    "native",
+    "wasm"
+  ]
+}

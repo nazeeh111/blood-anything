@@ -82,6 +82,9 @@ def spawn(cmd, cwd, data=b"", *, env=None, timeout=30.0, limit=LIMIT):
 
 def checked(cmd, cwd, *, timeout=300, env=None, data=b""):
     out, err, code, _, _, _ = spawn(cmd, cwd, data, timeout=timeout, env=env)
+    # Blood can exit successfully after silently building a different checkout.
+    if b"warning: BLOOD_DB" in err and b"belongs to workspace" in err:
+        raise Problem("BLOOD_DB belongs to another workspace. Unset it or select a store for this port.")
     if code:
         message = (err + out).decode(errors="replace").strip()
         raise Problem(f"{cmd[0]} exited {code}\n{message[:3500]}")

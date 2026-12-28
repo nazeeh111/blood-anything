@@ -18,13 +18,18 @@ from blood_anything.cases import generate, shrink, valid
 from blood_anything.core import (Problem, difference, key, open_seal, parse, save, seal,
                                  un64, wire)
 from blood_anything.lift import extract, expression
-from blood_anything.process import observe, spawn
+from blood_anything.process import checked, observe, spawn
 from blood_anything.profile import inventory, profile, rank
 from blood_anything.command import recommendations
 from blood_anything.session import Failure, Session
 
 
 class Algebra(unittest.TestCase):
+    def test_successful_command_cannot_hide_blood_workspace_redirect(self):
+        warning = "warning: BLOOD_DB 'store' belongs to workspace 'other' (running in 'here')"
+        with self.assertRaisesRegex(Problem, "another workspace"):
+            checked([sys.executable, "-c", "import sys; print(sys.argv[1], file=sys.stderr)", warning], ROOT)
+
     def test_strict_json(self):
         for value in ('{"x":2,"x":2}', 'Infinity', 'NaN', '1e400', '1e-400',
                       '1.000000000000000001', '"\\ud800"', '{"x":3}{"y":4}'):

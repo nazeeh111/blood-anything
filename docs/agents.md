@@ -39,15 +39,17 @@ agrees even though the loop only passes nonnegative values.
 imports and top-level code first. Our example prints `work()` when loaded,
 even if you select only `twice`. That extra output can break the JSON response.
 
-With the [toolchain](install.md#compile-ports) ready, substitute a trusted module
-that stays quiet on import and the function you want to check. Use a fresh
-output path.
+With the [toolchain](install.md#compile-ports) ready, check the example as
+a complete program. It should print `133085076` in all three implementations.
+For a library, use a trusted module that stays quiet on import.
 
 ```sh
-blood-anything translate src/score.py --function score --out checked --verify --target native
+./bin/blood-anything translate examples/boundary/tasks.py app --app
+./bin/blood-anything verify app --target both
+./bin/blood-anything run --plan app/blood-anything.json --mode blood
 ```
 
-Use `--target both` to include WebAssembly. For an edited port, ask the agent to
-test that copy. Review the build and test results per target, the inputs checked
+After editing the port, rerun `blood-anything verify app`. For a workload
+draft, run `blood-anything verify .blood-anything/draft` on trusted code. Review the build and test results per target, the inputs checked
 and the evidence paths. Keep the first mismatch as a regression. Preserve earlier
 recordings and keep them private. A pass covers only the behavior checked.

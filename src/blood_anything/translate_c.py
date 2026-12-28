@@ -1,4 +1,4 @@
-"""Scalar C and C++ function definitions. Never invoke a preprocessor or load headers."""
+"""Scalar C and C++ functions with optional bounded reads from byte spans."""
 from __future__ import annotations
 
 import ast
@@ -19,7 +19,7 @@ _TYPES = {
     "long long": "i64", "long long int": "i64", "int64_t": "i64",
     "signed long long": "i64", "signed long long int": "i64",
     "unsigned long long": "u64", "unsigned long long int": "u64", "uint64_t": "u64",
-    "_Bool": "bool", "bool": "bool", "double": "f64",
+    "_Bool": "bool", "bool": "bool", "double": "f64", "size_t": "u64",
 }
 _TYPE_START = {key.split()[0] for key in _TYPES} | {"const"}
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -47,12 +47,104 @@ def _cast(typ, value):
     return ast.Call(name, [value], [])
 
 
+def _index(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
+
+
+def _bounds(test, truth, lengths):
+    """Return (length, index) pairs known to satisfy index < length on this path."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return _bounds(test.operand, not truth, lengths)
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) == truth:
+        return set().union(*(_bounds(v, truth, lengths) for v in test.values))
+    if isinstance(test, ast.Name) and test.id in lengths and truth:
+        return {(lengths[test.id], 0)}
+    if isinstance(test, ast.Compare):
+        left, right, op = _index(test.left), _index(test.comparators[0]), type(test.ops[0])
+        if not truth:
+            op = {ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE, ast.GtE: ast.Lt,
+                  ast.Eq: ast.NotEq, ast.NotEq: ast.Eq}[op]
+        if op in (ast.Gt, ast.GtE):
+            left, right = right, left
+            op = ast.Lt if op is ast.Gt else ast.LtE
+        if op in (ast.NotEq, ast.Eq) and left in lengths:
+            left, right = right, left
+        if right in lengths and left is not None:
+            if op is ast.Lt or (op is ast.NotEq and left == 0):
+                return {(lengths[right], left)}
+            if op in (ast.LtE, ast.Eq) and isinstance(left, int) and left > 0:
+                return {(lengths[right], left - 1)}
+    return set()
+
+
+def _check_reads(body, pairs):
+    """Never run an unchecked pointer read in the native C comparison process."""
+    lengths = {n: n for n in pairs.values()}
+    # Accept unmodified top-level copies without trusting narrowing casts or
+    # a second declaration of the same name in a different block.
+    stores = Counter(n.id for s in body for n in ast.walk(s) if isinstance(n, ast.Name)
+                     and isinstance(n.ctx, ast.Store))
+    for stmt in body:
+        if (isinstance(stmt, ast.AnnAssign) and stmt.annotation.id == "u64"
+                and stores[stmt.target.id] == 1 and _index(stmt.value) in lengths):
+            lengths[stmt.target.id] = lengths[stmt.value.id]
+
+    def unchanged(bounds, stmt):
+        if not bounds:
+            return bounds
+        writes = {w.id for w in ast.walk(stmt) if isinstance(w, ast.Name)
+                  and isinstance(w.ctx, ast.Store)}
+        return {(n, i) for n, i in bounds if i not in writes}
+
+    def visit(node, bounds):
+        if isinstance(node, list):
+            for stmt in node:
+                visit(stmt, bounds)
+                if (isinstance(stmt, ast.If) and not stmt.orelse and stmt.body
+                        and isinstance(stmt.body[-1], (ast.Return, ast.Break, ast.Continue))):
+                    bounds = bounds | _bounds(stmt.test, False, lengths)
+                else:
+                    bounds = unchanged(bounds, stmt)
+        elif isinstance(node, (ast.If, ast.IfExp, ast.While)):
+            if isinstance(node, ast.While):
+                # A write on a previous iteration can invalidate an outer guard.
+                bounds = unchanged(bounds, node)
+            visit(node.test, bounds)
+            visit(node.body, bounds | _bounds(node.test, True, lengths))
+            visit(node.orelse, bounds | _bounds(node.test, False, lengths))
+        elif isinstance(node, ast.BoolOp):
+            for term in node.values:
+                visit(term, bounds)
+                bounds = bounds | _bounds(term, isinstance(node.op, ast.And), lengths)
+        elif isinstance(node, ast.Subscript):
+            name = _index(node.value)
+            require(name in pairs, "only named byte parameters can be indexed")
+            length, index = pairs[name], _index(node.slice)
+            if (isinstance(node.slice, ast.BinOp) and isinstance(node.slice.op, ast.Sub)
+                    and lengths.get(_index(node.slice.left)) == length and _index(node.slice.right) == 1):
+                index = 0  # n - 1 is valid exactly when n is nonzero.
+            if isinstance(index, int) and any(n == length and isinstance(i, int) and i >= index
+                                              for n, i in bounds):
+                return
+            require((length, index) in bounds, f"guard the index into {name} with its length {length}")
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, bounds)
+
+    visit(body, set())
+
+
 class _Parser(Cursor):
     def __init__(self, tokens, language):
         super().__init__(tokens, language)
         self.cpp = language == "cpp"
         self.locals: dict[str, bool] = {}  # name -> const
         self.step: list[ast.stmt] = []
+        self.pairs: dict[str, str] = {}  # read-only pointer -> size_t length
 
     def starts_type(self, offset=0):
         token = self.peek(offset)
@@ -60,17 +152,44 @@ class _Parser(Cursor):
             self.cpp and token == "std" and self.peek(offset + 1) == "::"
             and self.peek(offset + 2) in _TYPE_START)
 
-    def scalar(self):
+    def specifiers(self):
         const = self.accept("const")
         if self.cpp and self.accept("std"):
             self.take("::")
         words = [self.take()]
+        if words[0] == "unsigned" and self.accept("char"):
+            words.append("char")
         while words[0] in ("signed", "unsigned", "long") and self.peek() in ("long", "int"):
             words.append(self.take())
-        typ = " ".join(words)
+        return " ".join(words), self.accept("const") or const
+
+    def scalar(self, *, parameter=False):
+        typ, const = self.specifiers()
+        if parameter and typ in ("uint8_t", "unsigned char"):
+            return "bytes", const
+        if parameter and typ == "size_t":
+            raise self.error("expected size_t immediately after a read-only byte pointer")
         if typ not in _TYPES:
             raise self.error(f"unsupported scalar type {typ!r}, use a fixed-width integer, bool or double")
-        return _TYPES[typ], self.accept("const") or const
+        return _TYPES[typ], const
+
+    def parameter(self):
+        typ, const = self.scalar(parameter=True)
+        if typ != "bytes":
+            name = self.local()
+            self.locals[name] = const
+            return name, typ
+        if not const or not self.accept("*"):
+            raise self.error("expected a const byte pointer followed by its size_t length")
+        self.accept("const")
+        name = self.local()
+        self.locals[name] = True
+        if not self.accept(",") or self.specifiers()[0] != "size_t":
+            raise self.error(f"expected size_t length immediately after {name!r}")
+        length = self.local()
+        self.locals[length] = True
+        self.pairs[name] = length
+        return name, "bytes"
 
     def local(self):
         if self.peek() in ("*", "&", "&&"):
@@ -103,12 +222,9 @@ class _Parser(Cursor):
             self.take()
         elif self.peek() != ")":
             while True:
-                typ, const = self.scalar()
-                param = self.local()
+                params.append(self.parameter())
                 if self.peek() == "=":
                     raise self.error("default arguments need a manual port")
-                self.locals[param] = const
-                params.append((param, typ))
                 if not self.accept(","):
                     break
         self.take(")")
@@ -120,6 +236,11 @@ class _Parser(Cursor):
         body = self.block()
         if self.peek():
             raise self.error("unexpected tokens after function body")
+        if self.pairs:
+            _check_reads(body, self.pairs)
+            body[:0] = [ast.AnnAssign(ast.Name(length, ast.Store()), ast.Name("u64", ast.Load()),
+                                      _cast("len", ast.Name(data, ast.Load())), 1)
+                        for data, length in self.pairs.items()]
         return Function(name, params, result, body, line, public=public)
 
     def primary(self):
@@ -142,9 +263,16 @@ class _Parser(Cursor):
             value.kind = _integer_kind(value, spelling)
         if isinstance(value, ast.Name) and self.peek() != "(" and value.id not in self.locals:
             raise self.error(f"unknown or out-of-scope variable {value.id!r}")
+        if isinstance(value, ast.Name) and value.id in self.pairs and self.peek() != "[":
+            raise self.error(f"read-only pointer {value.id!r} may only be indexed")
         if self.cpp and spelling == "std" and isinstance(value, ast.Name) and value.id != "std":
             value.builtin = True
         return value
+
+    def postfix(self, value):
+        result = super().postfix(value)
+        # C's integer promotions apply before the surrounding operation.
+        return _cast("i32", result) if isinstance(result, ast.Subscript) else result
 
     def declaration(self):
         typ, const = self.scalar()

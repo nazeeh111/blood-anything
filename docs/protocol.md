@@ -15,7 +15,7 @@ language. End-to-end comparisons need no SDK.
 | stderr | Exact raw bytes for either protocol. Include a stable error code in JSON if an exception is part of the API. |
 | exit | Defaults to 0. Add documented application errors with an array such as `"allowed":[0,7]`. A run made entirely of nonzero exits cannot pass. Signals, timeouts or invalid observations block comparison. |
 | Files | A fresh directory is supplied in BA_EFFECTS. Compare relative paths, file content digests and file or directory permission bits. Empty directories count. Symlinks and special files are refused. |
-| Library calls | The generated adapter records the target artifact digest, successful invocation count and trap count out of band. Zero calls, wrong target or reported traps block a verdict. Set port.calls to a positive integer to require that exact number of invocations per input. |
+| Library calls | The generated adapter records the target artifact digest, successful invocation count and trap count out of band. Zero calls, wrong target or reported traps block a verdict. Set `port.calls` to a positive integer for an exact invocation count. Generated library plans use `"calls": "inputs"` to require one invocation per row in the request’s `inputs` array. |
 
 An object such as the following makes behavior that is usually hidden behind a function call
 visible to an independent verifier.

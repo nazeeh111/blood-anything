@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from random import Random
+import re
 import subprocess
 import tempfile
 
@@ -49,8 +50,62 @@ def checksum(obj):
                              ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
-def run(folder, source):
-    batches = inputs()
+def compare(saved, current, path="replay"):
+    """Require matching typed values and identify the first differing field."""
+    if isinstance(saved, dict) and isinstance(current, dict):
+        if saved.keys() != current.keys():
+            raise SystemExit(f"{path} missing {sorted(saved.keys() - current.keys())}, "
+                             f"unexpected {sorted(current.keys() - saved.keys())}")
+        for key in sorted(saved):
+            compare(saved[key], current[key], f"{path}/{key}")
+        return
+    if path == "replay/compiler/sha256":
+        # Compiler images differ by host. Both runs still need a binary fingerprint.
+        if all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in (saved, current)):
+            return
+        raise SystemExit(f"{path} invalid binary fingerprint")
+    if path == "replay/compiler/version" and isinstance(current, str) and isinstance(saved, str):
+        # Blood can also put the image hash inside --version. Keep the store vintage.
+        saved, current = (re.sub(r"\(#[0-9a-f]{8}, store vintage ", "(store vintage ", v)
+                          for v in (saved, current))
+    if type(saved) is not type(current) or saved != current:
+        raise SystemExit(f"{path} expected {saved!r}, got {current!r}")
+
+
+def checked_file(path, reported):
+    actual = sha256(path.read_bytes()).hexdigest()
+    if actual != reported:
+        raise SystemExit(f"{path.name} differs from translation.json, inspect the generated project")
+    return actual
+
+
+def go_inputs():
+    channels = (0, 1, 2, 127, 128, 255, 256, 32767, 32768, 65534, 65535)
+    lines = [[]] + [[n] for n in range(256)] + [[13, 10], [10, 0], [255, 13, 10], [0, 10, 0]]
+    return {
+        "lengthNL": [[line] for line in lines],
+        "sqDiff": [[x, y] for x in channels for y in channels],
+        **{name: [[n] for n in range(257)] for name in ("EncodedLen", "DecodedLen", "MaxEncodedLen")},
+    }
+
+
+def go_sources(destination, files):
+    """Use the installed, pinned Go sources. Do not fetch or switch toolchains."""
+    home = subprocess.check_output(["go", "env", "GOROOT"], text=True,
+        env={**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off"}).strip()
+    root = Path(home) / "src"
+    for name in ("encoding/csv/reader.go", "encoding/hex/hex.go", "encoding/ascii85/ascii85.go",
+                 "image/color/color.go"):
+        source = root / name
+        checked_file(source, files[name]["original"])
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source.read_bytes())
+        checked_file(path, files[name]["original"])
+
+
+def run(folder, source, batches=None):
+    batches = inputs() if batches is None else batches
     path = folder / "cases.jsonl"
     with path.open("x") as stream:
         for name, rows in batches.items():
@@ -68,23 +123,34 @@ def run(folder, source):
         result = dict(compiler=report["compiler"], targets=report["targets"],
                       emitted=report["emitted"], exports=report["exports"],
                       inputs=report["verified_samples"], files={}, results={})
-        if report["targets"] != ["native", "wasm"] or report["exports"] != len(batches):
-            raise SystemExit("missing target or public function")
+        if (report["status"] != "sampled" or report["partial"] or report["targets"] != ["native", "wasm"]
+                or report["exports"] != len(batches) or report["verified_exports"] != len(batches)):
+            raise SystemExit("incomplete replay, inspect translated/translation.json")
         for record in report["files"]:
             plan = generated / record["plan"]
             data = json.loads(subprocess.check_output([cli, "audit", "--plan", plan, "--json"], env=env))
-            result["files"][record["path"]] = {
-                "original": record["sha256"], "generated": report["sources"][record["output"]]}
+            src, port = record["path"], record["output"]
+            if (src in result["files"] or data["targets"] != report["targets"]
+                    or data["build"]["compiler"] != report["compiler"]
+                    or data["build"]["sources"] != report["sources"]):
+                raise SystemExit(f"{src} has duplicate or inconsistent build evidence")
+            result["files"][src] = {
+                "original": checked_file(source / src, record["sha256"]),
+                "generated": checked_file(generated / "port" / port, report["sources"][port])}
             for row in data["observations"]:
                 expected = row["expected"]["stdout"]
                 name = row["input"]["function"]
-                if (name in result["results"] or checksum(row["input"]["inputs"]) != checksum(batches[name])
-                        or len(expected) != len(batches[name])):
-                    raise SystemExit("wrong input batch or result count")
+                if (name not in batches or name in result["results"] or not isinstance(expected, list)
+                        or len(expected) != len(batches[name])
+                        or checksum(row["input"]["inputs"]) != checksum(batches[name])):
+                    raise SystemExit(f"{src}/{name} wrong input batch or result count")
+                for target, obs in row["results"].items():
+                    if obs["digest"] != checksum(row["expected"]):
+                        raise SystemExit(f"{src}/{name} different {target} output")
                 checks = {target: obs["metrics"]["bridge"]["calls"]
                           for target, obs in row["results"].items()}
                 if checks != {"native": len(expected), "wasm": len(expected)}:
-                    raise SystemExit("missing native or Wasm invocations")
+                    raise SystemExit(f"{src}/{name} expected {len(expected)} calls per target, got {checks}")
                 result["results"][name] = dict(source=record["path"], count=len(expected),
                     inputs_sha256=checksum(batches[name]), outputs_sha256=checksum(expected), calls=checks)
                 print(name, len(expected), "native + wasm", flush=True)
@@ -96,14 +162,19 @@ def run(folder, source):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--go-stdlib", action="store_true", help="use Go 1.26.12 standard library sources")
     parser.add_argument("--out", type=Path, required=True, help="new directory for this run")
     args = parser.parse_args()
     folder = args.out.resolve()
     folder.mkdir(parents=True)
-    from upstream_functions import prepare
-    prepare(folder / "inputs")
-    current = run(folder, folder / "inputs")
-    saved = json.loads((ROOT / "evidence/translated.json").read_text())
-    for field in ("targets", "emitted", "exports", "inputs", "results"):
-        if current[field] != saved[field]:
-            raise SystemExit(f"Different verification evidence for {field}, inspect both runs")
+    fixture = "go-stdlib.json" if args.go_stdlib else "translated.json"
+    saved = json.loads((ROOT / "evidence" / fixture).read_text())
+    if args.go_stdlib:
+        go_sources(folder / "inputs", saved["files"])
+        current = run(folder, folder / "inputs", go_inputs())
+    else:
+        from upstream_functions import prepare
+        prepare(folder / "inputs")
+        current = run(folder, folder / "inputs")
+    compare(saved, current)
+    print(f"Matched {len(current['files'])} source pairs and {current['inputs']} inputs per target")

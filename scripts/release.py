@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
-NEEDED = ("translate.py", "runtime/call.py", "runtime/call.mjs", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
+NEEDED = ("api.py", "translate.py", "translate_app.py", "translate_links.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
@@ -77,6 +77,26 @@ def environment(work):
     return env
 
 
+def check_wheel_api(python, cwd, env):
+    # Generate the caller without compiling. Rollback must need no native artifacts.
+    result = command([python, "-I", "-B", "-c", """
+from pathlib import Path
+from blood_anything.api import load_port
+from blood_anything.translate import lower, _manifest
+
+source = Path.cwd() / "subtotal.py"
+source.write_text("def subtotal(qty, cents): return qty * cents")
+out = Path.cwd() / "api"
+base, units, summary = lower(source, out)
+record, _, exports = units[0]
+plan = _manifest(base, out, record, exports, label="caller", target="native",
+                 custom=None, count=3, seed=42, low=1, high=5, node=False,
+                 records=summary["files"])
+print(load_port(plan).subtotal(cents=12, qty=3))
+"""], cwd, env)
+    require(result.strip() == "36", "installed Python API failed to call the original")
+
+
 def exercise(cli, cwd, env, full):
     def invoke(*args, allowed=0):
         return command([cli,*args], cwd, env, allowed=allowed)
@@ -100,6 +120,8 @@ def exercise(cli, cwd, env, full):
     require("port_score" in draft.read_text(), "missing measured function")
     emitted = json.loads(invoke("translate", "calc.py", "review", "--json"))
     require(emitted["status"] == "emitted" and emitted["emitted"] == 1, "bad source translation")
+    if cwd.parent.name == "wheel":
+        check_wheel_api(cli.with_name("python"), cwd, env)
     (cwd/"cases.jsonl").write_text('{"x":1}\n{"x":2}\n')
     args = ["compare","--cases","cases.jsonl","--json","--","/bin/cat",":::"]
     report = json.loads(invoke(*args,"/bin/cat"))

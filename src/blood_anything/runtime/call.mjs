@@ -73,6 +73,9 @@ async function bind(mode, name, fn) {
   const source = resolve(here, spec.source);
   if (createHash("sha256").update(readFileSync(source)).digest("hex") !== spec.source_sha256)
     throw Error("original source changed, translate again");
+  for (const [file, hash] of Object.entries(spec.imports || {}))
+    if (createHash("sha256").update(readFileSync(resolve(here, file))).digest("hex") !== hash)
+      throw Error("original import changed, translate again");
   const module = await import(pathToFileURL(source));
   const origin = fn.origin || name;
   if (Object.hasOwn(module, origin)) return module[origin];

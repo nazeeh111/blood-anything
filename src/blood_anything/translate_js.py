@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+import math
 from pathlib import Path
 import re
 
 from .core import Problem, require
-from .translate_tokens import ASSIGN, Cursor, Token, lex
+from .translate_tokens import ASSIGN, Cursor, Token, _number, lex
 from .translate_types import resolve_results
 from .translation import Function
 
@@ -95,14 +96,45 @@ def _exports(tokens, head, language):
             yield head[4], head[2]
 
 
+def _constants(chunks, language, excluded):
+    """Inline only immutable numeric literals and ratios of two literals."""
+    names = Counter()
+    values = {}
+    for _, head in chunks:
+        words = head[int(head[0] == "export"):]
+        if len(words) < 2 or words[0] not in _DECL:
+            continue
+        name = words[1]
+        names[name] += 1
+        if words[0] != "const" or name in excluded or not _NAME.fullmatch(name):
+            continue
+        rhs = words[2:]
+        if language == "typescript" and rhs[:2] == [":", "number"]:
+            rhs = rhs[2:]
+        if rhs[:1] != ["="] or not (len(rhs) == 2 or len(rhs) == 4 and rhs[2] == "/"):
+            continue
+        try:
+            value = _number(rhs[1], language).value
+            if len(rhs) == 4:
+                value = float(value) / float(_number(rhs[3], language).value)
+            if math.isfinite(value):
+                values[name] = value
+        except (ValueError, ZeroDivisionError, OverflowError):
+            continue
+    return {k: v for k, v in values.items() if names[k] == 1}
+
+
 class _JS(Cursor):
-    def __init__(self, tokens, language, bindings):
+    def __init__(self, tokens, language, bindings, constants):
         super().__init__(tokens, language)
         self.ts = language == "typescript"
         self.module = bindings
+        # A var nested in a block can shadow a module name throughout the function.
+        self.constants = {} if constants and any(t.text == "var" for t in tokens) else constants
         self.locals = {}  # name -> writable
         self.byte_inputs = set()
         self.references = set()
+        self.reductions = 0
 
     def annotation(self):
         if not self.ts or not self.accept(":"):
@@ -153,6 +185,9 @@ class _JS(Cursor):
                     raise self.error(f"expected an unshadowed local helper, found {name}")
                 self.references.add(name)
             elif name not in self.locals:
+                if name in self.constants:
+                    self.references.add(self.take())
+                    return ast.Constant(self.constants[name])
                 raise self.error(f"unknown or uninitialized local {name}")
         return super().primary()
 
@@ -174,7 +209,85 @@ class _JS(Cursor):
             node.end_lineno = self.tokens[self.i - 1].line
         return statements
 
+    def reducer(self):
+        """Parse a pure arrow callback in its own lexical scope."""
+        self.take("(")
+        params = []
+        while self.peek() != ")":
+            name = self.identifier()
+            if name in params or self.annotation() not in {None, "i32"}:
+                raise self.error("expected distinct numeric reducer parameters")
+            params.append(name)
+            if not self.accept(","):
+                break
+        self.take(")")
+        if len(params) not in (2, 3) or self.annotation() not in {None, "i32"} or self.newline():
+            raise self.error("expected (accumulator, byte[, index]) => expression")
+        self.take("=>")
+        outer = self.locals
+        self.locals = {**outer, **dict.fromkeys(params, False)}
+        braced = self.accept("{")
+        if braced:
+            self.take("return")
+            if self.newline():
+                raise self.error("line break after return leaves no value")
+        update = self.expr()
+        if braced:
+            self.end()
+            self.take("}")
+        self.locals = outer
+        # Callback names can shadow the source array, a helper or the initial value.
+        # Keep them private to this loop, even across consecutive reductions.
+        self.reductions += 1
+        names = {name: f"{name}#{self.reductions}" for name in params}
+        for node in ast.walk(update):
+            if isinstance(node, ast.Name) and node.id in names and not getattr(node, "builtin", False):
+                node.id = names[node.id]
+        return list(names.values()), update
+
+    def initializer(self, statements):
+        """Lower a whole byte-array reduction in a return or local initializer."""
+        if self.peek(1) != "." or self.peek(2) != "reduce":
+            return self.expr()
+        data = self.identifier()
+        if data not in self.locals:
+            raise self.error("expected a local byte array")
+        self.byte_inputs.add(data)
+        self.take(".")
+        self.take("reduce")
+        if self.ts and self.accept("<"):
+            self.take("number")
+            self.take(">")
+        self.take("(")
+        (acc, item, *index), update = self.reducer()
+        if not self.accept(","):
+            raise self.error("provide an initial value for empty byte arrays")
+        initial = self.expr()
+        self.accept(",")
+        self.take(")")
+
+        statements.append(ast.Assign([ast.Name(acc, ast.Store())], initial))
+        source = ast.Name(data, ast.Load())
+        body = []
+        if index:
+            offset = ast.Name(index[0], ast.Load())
+            body.append(ast.Assign([ast.Name(item, ast.Store())], ast.Subscript(source, offset, ast.Load())))
+            size = ast.Call(ast.Name("len", ast.Load()), [source], [])
+            source = ast.Call(ast.Name("range", ast.Load()), [size], [])
+            size.func.builtin = source.func.builtin = True
+            item = index[0]
+        body.append(ast.Assign([ast.Name(acc, ast.Store())], update))
+        statements.append(ast.For(ast.Name(item, ast.Store()), source, body, []))
+        return ast.Name(acc, ast.Load())
+
     def _statement(self):
+        if self.accept("return"):
+            if self.newline():
+                raise self.error("line break after return leaves no value")
+            statements = []
+            value = self.initializer(statements)
+            self.end()
+            return [*statements, ast.Return(value)]
         if self.peek() == "for":
             return [self.loop()]
         if self.peek() in {"'use strict'", '"use strict"'}:
@@ -188,7 +301,7 @@ class _JS(Cursor):
                 name = self.identifier()
                 typ = self.annotation()
                 self.take("=")
-                value = self.expr()
+                value = self.initializer(statements)
                 self.declare(name, mutable)
                 target = ast.Name(name, ast.Store())
                 if typ and typ != "i32":
@@ -292,21 +405,25 @@ class _JS(Cursor):
                 raise self.error("line break before arrow")
             self.take("=>")
         if arrow and self.peek() != "{":
-            body = [ast.Return(self.expr(), lineno=line, end_lineno=self.tokens[self.i - 1].line)]
+            body = []
+            value = self.initializer(body)
+            body.append(ast.Return(value, lineno=line, end_lineno=self.tokens[self.i - 1].line))
         else:
             body = self.block()
         if self.peek():
             raise self.error("unexpected syntax after function")
         if not any(isinstance(node, ast.Return) for stmt in body for node in ast.walk(stmt)):
             raise self.error("expected a scalar return")
+        if any(k in self.byte_inputs and t not in {None, "bytes"} for k, t in params):
+            raise self.error("byte operations require a Uint8Array parameter")
         types = [(k, t or ("bytes" if k in self.byte_inputs else "i32")) for k, t in params]
         if result == "bytes":
             raise self.error("expected a scalar return type")
         return Function(name, types, result or "", body, line)
 
 
-def _definition(tokens, head, language, bindings):
-    c = _JS(tokens, language, bindings)
+def _definition(tokens, head, language, bindings, constants):
+    c = _JS(tokens, language, bindings, constants)
     public = c.accept("export")
     default = public and c.accept("default")
     ambient = c.accept("declare")
@@ -357,13 +474,14 @@ def _definition(tokens, head, language, bindings):
     return fn
 
 
-def parse(source: str, path: str) -> list[Function]:
+def parse(source: str, path: str, *, imported: dict[str, str] | None = None) -> list[Function]:
+    """Use only import names and scalar result types resolved by the project scanner."""
     language = "typescript" if Path(path).suffix in {".ts", ".mts", ".cts", ".tsx"} else "javascript"
     source = source.removeprefix("\ufeff")
     if source.startswith("#!"):
         source = "\n" + source.partition("\n")[2]
     chunks = list(_chunks(lex(source, language), language))
-    bindings = set()
+    bindings = set(imported or {})
     exports = {}
     reassigned = set()
     for tokens, head in chunks:
@@ -379,9 +497,10 @@ def parse(source: str, path: str) -> list[Function]:
         if head[0] == "import" and any(t.text == "Math" for t in tokens):
             bindings.add("Math")
         exports.update(_exports(tokens, head, language))
+    constants = _constants(chunks, language, bindings | reassigned)
     functions = []
     for tokens, head in chunks:
-        fn = _definition(tokens, head, language, bindings)
+        fn = _definition(tokens, head, language, bindings, constants)
         if fn is not None:
             if fn.name in exports:
                 fn.public = True
@@ -398,7 +517,7 @@ def parse(source: str, path: str) -> list[Function]:
     numbers = [fn for fn in functions if fn.result == "i32"]
     for fn in numbers:
         fn.result = ""
-    resolve_results(functions)
+    resolve_results(functions, imported=imported)
     for fn in numbers:
         if not fn.reason and fn.result not in {"i32", "f64"}:
             fn.reason = "expected a TypeScript number result"

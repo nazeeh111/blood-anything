@@ -63,6 +63,86 @@ class TranslateCLI(unittest.TestCase):
         self.cli("go", "--", "python3", "app.py")
         self.assertEqual(draft.read_text(), "// user changes\n")
 
+    def test_ranked_caller_drafts_its_imported_helper_not_unmeasured_code(self):
+        (self.root / "costs.py").write_text("def price(x): return x + 1\n")
+        (self.root / "app.py").write_text(
+            "from costs import price\n"
+            "def unused(n): return n * n\n"
+            "def total(n):\n"
+            "    s = 0\n"
+            "    for i in range(n): s += price(i)\n"
+            "    return s\n"
+            "if __name__ == '__main__': print(total(50000))\n")
+        args = ["--", "python3", "app.py"]
+        self.cli("go", "--profile-only", *args)
+        self.assertFalse((self.root / ".blood-anything/draft").exists())
+        report = self.cli("go", *args)
+        out = self.root / report["draft"]["directory"]
+        data = json.loads((out / "translation.json").read_bytes())
+        rows = {row["name"]: row for rec in data["files"] for row in rec["functions"]}
+        self.assertEqual(set(rows), {"total", "price"})
+        self.assertEqual(rows["total"]["calls"], ["costs.py:price"])
+        self.assertTrue(rows["total"]["exported"])
+        self.assertFalse(rows["price"]["exported"])
+        repeated = self.cli("go", *args)
+        self.assertTrue(repeated["draft"]["kept"])
+        self.assertIn("verify .blood-anything/draft", (out.parent / "TASK.md").read_text())
+
+    def test_go_refuses_source_drift_before_sealing_the_first_response(self):
+        (self.root / "lib.py").write_text("def price(x): return x + 1\n")
+        (self.root / "app.py").write_text(
+            "import lib\nfrom pathlib import Path\nprint(lib.price(1))\n"
+            "Path('lib.py').write_text('def price(x): return x + 9')\n")
+        failure = self.cli("go", "--", "python3", "app.py", status=2)
+        self.assertIn("changed", failure["reason"])
+        for name in ("first.json", "draft", "plan.json"):
+            self.assertFalse((self.root / ".blood-anything" / name).exists())
+
+    def test_go_detects_complete_command_and_wires_actual_input(self):
+        (self.root / "charge.py").write_text("def fee(x): return x+2\nprint(fee(int(input())))\n")
+        (self.root / "one").write_text("19\n")
+        first = self.cli("go", "--stdin", "one", "--", "python3", "charge.py")
+        self.assertEqual(first["draft"]["kind"], "app")
+        plan = json.loads((self.root / first["plan"]).read_bytes())
+        self.assertEqual(plan["port"]["dir"], ".blood-anything/draft/port")
+        self.assertEqual(plan["cases"], [{"base64": "MTkK"}])
+        self.assertNotIn("evidence", first)
+
+    def test_folder_verification_keeps_edits_and_rejects_stale_sources(self):
+        source = self.root / "maths.py"
+        source.write_text("def double(n): return n + n\n")
+        self.cli("translate", "maths.py", "draft")
+        out = self.root / "draft/port/port.blood"
+        edited = out.read_text() + "// local edit\n"
+        out.write_text(edited)
+        source.write_text("raise RuntimeError('do not run')\n")
+        result = self.cli("verify", "draft", status=2)
+        self.assertIn("stale draft", result["reason"])
+        self.assertFalse((self.root / "draft/caller").exists())
+        self.assertEqual(out.read_text(), edited)
+        source.write_text("def double(n): return n + n\n")
+        result = self.cli("verify", "draft", "--compiler", "./missing", "--count", "3", status=2)
+        self.assertIn("missing", result["reason"])
+        self.assertEqual(out.read_text(), edited)
+        plan = self.root / "draft/blood-anything.json"
+        self.assertEqual(len(json.loads(plan.read_bytes())["cases"][0]["inputs"]), 3)
+        plan.write_text("{}")
+        self.assertIn("plan changed", self.cli("verify", "draft", status=2)["reason"])
+        self.assertEqual(plan.read_text(), "{}")
+
+    def test_bad_batch_does_not_leave_half_a_caller_behind(self):
+        (self.root / "score.mjs").write_text("export function score(n) { return n * 2; }")
+        self.cli("translate", "score.mjs", "draft")
+        cases = self.root / "cases.jsonl"
+        cases.write_text('{"function":"score","inputs":[]}\n')
+        self.assertIn("nonempty", self.cli("verify", "draft", "--cases", cases, status=2)["reason"])
+        self.assertEqual(sorted(p.name for p in (self.root / "draft").iterdir()),
+                         ["port", "translation.json"])
+        cases.write_text('{"function":"score","inputs":[[3]]}\n')
+        failure = self.cli("verify", "draft", "--cases", cases, "--compiler", "./missing", status=2)
+        self.assertIn("missing", failure["reason"])
+        self.assertTrue((self.root / "draft/port.mjs").is_file())
+
     def test_same_name_in_different_modules(self):
         for filename in ("a.py", "b.py"):
             (self.root / filename).write_text("def sum2(a, b): return a+b\n")

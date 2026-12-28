@@ -68,9 +68,10 @@ def _infer(fn, signatures):
     return combine(returns)
 
 
-def resolve_results(functions: list[Function]) -> None:
+def resolve_results(functions: list[Function], *, imported: dict[str, str] | None = None) -> None:
     """Fill unannotated results in place and refuse functions without a scalar result."""
-    signatures = {fn.name: fn.result for fn in functions}
+    signatures = dict(imported or {})
+    signatures.update((fn.name, fn.result) for fn in functions)
     untyped = {fn.name: fn for fn in functions if not fn.result and not fn.reason}
     callers = defaultdict(set)
     for fn in untyped.values():

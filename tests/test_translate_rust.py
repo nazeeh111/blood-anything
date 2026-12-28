@@ -7,6 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.core import Problem
+from blood_anything.translate_emit import emit
 from blood_anything.translate_rust import parse
 
 
@@ -113,6 +114,102 @@ return sum""")
                 }}""")
                 self.assertBody(fn, "n = 0\nfor b in data:\n    n += i32(b)\nreturn n")
 
+    def test_byte_iterator_mapping_and_explicit_widening(self):
+        for source in ("xs.iter().map(|&n| n as u32).sum()",
+                       "xs.into_iter().map(|n| u32::from(*n)).sum::<u32>()",
+                       "xs.iter().copied().map(u32::from).sum()",
+                       "xs.iter().cloned().map(|n| { n as u32 }).sum()"):
+            with self.subTest(source=source):
+                fn = self.one(f"pub fn weight(xs: &[u8]) -> u32 {{ {source} }}")
+                self.assertBody(fn, """total_1: u32 = 0
+for item_1 in xs:
+    total_1 += u32(item_1)
+return total_1""")
+                code = emit(fn, {}, {"weight": "weight"}, "rust")
+                self.assertIn("let v_total_1: u32 = 0u32", code)
+                self.assertEqual(code.count("for byte in v_xs"), 1)
+                self.assertIn("(v_item_1).to_u32()", code)
+
+    def test_iter_filters_apply_in_order_in_one_loop(self):
+        fn = self.one(r"""pub fn accepted(xs: &[u8]) -> usize {
+            xs.iter()
+              .filter(|x| **x != b'\n')
+              .copied()
+              .filter(|n| *n > 2u8)
+              .count() as usize
+        }""")
+        self.assertBody(fn, """total_1: u64 = 0
+for item_1 in xs:
+    if not item_1 != 10: continue
+    if not item_1 > 2: continue
+    total_1 += 1
+return u64(total_1)""")
+        code = emit(fn, {}, {"accepted": "accepted"}, "rust")
+        self.assertEqual(code.count("for byte in v_xs"), 1)
+        self.assertEqual(code.count("continue"), 2)
+        self.assertLess(code.index("!= 10i32"), code.index("> 2i32"))
+        self.assertLess(code.index("> 2i32"), code.index("+ 1u64"))
+        count = self.one("fn count(xs: &[u8]) -> usize { xs.iter().count() }")
+        self.assertBody(count, "return len(xs)")
+
+    def test_byte_masks_and_ascii_ranges(self):
+        fn = self.one(r"""fn letters(data: &[u8]) -> usize {
+            data.iter().filter(|&&b| b & 0x80u8 == 0).filter(|&&b|
+                match b { b'a'..=b'z' | b'A'..=b'Z' => true, _ => false }
+            ).count()
+        }""")
+        code = emit(fn, {}, {"letters": "letters"}, "rust")
+        self.assertEqual(code.count("for byte in v_data"), 1)
+        for text in ("& 128i32", ">= 97i32", "<= 122i32", ">= 65i32", "<= 90i32"):
+            self.assertIn(text, code)
+
+    def test_fold_preserves_initial_value_captures_and_shadowing(self):
+        fn = self.one("""fn cost(data: &[u8], total_1: i64, item_1: i64) -> i64 {
+            let base = data.iter().filter(|&&b| b > 0).map(|&b| i64::from(b) + total_1).sum();
+            data.iter().fold(base, |total_1, &b| total_1 + b as i64 + item_1)
+        }""")
+        code = emit(fn, {}, {"cost": "cost"}, "rust")
+        self.assertIn("let v_total_3: i64 = v_base", code)
+        self.assertIn("(v_item_2).to_i64() + v_total_1", code)
+        self.assertIn("(v_total_3 + (v_item_3).to_i64()) + v_item_1", code)
+        self.assertEqual(code.count("for byte"), 2)
+        fn = self.one("""fn total(xs: &[u8]) -> u64 {
+            xs.iter().fold(0, |acc, n| acc + *n as u64)
+        }""")
+        self.assertIn("let v_total_1: u64 = 0u64", emit(fn, {}, {"total": "total"}, "rust"))
+
+    def test_boolean_reductions_stop_early_and_preserve_empty_result(self):
+        for method, initial in (("any", "false"), ("all", "true")):
+            fn = self.one(f"""fn check(data: &[u8], skip: bool) -> bool {{
+                if skip {{ return false; }}
+                data.iter().{method}(|&b| b == b' ')
+            }}""")
+            code = emit(fn, {}, {"check": "check"}, "rust")
+            self.assertLess(code.index("return false"), code.index(f"bool = {initial}"))
+            self.assertIn("!(v_item_1 == 32i32)" if method == "all" else "if (v_item_1 == 32i32)", code)
+            self.assertIn("break", code)
+            self.assertIn("return v_total_1", code)
+
+    def test_unsupported_byte_pipelines_are_refused_locally(self):
+        for expr in ("xs.iter().map(|n| n as u32).sum()",
+                     "xs.iter().map(|&n| (n + 1) as u32).sum()",
+                     "xs.iter().map(|&n| !n as u32).sum()",
+                     "xs.iter().map(|&n| n as u32).sum::<u64>()",
+                     "xs.iter().copied().sum()",
+                     "xs.iter().copied().copied().count()",
+                     "xs.iter().filter(|b| *b == 2).count()",
+                     "xs.iter().filter(|&&b| b == 256u8).count()",
+                     "xs.iter().fold(0u32, |s, &n| { s += n as u32; s })",
+                     "false && xs.iter().any(|&n| n == 0)",
+                     "xs.iter().map(|&x| x as u32).collect()",
+                     "let n = xs.iter().map(|&x| x as u32).sum(); n + x"):
+            with self.subTest(expr=expr):
+                bad, ok = parse(f"""fn bad(xs: &[u8]) -> u32 {{ {expr} }}
+                                    fn ok() -> u32 {{ 12 }}""", "lib.rs")
+                self.assertTrue(bad.reason)
+                self.assertEqual(bad.body, [])
+                self.assertBody(ok, "return 12")
+
     def test_typed_literals_boolean_and_conditional_initializers(self):
         fn = self.one("""fn weight(x: i32, active: bool) -> f64 {
             let k = if !active || x < 0 { 0.25 } else { 1.0 };
@@ -134,6 +231,135 @@ return sum""")
         self.assertIsNone(fn.body[0].value.kind)  # Inferred by the emitter from the return.
         fixed = self.one("fn fixed() -> u64 { let n = 2u32; n as u64 }")
         self.assertEqual(fixed.body[0].value.kind, "u32")
+
+    def test_match_month_lengths_and_boolean_exhaustiveness(self):
+        fn = self.one("""pub fn days(month: u32, leap: bool) -> u32 {
+            match month {
+                2 => match leap { true => 29, false => 28 },
+                4 | 6 | 9 | 11 => { 30 }
+                1..=12 => 31,
+                _ => 0,
+            }
+        }""")
+        self.assertBody(fn, """return ((29 if leap == True else 28) if month == 2 else
+            30 if month == 4 or month == 6 or month == 9 or month == 11 else
+            31 if month >= 1 and month <= 12 else 0)""")
+        code = emit(fn, {}, {"days": "days"}, "rust")
+        self.assertIn("v_month <= 12u32", code)
+        self.assertIn("v_leap == true", code)
+
+    def test_match_computed_subject_is_evaluated_once_in_place(self):
+        rank, bucket = parse("""
+            pub fn rank(x: i32, __1: i32) -> i32 {
+                if x == 0 { return __1; }
+                let n = match bucket(x) {
+                    ..0 => 1, 0..5 | 8..=10 => 2, 20.. => 3, _ => 4
+                };
+                n + 1
+            }
+            fn bucket(x: i32) -> i32 { 100 / x }
+        """, "lib.rs")
+        self.assertBody(rank, """if x == 0:
+    return __1
+__2 = bucket(x)
+n = (1 if __2 < 0 else 2 if (__2 >= 0 and __2 < 5) or (__2 >= 8 and __2 <= 10)
+     else 3 if __2 >= 20 else 4)
+return n + 1""")
+        code = emit(rank, {"bucket": bucket}, {"rank": "rank", "bucket": "bucket"}, "rust")
+        self.assertEqual(code.count("bucket("), 1)
+        self.assertLess(code.index("return v___1"), code.index("bucket("))
+
+    def test_match_byte_categories_and_forward_constants(self):
+        count, other = parse("""
+            pub mod ascii {
+                pub fn count(data: &[u8]) -> u32 {
+                    let mut n = 0;
+                    for &b in data {
+                        n += match b { ZERO..=NINE | super::SPACE => POINTS, _ => 0 };
+                    }
+                    n
+                }
+                const ZERO: u8 = 48;
+                pub const NINE: u8 = 0x39u8;
+                pub const POINTS: u32 = 2;
+            }
+            const SPACE: u8 = 32;
+            const POINTS: u32 = 17;
+            pub const fn other() -> u32 { POINTS + ascii::POINTS }
+        """, "lib.rs")
+        self.assertFalse(count.reason)
+        self.assertFalse(other.reason)
+        code = emit(count, {}, {count.name: "count"}, "rust")
+        for expected in (">= 48i32", "<= 57i32", "== 32i32", "2u32"):
+            self.assertIn(expected, code)
+        self.assertEqual(other.body[0].value.left.value, 17)
+        self.assertEqual(other.body[0].value.left.kind, "u32")
+        self.assertEqual(other.body[0].value.right.value, 2)
+
+    def test_match_signed_boundaries_and_byte_reads(self):
+        fn = self.one("""pub fn category(data: &[u8]) -> i32 {
+            match data[0] { 0x00u8 => 0, 0x80..=0xff => 2, _ => 1 }
+        }""")
+        self.assertEqual(sum(isinstance(n, ast.Subscript) for n in ast.walk(ast.Module(fn.body, []))), 1)
+        signed = self.one("""pub fn sign(x: i32) -> i32 {
+            match x { -2147483648..=-1 => NEGATIVE, 0 => 0, _ => 1 }
+        }
+        const NEGATIVE: i32 = -1;""")
+        code = emit(signed, {}, {signed.name: "sign"}, "rust")
+        self.assertIn("std.i32.MIN", code)
+        self.assertIn("v_x <= -1i32", code)
+
+    def test_match_narrow_arithmetic_and_typed_helpers(self):
+        for subject in ("!data[0]", "data[0] << 1", "data[0] + 1"):
+            with self.subTest(subject=subject):
+                bad, = parse(f"""fn bad(data: &[u8]) -> bool {{
+                    match {subject} {{ 0 => false, _ => true }}
+                }}""", "lib.rs")
+                self.assertIn("widen", bad.reason)
+        classify, size = parse("""
+            const EMPTY: usize = 0;
+            fn classify(data: &[u8]) -> bool {
+                match size(data) { EMPTY => false, _ => true }
+            }
+            fn size(data: &[u8]) -> usize { data.len() }
+        """, "lib.rs")
+        self.assertFalse(classify.reason)
+        code = emit(classify, {"size": size}, {"classify": "classify", "size": "size"}, "rust")
+        self.assertIn("== 0u64", code)
+
+    def test_match_refuses_unsupported_patterns_and_effects_locally(self):
+        for arm in ("value => 0, _ => 1", "0 if x < 0 => 1, _ => 2", "1 | _ => 1",
+                    "1 => 1", "_ => 0, 1 => 1", "0 => { x = 4; x }, _ => 2",
+                    "0 => { report!(); 1 }, _ => 2", "1 + 2 => 1, _ => 0",
+                    "1..1 => 1, _ => 0", "4..=2 => 1, _ => 0", "1.0 => 1, _ => 0",
+                    "true => 1, _ => 0", "1u32 => 1, _ => 0", "2147483648 => 1, _ => 0"):
+            with self.subTest(arm=arm):
+                bad, good = parse(f"""fn bad(mut x:i32)->i32 {{ match x {{ {arm} }} }}
+                    fn ok() -> i32 {{ 7 }}""", "lib.rs")
+                self.assertTrue(bad.reason)
+                self.assertEqual(bad.body, [])
+                self.assertBody(good, "return 7")
+        for expr in ("match f { 1 => true, _ => false }", "match b { true => false }",
+                     "match b { false..=true => true, _ => false }",
+                     "b && match data[0] { 1 => true, _ => false }",
+                     "match data[0] { 256 => true, _ => false }"):
+            with self.subTest(expr=expr):
+                bad, = parse(f"fn bad(f:f64,b:bool,data:&[u8])->bool {{ {expr} }}", "lib.rs")
+                self.assertTrue(bad.reason)
+
+    def test_ambiguous_or_computed_constants_stay_unresolved(self):
+        for declaration in ("#[cfg(test)] const K: i32 = 4;", "const K: i32 = 1 + 3;",
+                            "const K: i32 = 4; const K: i32 = 5;", "const K: u32 = -1;",
+                            "const K: i32 = generate!();", "const K: i32 = 1u32;"):
+            with self.subTest(declaration=declaration):
+                value, pattern, good = parse(declaration + """
+                    fn value() -> i32 { K }
+                    fn pattern(x:i32) -> bool { match x { K => true, _ => false } }
+                    fn good() -> i32 { 1 }
+                """, "lib.rs")
+                self.assertTrue(value.reason)
+                self.assertTrue(pattern.reason)
+                self.assertBody(good, "return 1")
 
     def test_narrow_results_are_only_widened_when_proven_safe(self):
         for kind, lower, upper in (("i8", -128, 127), ("i16", -32768, 32767),
