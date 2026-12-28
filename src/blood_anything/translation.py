@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from typing import NamedTuple
+
+
+class Value(NamedTuple):
+    code: str
+    kind: str
 
 
 @dataclass

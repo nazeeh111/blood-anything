@@ -5,7 +5,8 @@
 ## Start
 
 - [Automatic translation](docs/translation.md) — Translate a file, directory or Cargo workspace. Inspect emitted functions and skips.
-- [Standalone commands](docs/translation.md#translate-a-python-command) — Python commands that read and print one integer.
+- [Standalone commands](docs/translation.md#translate-a-python-command) — Python commands with zero or more integer input lines and one integer result.
+- [Python Unicode example](docs/translation.md#translate-unicode-text) — Translate two unmodified edit-distance algorithms and call them on text.
 - [Python API](docs/translation.md#call-a-verified-port-from-python) — Switch between Python, shadow and native execution.
 - [Node API](docs/translation.md#call-from-node) — Load verified JavaScript and TypeScript exports with native or WebAssembly targets.
 - [README](README.md) — Install, run a first port and check the tested scope.
@@ -19,7 +20,8 @@
 
 ## Verify
 
-- [Translation results](docs/evidence.md#automatic-translation-of-upstream-functions) — Reproduce 2,838 comparisons per target from six upstream projects. [Five projects](evidence/translated.json) and [Go](evidence/go-stdlib.json).
+- [Translation results](docs/evidence.md#automatic-translation-of-upstream-functions) — Reproduce 4,886 calls per target from seven upstream projects. [Five projects](evidence/translated.json), [Go](evidence/go-stdlib.json) and [Unicode edit distance](evidence/unicode.json).
+- [Automatic app migration](docs/evidence.md#a-whole-command-generated-by-go) — Translate a whole 150,000-call Python workload, verify it and measure startup.
 - [Hosted benchmarks](docs/evidence.md#hosted-results) — Linux and macOS timing ranges, crossover and rejection.
 - [Evidence](docs/evidence.md) — Raw measurements, uncertainty, pinned upstream tests and reproduction commands.
 - [Raw timing pairs](evidence/repeat.json) — Original and candidate nanoseconds from 462 hosted trials.

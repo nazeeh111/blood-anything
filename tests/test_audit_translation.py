@@ -15,7 +15,8 @@ class TranslationAudit(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             audit.audit_translations()
-        self.assertIn("10 exports · 1685 recomputed answers", output.getvalue())
+        for count, total in ((10, 1685), (5, 1153), (2, 2048)):
+            self.assertIn(f"{count} exports · {total} recomputed answers", output.getvalue())
 
     def test_reject_tampered_evidence(self):
         read = audit.document

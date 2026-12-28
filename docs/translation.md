@@ -154,6 +154,27 @@ CLI shadow mode runs both implementations and returns the original answer.
 Use it only for pure library calls. A discrepancy disables the port until
 verification passes again. Switch back with `--mode original`, the default.
 
+## Translate Unicode text
+
+From a checkout with the CLI installed, translate two real functions from
+[TheAlgorithms/Python](../examples/distance/upstream/levenshtein_distance.py).
+They compute edit distance with nested loops and local lists.
+
+```sh
+blood-anything translate examples/distance/upstream/levenshtein_distance.py text-port \
+  -f levenshtein_distance -f levenshtein_distance_optimized --strict
+blood-anything verify text-port --target both
+printf '%s' '{"function":"levenshtein_distance","inputs":[["kitten","sitting"],["a🦀b","ab"],["café","café"]]}' |
+  blood-anything run --plan text-port/blood-anything.json --mode blood --target wasm
+```
+
+Expect `[3,1,2]`. The last pair compares a single precomposed é with an e and a
+combining accent. Python compares Unicode code points, so the caller sends
+read-only UTF-32LE bytes to Blood. There’s no normalization or byte order mark.
+Python and JSON callers still pass strings. The raw ABI expects a byte slice.
+The [replay](evidence.md#automatic-unicode-edit-distance) checks 1,024 pairs
+per function against both targets and an independent algorithm.
+
 ## Call a verified port from Python
 
 With the [Python package](install.md#install-a-local-package) available, load
@@ -171,8 +192,8 @@ native = load_port(plan, mode="blood")
 original = load_port(plan)
 ```
 
-Each load runs the source module once. Use pure functions and immutable
-`bytes`. Shadow and Blood modes audit the verified native build at load time.
+Each load runs the source module once. Use pure functions with scalar
+values, strings or immutable `bytes`. Shadow and Blood modes audit the verified native build at load time.
 Reload after changes. Shadow returns the Python result and sends differences
 or native errors to your callback. Keep the callback nonthrowing. The default
 mode runs Python with just the plan, spec and original source.
@@ -212,13 +233,19 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 
 | Language | Useful inputs | Examples outside the subset |
 | --- | --- | --- |
-| Python | `int` and untyped parameters default to `i32`, `float`, `bytes` | Decorators, default arguments, list comprehensions |
+| Python | `int` and untyped parameters default to `i32`, plus `float`, `bool`, `bytes`, `str` | Decorators, default arguments, list comprehensions |
 | JavaScript | Named exports, integer parameters, byte loops | Async functions, dynamic property calls |
 | TypeScript | `number` parameters use `i32`, `boolean`, `Uint8Array` | Union parameters, generic functions |
 | Go | `int` uses `i64`, `[]byte`, `range` | Maps, multiple return values |
 | Rust | Fixed-width numbers, `&[u8]` iterators, [scalar matches](languages.md#rust-to-blood) | Generic functions, mutable slices |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |
 | C++ | Free functions, fixed-width scalars, guarded reads from const byte slices | Overloads, default arguments |
+
+Python text supports length, iteration, indexing, `enumerate`, character
+comparisons and `ord`. Local integer lists support indexing, assignment,
+`append` and simple construction with literals, repetition and `list(range(n))`.
+Keep lists local. An inner loop can transfer a fresh row to an outer list,
+but sharing a mutable list across names or callers is unsupported.
 
 The byte input examples show Python `sum` with a filtered integer generator,
 JavaScript and TypeScript `Uint8Array.reduce`, Rust `map`, `filter`, `count`

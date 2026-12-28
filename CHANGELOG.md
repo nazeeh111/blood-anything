@@ -6,6 +6,7 @@
 - Replay a shared native and Wasm build through generated callers and report unsupported functions.
 - Draft a measured function and its helpers on the first `go` run. Check the edited draft with `verify DIRECTORY`.
 - Translate Python integer commands into native and WASI programs. Load verified libraries in Python and Node.
+- Translate Python code-point loops and local integer lists, tested on both Levenshtein implementations from TheAlgorithms/Python.
 - Track imported helpers and compiler-reported local headers. Preserve the failing function during batch reduction.
 - Profile Python and Node workloads and rank individual functions and caller groups.
 - Compare byte or JSON behavior, including application errors, explicit mutations and declared file effects.

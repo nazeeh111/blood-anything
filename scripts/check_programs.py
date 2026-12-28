@@ -128,6 +128,10 @@ def workload(root):
     proof = run_json(project, env, "audit")
     if proof != second["evidence"]:
         raise ValueError("automatic workload evidence changed")
+    generated = project / first["draft"]["directory"] / "port"
+    for name in ("package.blood", "port.blood"):
+        if (generated / name).read_bytes() != (source.parent / "standalone" / name).read_bytes():
+            raise ValueError(f"published generated {name} changed, recheck the source and timings")
     bucket, = proof["benchmark"]["results"]["native"]["buckets"]
     report = dict(platform=proof["platform"][:2], python=proof["python"],
                   compiler=proof["build"]["compiler"], source=proof["original"]["sources"]["tasks.py"],

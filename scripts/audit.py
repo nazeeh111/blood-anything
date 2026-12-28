@@ -189,8 +189,10 @@ def audit_translations():
     """Share only the input generator. Recompute answers without running upstream or Blood."""
     if __package__:
         from .verify_translations import inputs, go_inputs
+        from . import verify_distance as text
     else:
         from verify_translations import inputs, go_inputs
+        import verify_distance as text
 
     def isleap(year):
         return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
@@ -242,6 +244,15 @@ def audit_translations():
         "sqDiff": ("image/color/color.go", lambda x, y: abs(x-y) ** 2 // 4),
     }
     audit_exports(go, go_inputs(), go_refs)
+    source = text.SOURCE
+    original = sha(source.read_bytes())
+    check(original == text.SOURCE_SHA256, "upstream distance source drift")
+    unicode_rows = text.inputs()
+    check(len(set(map(tuple, unicode_rows))) == len(unicode_rows) == 1024, "Unicode input coverage")
+    audit_exports(document(EVIDENCE / "unicode.json"),
+                  {name: unicode_rows for name in text.FUNCTIONS},
+                  {name: (source.name, text.distance) for name in text.FUNCTIONS},
+                  {source.name: {"sha256": original}})
 
 
 def audit_exports(data, batches, references, manifest=None, helpers=0):
@@ -273,6 +284,34 @@ def audit_exports(data, batches, references, manifest=None, helpers=0):
         for field, value in expected.items():
             check(identity(recorded[field]) == identity(value), f"{name} translation {field}")
     print(f"Translations      {len(batches)} exports · {total} recomputed answers · native and Wasm call counts")
+
+
+def audit_application():
+    """Recompute the paired decision for the generated standalone command."""
+    data = document(EVIDENCE / "application.json")
+    base = ROOT / "examples/boundary"
+    check(data["workload"] == "examples/boundary/tasks.py" and
+          data["method"] == "paired-fresh-process-v1", "unexpected application experiment")
+    check(data["pairs"] == ["python_wall_ns", "python_max_rss_bytes", "native_wall_ns",
+                            "native_max_rss_bytes"], "unknown application measurements")
+    expected = f"{sum((2 * i) % 1777 for i in range(150000))}\n"
+    platforms = {"Linux": ["linux", "x86_64"], "macOS": ["darwin", "arm64"]}
+    check(set(data["hosts"]) == set(platforms), "missing application host")
+    for host, row in data["hosts"].items():
+        check(row["platform"] == platforms[host] and row["output"] == expected,
+              f"{host} application output changed")
+        hashes(base, {"tasks.py": row["source"]})
+        check(set(row["generated"]) == {"package.blood", "port.blood"}, "incomplete generated app")
+        hashes(base / "standalone", row["generated"])
+        pairs = row["pairs"]
+        check(len(pairs) == 11 and all(len(p) == 4 and all(type(v) is int and v > 0 for v in p)
+                                       for p in pairs), "invalid standalone measurements")
+        ratios = [p[0] / p[2] for p in pairs]
+        low, high = interval(ratios)
+        decision = "migrate" if low > 1.1 else "keep" if high <= 1.1 else "inconclusive"
+        check(row["speedup"] == median(ratios) and row["interval"] == [low, high]
+              and row["decision"] == decision, f"inconsistent {host} application decision")
+        print(f"{host:16} standalone · {len(pairs)} pairs · {median(ratios):.2f}x · {decision}")
 
 
 def audit_boundary(saved, table):
@@ -349,6 +388,7 @@ if __name__ == "__main__":
         audit_pixelmatch()
         audit_compilers()
         audit_translations()
+        audit_application()
         if args.directory:
             if (args.directory / "group.json").is_file():
                 audit_boundary(args.directory, table)

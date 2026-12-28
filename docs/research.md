@@ -55,8 +55,8 @@ We have not repeated that workspace experiment.
 ## How much Python translated?
 
 In a [CPython 3.14.7 scan](../evidence/stdlib.json) on macOS arm64, the CLI read
-152 standard-library files containing 1,603 top-level functions. It emitted **53**
-bodies, including 32 from `operator.py`, and declined 1,550. Blood 0.0.25 accepted
+152 standard-library files containing 1,603 top-level functions. It emitted **54**
+bodies, including 32 from `operator.py`, and declined 1,549. Blood 0.0.25 accepted
 the generated package. This scan includes private functions, excludes classes
 and subpackages, and tests no runtime behavior.
 

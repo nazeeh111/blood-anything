@@ -206,7 +206,9 @@ def imported(x): return min(x, 2)
             "def f(data: bytes): data[0] = 1; return 1",
             "def f(*args): return 1",
             "def f(*, n): return n",
-            "def f(x: str): return len(x)",
+            "def f(x: str) -> str: return x",
+            "def f(x: str): return x",
+            "def f(x: str): return x[0]",
             "def f(x): return x ** 2",
             "def f(x): return abs(x=x)",
             "def f(x): return obj.method(x)",
@@ -223,6 +225,102 @@ def imported(x): return min(x, 2)
                 [fn] = parse(source, "unsupported.py")
                 self.assertTrue(fn.reason)
                 self.assertEqual(fn.body, [])
+
+    def test_unicode_iterations_and_character_literals(self):
+        source = """
+def size(text: 'str'): return len(text)
+def unicode_total(s: str) -> int:
+    total = 0
+    for c in s:
+        total += ord(c)
+    return total
+def score(text: str) -> int:
+    total = 0
+    for i, c in enumerate(text):
+        if 'a' <= c <= 'z' or c == '💧':
+            total += (i + 1) * ord(c)
+    return total
+"""
+        functions = parse(source, "text.py")
+        ir = normalized(functions)
+        self.assertEqual(functions[0].params, [("text", "str")])
+        loop = functions[2].body[1]
+        self.assertEqual([v.id for v in loop.target.elts], ["i", "c"])
+        self.assertEqual(loop.iter.func.id, "enumerate")
+        self.assertTrue(loop.iter.func.builtin)
+        for text in ("", "a", "e\u0301", "\0a💧z", "文é💧b", "a\U0010ffffz"):
+            self.assertEqual(ir["size"](text), len(text))
+            self.assertEqual(ir["unicode_total"](text), sum(map(ord, text)))
+            expected = sum(i * ord(c) for i, c in enumerate(text, 1) if "a" <= c <= "z" or c == "💧")
+            self.assertEqual(ir["score"](text), expected)
+
+    def test_local_vector_construction_and_updates(self):
+        source = """
+def build(n: int) -> int:
+    values = list(range(n))
+    empty = []
+    empty.append(n)
+    zeros = [0] * n
+    row = [3, 4] + [1] * n
+    for j in range(n):
+        zeros[j] = values[j] + 1
+        row[j + 2] = zeros[j] * empty[0]
+    return row[-1]
+"""
+        [fn] = parse(source, "rows.py")
+        ir = normalized([fn])
+        self.assertTrue(fn.body[0].value.func.builtin)
+        self.assertTrue(fn.body[0].value.args[0].func.builtin)
+        self.assertIsInstance(fn.body[2].value.func, ast.Attribute)
+        for n in range(16):
+            self.assertEqual(ir["build"](n), n * n if n else 4)
+
+    def test_upstream_levenshtein_variants(self):
+        path = ROOT / "examples/distance/upstream/levenshtein_distance.py"
+        source = path.read_text()
+        first, second, benchmark = parse(source, path.name)
+        self.assertTrue(benchmark.reason, "a callable benchmark is outside the scalar subset")
+        ir = normalized([first, second])
+        for fn in (first, second):
+            self.assertEqual([kind for _, kind in fn.params], ["str", "str"])
+            for a, b, distance in (("book", "back", 2), ("", "💧", 1), ("💧", "", 1), ("", "", 0),
+                                   ("kitten", "sitting", 3), ("a💧z", "a水z", 1), ("é", "e\u0301", 2)):
+                self.assertEqual(ir[fn.name](a, b), distance)
+
+    def test_sequence_refusals_stay_local(self):
+        for body in (
+            "return ord('')", "return ord('ab')", r"return ord('\ud800')",
+            "return text[0] == 'ab'", "return ord(a=1)", "return ord()",
+            "for c in enumerate(text): pass", "for i, i in enumerate(text): pass",
+            "for i, c in enumerate(text, 1): pass", "for i, c in enumerate(text[:]): pass",
+            "for i, *c in enumerate(text): pass", "for a, b in text: pass",
+            "text[0] = 1", "data.append(1)", "n = [1]", "x = [0, 1] * n",
+            "x = [1] + [2]", "x = list(range(1, n))", "x = [0]; x.append(1, 2)",
+            "x = [1.5]", "x = [0]; x.append(False)", "x = [0]; x[0] = 1.25",
+            "x = [0]; return x",
+            "x = [0]; x.extend(data)", "x = [0]; return x.append(1)",
+            "x = [0]; x[:] = 1", "x = [0]; x[0] += 1", "x = [0]; x.append(x.pop())",
+        ):
+            with self.subTest(body=body):
+                src = f"def bad(text: str, data: bytes, n: int) -> int:\n {body}\n return n\n"
+                bad, good = parse(src + "def good(n): return n + 1\n", "bad.py")
+                self.assertTrue(bad.reason)
+                self.assertFalse(bad.body)
+                self.assertFalse(good.reason)
+
+    def test_sequence_builtins_must_not_be_shadowed(self):
+        for name, use in (
+            ("list", "xs = list(range(n))"), ("range", "xs = list(range(n))"),
+            ("ord", "return ord(text[0])"), ("enumerate", "for i, c in enumerate(text): pass")
+        ):
+            for scope in ("module", "local"):
+                binding = f"{name} = 0\n"
+                prefix = binding if scope == "module" else ""
+                suffix = "" if scope == "module" else " " + binding
+                with self.subTest(name=name, scope=scope):
+                    src = prefix + f"def bad(text: str, n: int) -> int:\n {use}\n" + suffix + " return 1\n"
+                    [fn] = parse(src, "shadow.py")
+                    self.assertIn(f"shadowed {name}", fn.reason)
 
     def test_sum_reductions(self):
         source = """

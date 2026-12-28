@@ -5,15 +5,15 @@ import ast
 import math
 import re
 from textwrap import indent
-from typing import NamedTuple
 
 from .core import Problem, require
-from .translation import Function
+from .translation import Function, Value
+from .translate_vectors import vector_statement
 
 INT = {"i32", "u32", "i64", "u64"}
 NUMBER = INT | {"f64"}
 SCALAR = NUMBER | {"bool"}
-TYPES = {**{t: t for t in SCALAR}, "bytes": "[u8]"}
+TYPES = {**{t: t for t in SCALAR}, "bytes": "[u8]", "str": "[u8]"}
 C = {"c", "cpp"}
 DYNAMIC = {"python", "javascript", "typescript"}
 BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "/",
@@ -22,11 +22,6 @@ BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv:
 COMPARE = {ast.Lt: "<", ast.LtE: "<=", ast.Eq: "==", ast.NotEq: "!=",
            ast.Gt: ">", ast.GtE: ">="}
 WRAPPING = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}
-
-
-class Value(NamedTuple):
-    code: str
-    kind: str
 
 
 def block(lines):
@@ -98,6 +93,8 @@ class Emitter:
         self.env = {}            # names definitely initialized on this path
         self.storage = {}        # Python locals first assigned in a branch
         self.prelude = []
+        self.positions = set()  # immutable enumeration indices
+        self.vectors = {}  # declaration depth of non-escaping Python integer lists
         self.loops = self.depth = 0
 
     def fresh(self, stem):
@@ -128,11 +125,14 @@ class Emitter:
             var = self.fresh("v_" + name)
             arg = var
             if name in written:
-                require(kind != "bytes", f"bytes parameter {name!r} is read-only")
+                require(kind not in ("bytes", "str"), f"{kind} parameter {name!r} is read-only")
                 arg = self.fresh("arg_" + name)
                 self.prelude.append(f"let {var} = {arg}")
             params.append(f"{arg}: {TYPES[kind]}")
             self.env[name] = Value(var, kind)
+            if kind == "str":
+                self.prelude += [f"// {var} contains Python code points in UTF-32LE.",
+                                 f"assert({var}.len() % 4 == 0)"]
         body, stopped = self.statements(fn.body)
         require(stopped, "a value must be returned on every path")
         signature = f"pub fn {self.target(fn.name)}({', '.join(params)}) -> {fn.result}"
@@ -143,7 +143,9 @@ class Emitter:
         if isinstance(node, ast.Name) and node.id in self.env:
             return self.env[node.id].kind
         if isinstance(node, ast.Constant):
-            return node.kind or {float: "f64", bool: "bool"}.get(type(node.value))
+            return node.kind or {float: "f64", bool: "bool", str: "char"}.get(type(node.value))
+        if self.lang == "python" and isinstance(node, ast.Subscript):
+            return {"list": "i32", "str": "char"}.get(self.hint(node.value))
         if isinstance(node, (ast.Compare, ast.BoolOp)):
             return "bool"
         if isinstance(node, ast.UnaryOp):
@@ -155,7 +157,7 @@ class Emitter:
                 return "f64"
             if isinstance(node.op, (ast.LShift, ast.RShift)):
                 return self.hint(node.left)
-            return self.common([node.left, node.right])
+            return self.common([node.left, node.right], adding=isinstance(node.op, ast.Add))
         if isinstance(node, ast.IfExp):
             return self.common([node.body, node.orelse])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -164,14 +166,20 @@ class Emitter:
                 return self.symbols[name].result
             if name in SCALAR:
                 return name
+            if name == "ord" and self.lang == "python":
+                return "i32"
             if name in ("abs", "min", "max"):
                 return self.common(node.args)
             if name == "len" and self.lang == "rust":
                 return "u64"
         return None
 
-    def common(self, nodes, expected=None):
+    def common(self, nodes, expected=None, *, adding=False):
         hints = {self.hint(n) for n in nodes} - {None}
+        if self.lang == "python" and adding and "bool" in hints:
+            hints.remove("bool")
+            if not hints:
+                return self.default
         if len(hints) == 1:
             return hints.pop()
         if not hints:
@@ -195,6 +203,8 @@ class Emitter:
             require(node.id in self.env, f"unknown or possibly uninitialized local {node.id!r}")
             return self.env[node.id]
         if isinstance(node, ast.Constant):
+            if self.lang == "python" and isinstance(node.value, str) and len(node.value) == 1:
+                return Value(integer(ord(node.value), "i32"), "char")
             if type(node.value) is bool:
                 return Value(str(node.value).lower(), "bool")
             if type(node.value) in (int, float):
@@ -241,26 +251,52 @@ class Emitter:
         if isinstance(node, ast.Call):
             return self.call(node, expected)
         if isinstance(node, ast.Subscript):
-            data = self.expr(node.value, "bytes").code
-            index = self.expr(node.slice)
-            require(index.kind in INT, "byte index must be an integer")
-            offset = convert(index, "u64").code
-            if self.lang == "python" and index.kind.startswith("i"):
-                # Python counts negative indices from the end. Evaluate the index once.
-                ix = self.fresh("index")
-                body = block([f"let {ix} = {convert(index, 'i64').code}",
-                              f"if {ix} < 0 {{ ({data}.len().to_i64() + {ix}).to_u64() }} "
-                              f"else {{ {ix}.to_u64() }}"])
-                offset = f"({body})"
+            data, seq = self.expr(node.value)
+            require(seq in ("bytes", "str", "list"), "expected a byte or text sequence or a local list")
+            offset = self.offset(node.slice, self.length(data, seq))
+            if seq == "str":
+                return self.character(data, offset)
+            if seq == "list":
+                return Value(f"{data}[{offset}]", "i32")
             kind = expected if expected in NUMBER else self.default
             return Value(f"{data}[{offset}].to_{kind}()", kind)
         raise Problem(f"unsupported expression {type(node).__name__}")
+
+    @staticmethod
+    def length(data, kind):
+        return f"({data}.len() / 4u64)" if kind == "str" else f"{data}.len()"
+
+    @staticmethod
+    def character(data, index):
+        return Value(f"std.bytes.load_u32_le({data}, {index} * 4u64).to_i32()", "char")
+
+    def nonnegative(self, node):
+        if isinstance(node, ast.Name):
+            return node.id in self.env and self.env[node.id].code in self.positions
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self.nonnegative(node.left) and self.nonnegative(node.right)
+        n = literal_int(node)
+        return n is not None and n >= 0
+
+    def offset(self, node, length):
+        index = self.expr(node)
+        require(index.kind in INT, "index must be an integer")
+        if self.lang == "python" and index.kind.startswith("i") and not self.nonnegative(node):
+            # Negative indices count from the end. Evaluate dynamic expressions once.
+            if literal_int(node) == -1:
+                return f"({length} - 1u64)"
+            ix = self.fresh("index")
+            body = block([f"let {ix} = {convert(index, 'i64').code}",
+                          f"if {ix} < 0 {{ ({length}.to_i64() + {ix}).to_u64() }} "
+                          f"else {{ {ix}.to_u64() }}"])
+            return f"({body})"
+        return convert(index, "u64").code
 
     def condition(self, node):
         if isinstance(node, ast.BoolOp):
             return self.logical(node, test=True)
         value = self.expr(node)
-        if value.kind == "bytes" and self.lang == "python":
+        if value.kind in ("bytes", "str", "list") and self.lang == "python":
             return f"({value.code}.len() != 0)"
         require(value.kind == "bool" or self.lang in C | DYNAMIC, "expected a boolean condition")
         return convert(value, "bool").code
@@ -274,7 +310,7 @@ class Emitter:
     def compare(self, node):
         args = [node.left, *node.comparators]
         kind = self.common(args) or self.default
-        require(kind in SCALAR, "comparison of byte sequences is unsupported")
+        require(kind in SCALAR or kind == "char", "comparison of whole sequences is unsupported")
         values = [self.expr(n, kind).code for n in args]
         ops = []
         for op in node.ops:
@@ -283,11 +319,13 @@ class Emitter:
                     "ordered boolean comparisons are unsupported")
             ops.append(COMPARE[type(op)])
         # Chained comparisons short-circuit and evaluate each middle term once.
-        terms = [values[0], *(self.fresh("middle") for _ in values[1:-1]), values[-1]]
+        first = self.fresh("left") if len(ops) > 1 else values[0]
+        terms = [first, *(self.fresh("middle") for _ in values[1:-1]), values[-1]]
         test = f"({terms[-2]} {ops[-1]} {terms[-1]})"
         for i in reversed(range(len(ops) - 1)):
             left = f"({terms[i]} {ops[i]} {terms[i + 1]})"
-            body = block([f"let {terms[i + 1]} = {values[i + 1]}", f"{left} && {test}"])
+            start = [f"let {first} = {values[0]}"] if i == 0 else []
+            body = block([*start, f"let {terms[i + 1]} = {values[i + 1]}", f"{left} && {test}"])
             test = f"({body})"
         return test
 
@@ -299,13 +337,16 @@ class Emitter:
         require(op in BINARY, f"unsupported operator {op.__name__}")
         if op in (ast.LShift, ast.RShift):
             return self.shift(node, expected)
-        kind = self.common([node.left, node.right], expected) or self.default
+        kind = self.common([node.left, node.right], expected, adding=op is ast.Add) or self.default
         if op is ast.Div and self.lang in DYNAMIC:
             kind = "f64"
         require(kind in NUMBER, f"expected numbers for {BINARY[op]}")
         if kind == "f64":
             require(op in (ast.Add, ast.Sub, ast.Mult, ast.Div), "expected integer operands")
-        a, b = (self.expr(n, kind).code for n in (node.left, node.right))
+        # Python promotes comparison results to integers when adding.
+        a, b = (convert(self.expr(n), kind).code
+                if self.lang == "python" and op is ast.Add and self.hint(n) == "bool"
+                else self.expr(n, kind).code for n in (node.left, node.right))
         if self.wrap(kind) and op in WRAPPING:
             return Value(f"({a}).wrapping_{WRAPPING[op]}({b})", kind)
         if kind in ("i32", "i64") and op in (ast.Div, ast.Mod, ast.FloorDiv):
@@ -383,10 +424,13 @@ class Emitter:
             if name == "bool":
                 return Value(self.condition(args[0]), "bool")
             return convert(self.expr(args[0]), name)
+        if name == "ord" and builtin and self.lang == "python" and len(args) == 1:
+            return Value(self.expr(args[0], "char").code, "i32")
         if name == "len" and len(args) == 1:
-            data = self.expr(args[0], "bytes").code
+            data, seq = self.expr(args[0])
+            require(seq in ("bytes", "str", "list"), "len expects a sequence")
             kind = expected if expected in INT else self.hint(node) or self.default
-            return convert(Value(f"{data}.len()", "u64"), kind)
+            return convert(Value(self.length(data, seq), "u64"), kind)
         if name == "abs" and len(args) == 1:
             kind = self.hint(args[0]) or expected or self.default
             require(kind in NUMBER, "abs expects a number")
@@ -402,7 +446,7 @@ class Emitter:
         raise Problem(f"unknown helper or unsupported arguments to {name!r}")
 
     def store(self, name, value, declare=False):
-        require(value.kind in SCALAR, "only scalar locals can be assigned")
+        require(value.kind in SCALAR or value.kind == "char", "only scalar locals can be assigned")
         if name in self.env and not declare:
             var = self.env[name]
             require(var.kind == value.kind, f"cannot change the type of {name!r}")
@@ -413,7 +457,7 @@ class Emitter:
             if name not in self.storage:
                 var = Value(self.fresh("v_" + name), value.kind)
                 initial = {"bool": "false", "f64": "0.0"}.get(var.kind, "0")
-                self.prelude.append(f"let {var.code}: {var.kind} = {initial}")
+                self.prelude.append(f"let {var.code}: {'i32' if var.kind == 'char' else var.kind} = {initial}")
                 self.storage[name] = var
             var = self.storage[name]
             require(var.kind == value.kind, f"inconsistent types for {name!r} across branches")
@@ -421,7 +465,7 @@ class Emitter:
             return f"{var.code} = {value.code}"
         var = Value(self.fresh("v_" + name), value.kind)
         self.env[name] = var
-        return f"let {var.code}: {var.kind} = {value.code}"
+        return f"let {var.code}: {'i32' if var.kind == 'char' else var.kind} = {value.code}"
 
     def assignment(self, node):
         if isinstance(node, ast.AnnAssign):
@@ -486,6 +530,8 @@ class Emitter:
         return block(code), stopped, after
 
     def statement(self, node):
+        if self.lang == "python" and (vector := vector_statement(self, node)) is not None:
+            return vector, False
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             return self.assignment(node), False
         if isinstance(node, ast.Return):
@@ -528,6 +574,31 @@ class Emitter:
         raise Problem(f"unsupported statement {type(node).__name__}")
 
     def for_header(self, node):
+        if self.lang == "python" and (isinstance(node.target, ast.Tuple) or
+                                      isinstance(node.iter, ast.Name) and self.hint(node.iter) == "str"):
+            if isinstance(node.target, ast.Tuple):
+                position, element = node.target.elts
+                source = node.iter.args[0]
+            else:
+                position, element, source = None, node.target, node.iter
+            data, seq = self.expr(source)
+            require(seq in ("str", "bytes"), "enumerate requires str or bytes")
+            index = self.fresh("position")
+            offset = f"{index}.to_u64()"
+            item = (self.character(data, offset) if seq == "str"
+                    else Value(f"{data}[{offset}].to_i32()", "i32"))
+            setup = []
+            if position:
+                # A fresh, immutable index is already the Blood loop binding.
+                mutable = any(isinstance(n, ast.Name) and n.id == position.id and isinstance(n.ctx, ast.Store)
+                              for stmt in node.body for n in ast.walk(stmt))
+                if not mutable and position.id not in self.env:
+                    self.env[position.id] = Value(index, "i32")
+                    self.positions.add(index)
+                else:
+                    setup.append(self.store(position.id, Value(index, "i32"), position.id not in self.env))
+            setup.append(self.store(element.id, item, element.id not in self.env))
+            return [], f"for {index} in 0i32..{self.length(data, seq)}.to_i32()", setup
         require(isinstance(node.target, ast.Name), "expected a simple loop variable")
         name, source = node.target.id, node.iter
         declare = self.lang != "python" or name not in self.env

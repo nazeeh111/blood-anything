@@ -52,7 +52,9 @@ class Emit(unittest.TestCase):
         self.assertIn("v_data: [u8]", code)
         self.assertIn("for byte in v_data", code)
         self.assertIn("byte.to_i32()", code)
-        self.assertIn("v_data.len().to_i64()", code)
+        self.assertIn("v_data[(v_data.len() - 1u64)]", code)
+        dynamic = render("return data[i]", [*params, ("i", "i32")])
+        self.assertIn("v_data.len().to_i64() + index", dynamic)
         self.assertIn("continue", code)
         for body in ["data = 3\nreturn data", "data[0] = 3\nreturn 3", "return data"]:
             with self.subTest(body=body), self.assertRaises(Problem):
@@ -70,6 +72,17 @@ class Emit(unittest.TestCase):
         for step in ("0", "x"):
             with self.subTest(step=step), self.assertRaisesRegex(Problem, "step"):
                 render(f"for i in range(0, x, {step}):\n pass\nreturn x")
+
+    def test_comparisons_run_left_to_right_and_short_circuit(self):
+        helpers = [Function(name, [("n", "i32")], "i32", [], 1) for name in ("a", "b", "c", "d")]
+        code = render("return a(x) < b(x) < c(x) < d(x)", result="bool", helpers=helpers)
+        calls = [f"port_{fn.name}(v_x)" for fn in helpers]
+        self.assertTrue(all(code.count(c) == 1 for c in calls))
+        positions = list(map(code.index, calls))
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(positions[1], code.index("&&"))
+        self.assertLess(code.index("&&"), positions[2])
+        self.assertLess(code.rindex("&&"), positions[3])
 
     def test_qualified_calls_and_single_evaluation(self):
         helper = Function("twice", [("x", "i32")], "i32", [], 1)

@@ -15,26 +15,39 @@ def _infer(fn, signatures):
     def combine(kinds):
         # A literal takes its enclosing width. Unknown calls gain a type as their helpers
         # are visited. Conflicting operands are diagnosed by the emitter.
-        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool", "bytes")
+        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool", "bytes", "str", "char", "list")
         return max(kinds, key=priority.index, default="")
 
     def kind(expr):
         if isinstance(expr, ast.Name):
             return types.get(expr.id, "")
         if isinstance(expr, ast.Constant):
-            return {bool: "bool", int: "int", float: "f64"}[type(expr.value)]
+            return {bool: "bool", int: "int", float: "f64", str: "char"}[type(expr.value)]
         if isinstance(expr, (ast.Compare, ast.BoolOp)):
             return "bool"
         if isinstance(expr, ast.UnaryOp):
             return "bool" if isinstance(expr.op, ast.Not) else kind(expr.operand)
+        if isinstance(expr, ast.List):
+            return "list"
+        if isinstance(expr, ast.Subscript):
+            return "char" if kind(expr.value) == "str" else "i32"
         if isinstance(expr, ast.BinOp):
-            return "f64" if isinstance(expr.op, ast.Div) else combine(map(kind, (expr.left, expr.right)))
+            if isinstance(expr.op, ast.Div):
+                return "f64"
+            values = [kind(expr.left), kind(expr.right)]
+            if isinstance(expr.op, ast.Add) and "bool" in values:
+                values = ["i32" if v == "bool" else v for v in values]
+            return combine(values)
         if isinstance(expr, ast.IfExp):
             return combine(map(kind, (expr.body, expr.orelse)))
         if isinstance(expr, ast.Call):
             name = expr.func.id
             if name in signatures and not getattr(expr.func, "builtin", False):
                 return signatures[name]
+            if name == "list":
+                return "list"
+            if name == "ord":
+                return "i32"
             if name in ("abs", "min", "max"):
                 return combine(map(kind, expr.args))
             if name in ("bool", "i32", "i64", "u32", "u64", "f64"):
@@ -53,14 +66,20 @@ def _infer(fn, signatures):
                     types.update((t.id, v) for t, v in zip(stmt.targets[0].elts, values))
                 else:
                     value = kind(stmt.value)
-                    types.update((t.id, value) for t in stmt.targets)
+                    types.update((t.id, value) for t in stmt.targets if isinstance(t, ast.Name))
             elif isinstance(stmt, ast.AnnAssign):
                 types[stmt.target.id] = stmt.annotation.id
             elif isinstance(stmt, ast.AugAssign):
                 types[stmt.target.id] = kind(ast.BinOp(stmt.target, stmt.op, stmt.value))
             elif isinstance(stmt, (ast.If, ast.For, ast.While)):
                 if isinstance(stmt, ast.For):
-                    types[stmt.target.id] = "i32"
+                    if isinstance(stmt.target, ast.Tuple):
+                        idx, item = stmt.target.elts
+                        types[idx.id] = "i32"
+                        types[item.id] = "char" if kind(stmt.iter.args[0]) == "str" else "i32"
+                    else:
+                        chars = isinstance(stmt.iter, ast.Name) and kind(stmt.iter) == "str"
+                        types[stmt.target.id] = "char" if chars else "i32"
                 block(stmt.body)
                 block(stmt.orelse)
 
@@ -77,7 +96,7 @@ def resolve_results(functions: list[Function], *, imported: dict[str, str] | Non
     for fn in untyped.values():
         for stmt in fn.body:
             for node in ast.walk(stmt):
-                if (isinstance(node, ast.Call) and node.func.id in untyped
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in untyped
                         and not getattr(node.func, "builtin", False)):
                     callers[node.func.id].add(fn.name)
     # Revisit callers when a helper gains a more specific result type. This handles
@@ -101,8 +120,8 @@ def resolve_results(functions: list[Function], *, imported: dict[str, str] | Non
                 pending.append(caller)
                 queued.add(caller)
     for fn in untyped.values():
-        if fn.result == "bytes":
-            fn.reason = "bytes can only be passed as read-only input"
+        if fn.result in ("str", "bytes", "list", "char"):
+            fn.reason = f"{fn.result} cannot be returned, expected a scalar result"
         elif not fn.result and not fn.reason:
             fn.reason = "could not infer a scalar result, add a return annotation"
         if fn.reason:

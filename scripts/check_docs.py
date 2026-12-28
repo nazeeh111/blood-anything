@@ -82,6 +82,13 @@ if __name__=="__main__":
     runs = [json.loads((ROOT/"evidence"/file).read_text())["hosts"]
             for file in ("hosted.json", "repeat.json")]
     readme = (ROOT/"README.md").read_text()
+    proofs = [json.loads((ROOT / "evidence" / name).read_bytes())
+              for name in ("translated.json", "go-stdlib.json", "unicode.json")]
+    check(f"{sum(v['inputs'] for v in proofs):,} calls" in readme and
+          f"{sum(v['exports'] for v in proofs)} functions" in readme, "translation totals drifted")
+    app = json.loads((ROOT / "evidence/application.json").read_bytes())
+    for host, row in app["hosts"].items():
+        check(f"{row['speedup']:.2f}× faster on {host}" in readme, f"application result drift for {host}")
     for scenario, size in (("python/native","8 × 1"), ("python/native","128 × 32"),
                            ("python/native","384 × 16"), ("leven/native","6 × 100000"),
                            ("leven/wasm","6 × 100000")):

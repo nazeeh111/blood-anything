@@ -72,6 +72,33 @@ class TranslationCases(unittest.TestCase):
         safe = 2**53 - 1
         self.assertEqual(sample(["f64"], low=safe - 1, high=safe), [[float(safe - 1)], [float(safe)]])
 
+    def test_raw_text_and_asymmetric_unicode_pairs(self):
+        rows = sample(["str", "str"], count=32)
+        for pair in (["", ""], ["", "a"], ["a", ""], ["a\0b", "ab"],
+                     ["é", "e\u0301"], ["e\u0301", "é"], ["😀", "😀x"]):
+            self.assertIn(pair, rows)
+        self.assertEqual(len({wire(row) for row in rows}), 32)
+        self.assertEqual(rows, parse(wire(rows)))
+        self.assertEqual(rows, sample(["str", "str"], count=32))
+        self.assertNotEqual(rows, sample(["str", "str"], count=32, seed=18))
+        texts = [s for row in rows for s in row]
+        self.assertIn(" \t\r\n", texts)
+        self.assertTrue({0, 1, 31, 32, 33, 64} <= {len(s) for s in texts})
+        self.assertTrue(all(len(s.encode("utf-32-le")) == len(s) * 4 <= 256 for s in texts))
+
+    def test_text_with_other_arguments_and_exact_wire_budget(self):
+        args = {"score": {"params": ["str", "bytes", "str", "i32"]}}, 32, 17, 0, 0
+        batch, = cases(*args)
+        rows = batch["inputs"]
+        self.assertTrue(all(type(a) is type(b) is str and isinstance(buf, list) and n == 0
+                            for a, buf, b, n in rows))
+        self.assertIn(("é", "e\u0301"), [(a, b) for a, _, b, _ in rows])
+        size = len(wire([batch]))
+        with patch("blood_anything.translate_cases.LIMIT", size):
+            self.assertEqual(cases(*args), [batch])
+        with patch("blood_anything.translate_cases.LIMIT", size - 1), self.assertRaises(Problem):
+            cases(*args)
+
     def test_wire_budget_includes_all_batches(self):
         functions = {"one": {"params": ["bytes"]}, "two": {"params": ["bool"]}}
         args = functions, 8, 17, -1, 1

@@ -12,6 +12,14 @@ _SAFE = 2**53 - 1
 _INTS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
          "i64": (-_SAFE, _SAFE), "u64": (0, _SAFE)}
 _BYTES = (b"", b"\xff", b"\0", b"\0\x7f\x80\xff\0", b"\xff" * 32, bytes(range(256)))
+# Paired probes distinguish Python code points from UTF-8 bytes, UTF-16 units
+# and normalized text. Keep related strings close enough to catch one bad edit.
+_TEXT, _OTHER_TEXT = zip(
+    ("", ""), ("a", "a"), ("\0", ""), ("a\0b", "ab"),
+    ("é", "e\u0301"), ("e\u0301", "é"), ("😀", "😀x"), (" \t\r\n", "\n"),
+    ("\U00010061", "a"), ("\ud7ff\ue000\U0010ffff", "\ud7ff\ue000"),
+    ("x" * 31, "x" * 32), ("x" * 32, "x" * 33), ("x" * 64, "x" * 63),
+)
 
 
 def _domain(kind, low, high, count):
@@ -20,6 +28,8 @@ def _domain(kind, low, high, count):
         return (False, True), (False, True)
     if kind == "bytes":
         return _BYTES, None
+    if kind == "str":
+        return _TEXT, None
     if kind == "f64":
         edges = [v for v in (float(low), float(high), 0.0, -0.0, 0.5, -0.5, 1.0, -1.0,
                              low + 0.5, high - 0.5) if low <= v <= high]
@@ -44,6 +54,9 @@ def _domain(kind, low, high, count):
 def _candidates(params, count, rng, low, high):
     domains = {kind: _domain(kind, low, high, count) for kind in dict.fromkeys(params)}
     edges = [domains[k][0] for k in params]
+    text_columns = [i for i, kind in enumerate(params) if kind == "str"]
+    for column in text_columns[1::2]:
+        edges[column] = _OTHER_TEXT
     grids = [domains[k][1] for k in params]
     finite = None not in grids
     if finite and math.prod(map(len, grids)) <= count:
@@ -54,10 +67,17 @@ def _candidates(params, count, rng, low, high):
         if i == 1 and len(params) > 1:
             for j in (0, 1):
                 yield [xs[(k + j) % 2] for k, xs in enumerate(edges)]
+    def draw(kind, grid):
+        if grid is not None:
+            return rng.choice(grid)
+        if kind == "bytes":
+            return rng.randbytes(rng.randint(1, 64))
+        if kind == "str":
+            return "".join(rng.choices("aAbc09 \t\n\0é\u0301文😀", k=rng.randint(1, 64)))
+        return rng.uniform(low, high)
+
     for _ in range(4 * count):
-        yield [rng.choice(grid) if grid is not None else
-               rng.randbytes(rng.randint(1, 64)) if kind == "bytes" else rng.uniform(low, high)
-               for kind, grid in zip(params, grids)]
+        yield [draw(kind, grid) for kind, grid in zip(params, grids)]
     # Fill the last gaps of an almost exhausted grid without unbounded retries.
     require(finite, "could not draw enough distinct rows, widen the sample bounds")
     yield from product(*(grid[:count] for grid in grids))

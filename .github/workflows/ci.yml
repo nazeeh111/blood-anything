@@ -89,6 +89,7 @@ jobs:
           python3 scripts/lifts.py --both
           python3 scripts/translations.py
           python3 scripts/check_programs.py
+          python3 scripts/verify_distance.py --bench
           python3 scripts/translation_scale.py --check
           python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
           python3 scripts/verify_translations.py --go-stdlib --out "$RUNNER_TEMP/translated-go"

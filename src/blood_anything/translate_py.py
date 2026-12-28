@@ -12,7 +12,7 @@ from .translation import Function
 from .translate_types import resolve_results
 
 
-_TYPES = {"int": "i32", "float": "f64", "bool": "bool", "bytes": "bytes",
+_TYPES = {"int": "i32", "float": "f64", "bool": "bool", "bytes": "bytes", "str": "str",
           "i32": "i32", "u32": "u32", "i64": "i64", "u64": "u64", "f64": "f64"}
 _BUILTINS = {"abs", "min", "max", "len", "range", "int", "float", "bool"}
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -21,7 +21,7 @@ _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 def _annotation(node):
     value = node.id if isinstance(node, ast.Name) else (
         node.value if isinstance(node, ast.Constant) else None)
-    require(value in _TYPES, f"line {node.lineno}: use int, float, bool, bytes or a fixed-width scalar annotation")
+    require(value in _TYPES, f"line {node.lineno}: use int, float, bool, bytes, str or a fixed-width scalar annotation")
     return _TYPES[value]
 
 
@@ -136,7 +136,9 @@ class _Body(ast.NodeTransformer):
     """Validate Python-specific semantics before the common emitter checks types and flow."""
 
     def __init__(self, fn, params, names, constants, helpers):
-        self.locals = {name for name, _ in params}
+        self.params = dict(params)
+        self.locals = set(self.params)
+        self.vectors = set()
         # A store anywhere in the function shadows a global throughout its body.
         self.locals.update(n.id for n in ast.walk(fn)
                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
@@ -164,35 +166,93 @@ class _Body(ast.NodeTransformer):
             require(not node.orelse, "loop else blocks need a manual port")
         if isinstance(node, ast.Return):
             require(node.value is not None, "return a scalar value on every path")
+            match node.value:
+                case ast.Name(name):
+                    require(name not in self.vectors and self.params.get(name) not in {"str", "bytes"},
+                            "return a scalar instead of a sequence")
+                case ast.Subscript(ast.Name(name)) if self.params.get(name) == "str":
+                    raise Problem("use ord to return a character's numeric value")
         if isinstance(node, ast.AugAssign):
             require(isinstance(node.target, ast.Name), "only local variables can be updated")
         return super().generic_visit(node)
 
+    def _builtin(self, call):
+        name = call.func.id
+        require(name not in self.locals and name not in self.names and "*" not in self.names,
+                f"line {call.lineno}: shadowed {name} builtin")
+        call.func.builtin = True
+
     def visit_For(self, node):
         require(not node.orelse, "loop else blocks need a manual port")
         require(not node.type_comment, "use inline annotations instead of type comments")
-        require(isinstance(node.target, ast.Name), "iterate a single variable over range or bytes")
-        if isinstance(node.iter, ast.Name):
-            node.iter = self.visit(node.iter)
-        else:
-            call = node.iter
-            require(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                    and call.func.id == "range" and 1 <= len(call.args) <= 3 and not call.keywords,
-                    "only range and bytes loops are supported")
-            require("range" not in self.locals and "range" not in self.names and "*" not in self.names,
-                    "shadowed range builtin")
-            call.func.builtin = True
-            call.args = [self.visit(arg) for arg in call.args]
+        match node.target, node.iter:
+            case ast.Name(), ast.Name():
+                node.iter = self.visit(node.iter)
+            case ast.Name(), ast.Call(ast.Name("range"), args, []) if 1 <= len(args) <= 3:
+                self._builtin(node.iter)
+                node.iter.args = [self.visit(arg) for arg in args]
+            case ast.Tuple([ast.Name(i), ast.Name(item)]), ast.Call(ast.Name("enumerate"), [ast.Name() as seq], []):
+                require(i != item, "enumerate needs distinct index and item variables")
+                self._builtin(node.iter)
+                node.iter.args[0] = self.visit(seq)
+            case _:
+                raise Problem("use a range, named sequence or index and item from enumerate(sequence)")
         node.body = [self.visit(stmt) for stmt in node.body]
         return node
 
+    def _vector_item(self, item):
+        value = self.visit(item)
+        require(not isinstance(value, ast.Constant) or type(value.value) is int,
+                "local lists require integer elements")
+        return value
+
+    def _vector_init(self, expr):
+        """Accept only fresh local lists. Keep their construction visible to the emitter."""
+        match expr:
+            case ast.Call(ast.Name("list"), [ast.Call(ast.Name("range"), [stop], []) as span], []):
+                self._builtin(expr)
+                self._builtin(span)
+                span.args[0] = self.visit(stop)
+                return True
+            case ast.List():
+                literals = [expr]
+            case ast.BinOp(ast.List([_]) as seed, ast.Mult(), count):
+                literals = [seed]
+                expr.right = self.visit(count)
+            case ast.BinOp(ast.List() as prefix, ast.Add(), ast.BinOp(ast.List([_]) as seed, ast.Mult(), count)):
+                literals = [prefix, seed]
+                expr.right.right = self.visit(count)
+            case _:
+                return False
+        for literal in literals:
+            literal.elts = [self._vector_item(item) for item in literal.elts]
+        return True
+
+    def visit_Expr(self, node):
+        match node.value:
+            case ast.Call(ast.Attribute(ast.Name(name), "append"), [item], []) if name in self.vectors:
+                node.value.args[0] = self._vector_item(item)
+                return node
+            case _:
+                raise Problem("unsupported expression statement, expected local_list.append(value)")
+
     def visit_Assign(self, node):
+        require(not node.type_comment, "use inline annotations instead of type comments")
+        match node.targets:
+            case [ast.Name(name)] if self._vector_init(node.value):
+                require(name not in self.params, "use a new local variable for a list")
+                self.vectors.add(name)
+                return node
+            case [ast.Subscript(ast.Name(name), index) as target]:
+                require(name in self.vectors, "indexed updates require a local list")
+                target.slice = self.visit(index)
+                node.value = self._vector_item(node.value)
+                return node
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple):
             target = node.targets[0]
             require(isinstance(node.value, ast.Tuple) and len(target.elts) == len(node.value.elts) == 2
                     and all(isinstance(t, ast.Name) for t in target.elts),
                     "simultaneous assignment requires two names and two values")
-            require(not node.type_comment, "use inline annotations instead of type comments")
             node.value.elts = [self.visit(v) for v in node.value.elts]
             return node
         require(all(isinstance(t, ast.Name) for t in node.targets), "only local variables can be assigned")
@@ -217,10 +277,28 @@ class _Body(ast.NodeTransformer):
                 f"line {node.lineno}: only finite scalar literals are supported")
         return node
 
+    def _character_or_value(self, node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            require(len(node.value) == 1 and not 0xD800 <= ord(node.value) <= 0xDFFF,
+                    f"line {node.lineno}: expected one Unicode scalar")
+            return node
+        return self.visit(node)
+
+    def visit_Compare(self, node):
+        node.left = self._character_or_value(node.left)
+        node.ops = [self.visit(op) for op in node.ops]
+        node.comparators = [self._character_or_value(arg) for arg in node.comparators]
+        return node
+
     def visit_Call(self, node):
         require(isinstance(node.func, ast.Name) and not node.keywords,
                 "use direct helper calls with positional arguments")
         name = node.func.id
+        if name == "ord":
+            self._builtin(node)
+            require(len(node.args) == 1, "ord expects one character")
+            node.args[0] = self._character_or_value(node.args[0])
+            return node
         require(name not in self.locals and "*" not in self.names,
                 f"line {node.lineno}: cannot resolve shadowed call {name!r}")
         if name in self.helpers:
@@ -254,7 +332,7 @@ def _function(node, names, constants, helpers):
             "use inline annotations instead of type comments")
     params = [(arg.arg, _annotation(arg.annotation) if arg.annotation else "i32") for arg in positional]
     result = _annotation(node.returns) if node.returns else ""
-    require(result != "bytes", "bytes can only be passed as read-only input")
+    require(result not in {"bytes", "str"}, "bytes and str can only be passed as read-only input")
     if "sum" not in names and "*" not in names:
         sums = _Sums(node, params)
         if "sum" in sums.taken:

@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .core import argv, digest, load, parse, require, within
-from .runtime.call import module, scalar
+from .runtime.call import module, native_call, scalar, text
 from .session import Session
 
 
@@ -29,14 +29,17 @@ def _bind(original, name, fn, bridge, mode, report):
         def mismatch(event):
             report({"function": name, **event})
 
-        call = bridge.route(original, bridge.exports[fn["symbol"]], mode, mismatch)
+        candidate = native_call(params, bridge.exports[fn["symbol"]])
+        call = bridge.route(original, candidate, mode, mismatch)
 
     @wraps(original)
     def invoke(*args, **kwargs):
         if kwargs or len(args) != len(params):
             args = sig.bind(*args, **kwargs).args
         for kind, value in zip(params, args):
-            if kind == "bytes":
+            if kind == "str":
+                text(value)
+            elif kind == "bytes":
                 if type(value) is not bytes:
                     raise TypeError(f"{name} expects immutable bytes")
             else:
@@ -50,8 +53,8 @@ def load_port(plan: str | Path, *, mode="original", report=None) -> SimpleNamesp
     """Load the exports of a trusted Python translation plan.
 
     The source module runs once at load time. Use pure functions with scalar
-    arguments or immutable bytes. Shadow returns the original result and sends
-    differences and native errors to a nonthrowing report(event) callback.
+    arguments, Unicode strings or immutable bytes. Shadow returns the original
+    result and sends differences and native errors to a nonthrowing reporter.
     Shadow and blood audit the saved native build once when loading. Reload
     after changes. Original needs only the plan, spec and source.
     """
@@ -91,8 +94,9 @@ def load_port(plan: str | Path, *, mode="original", report=None) -> SimpleNamesp
                    if row["expected"]["exit"] == 0}
         for name, fn in spec["functions"].items():
             require(name in sampled, f"no verified inputs for {name}")
+            params = ["bytes" if kind == "str" else kind for kind in fn["params"]]
             require(abi["exports"].get(fn["symbol"]) ==
-                    {"args": fn["params"], "result": fn["result"]}, f"wrong native ABI for {name}")
+                    {"args": params, "result": fn["result"]}, f"wrong native ABI for {name}")
         build = within(session.root, evidence["directory"])
         bridge = _module(build / "native.py", abi["artifacts"]["native.py"])
 

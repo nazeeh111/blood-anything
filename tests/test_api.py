@@ -125,12 +125,13 @@ def weight(data: bytes) -> int:
             with self.assertRaisesRegex(ValueError, "helpers.py changed"):
                 load_port(plan)
 
-    def test_native_route_and_mismatches(self):
+    def native_evidence(self):
         # Use the real generated Python bridge, substituting only its C library
         # and the evidence normally produced by the compiler integration test.
         bridge = self.out / "native.py"
         bridge.write_bytes((ROOT / "src/blood_anything/runtime/native.py").read_bytes())
-        exports = {fn["symbol"]: {"args": fn["params"], "result": fn["result"]}
+        exports = {fn["symbol"]: {"args": ["bytes" if kind == "str" else kind for kind in fn["params"]],
+                                  "result": fn["result"]}
                    for fn in load(self.spec)["functions"].values()}
         sha = file_hash(bridge)
         abi = dict(exports=exports, artifacts={"native.py": sha},
@@ -140,6 +141,46 @@ def weight(data: bytes) -> int:
                         original={"sources": {"caller/spec.json": file_hash(self.spec)}},
                         observations=[{"input": case, "expected": {"exit": 0}}
                                       for case in load(self.plan)["cases"]])
+        return evidence
+
+    def test_text_original_shadow_and_native_share_one_signature(self):
+        self.source.write_text("def score(a: str, /, b: str): return len(a) + len(b)\n")
+        spec = load(self.spec)
+        fn = spec["functions"]["score"]
+        fn["params"] = ["str", "str"]
+        spec.update(functions={"score": fn}, source_sha256=file_hash(self.source))
+        save(self.spec, spec)
+        save(self.plan, {**load(self.plan), "cases": [{"function": "score", "inputs": [["x", "y"]]}]})
+        evidence = self.native_evidence()
+        seen, events = [], []
+
+        def candidate(a, na, b, nb):
+            seen.append((bytes(a[:na]), bytes(b[:nb])))
+            return (na + nb) // 4
+
+        with patch.object(Session, "audit", return_value=evidence), patch("ctypes.CDLL") as cdll:
+            lib = cdll.return_value
+            lib.blood_last_trap_code.return_value = 0
+            lib.__getitem__.return_value.side_effect = candidate
+            for mode in ("original", "shadow", "blood"):
+                port = load_port(self.plan, mode=mode, report=events.append)
+                self.assertEqual(port.score("🙂", b="\0é"), 3)
+                self.assertEqual(port.score("", ""), 0)
+                with self.assertRaises(TypeError):
+                    port.score(b"not text", "")
+                with self.assertRaises(ValueError):
+                    port.score("valid", "\ud800")
+            self.assertEqual(events, [])
+            self.assertEqual(seen, [(bytes.fromhex("42f60100"), bytes.fromhex("00000000e9000000")),
+                                    (b"", b"")] * 2)
+            for incorrect in ("str", "mut_bytes"):
+                evidence["build"]["exports"][fn["symbol"]]["args"][0] = incorrect
+                with self.assertRaisesRegex(Problem, "wrong native ABI"):
+                    load_port(self.plan, mode="blood")
+
+    def test_native_route_and_mismatches(self):
+        bridge = self.out / "native.py"
+        evidence = self.native_evidence()
         events = []
         with patch.object(Session, "audit", return_value=evidence), patch("ctypes.CDLL") as cdll:
             lib = cdll.return_value

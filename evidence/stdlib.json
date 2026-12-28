@@ -14,8 +14,8 @@
     "files": 152,
     "lines": 129696,
     "functions": 1603,
-    "emitted": 53,
-    "blocked": 1550,
+    "emitted": 54,
+    "blocked": 1549,
     "exports": 45,
     "unreadable": 0
   },
@@ -24,6 +24,9 @@
       "_cmp",
       "_is_leap",
       "_days_before_year"
+    ],
+    "_pydecimal.py": [
+      "_rshift_nearest"
     ],
     "argparse.py": [
       "_identity"

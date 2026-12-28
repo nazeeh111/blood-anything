@@ -1,0 +1,41 @@
+{
+  "compiler": {
+    "sha256": "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6",
+    "version": "blood 0.0.25 (store vintage #e480e909)"
+  },
+  "emitted": 2,
+  "exports": 2,
+  "files": {
+    "levenshtein_distance.py": {
+      "generated": "debc0cf27c9ac2b986444f4ecb424604fa88277b3b50582d7b146f2ee969939e",
+      "original": "04cb19784ea8abf20e5b298b8761056cfc834f58489de8017cc45fc738bc0298"
+    }
+  },
+  "inputs": 2048,
+  "results": {
+    "levenshtein_distance": {
+      "calls": {
+        "native": 1024,
+        "wasm": 1024
+      },
+      "count": 1024,
+      "inputs_sha256": "9dca77a0585a299dab43a4d72771344656eb52c29410a7df96deebeeeb069131",
+      "outputs_sha256": "003c0284776233a37ceecc00e5ca09977b754c99e15a18defb5b9bb9e14a972d",
+      "source": "levenshtein_distance.py"
+    },
+    "levenshtein_distance_optimized": {
+      "calls": {
+        "native": 1024,
+        "wasm": 1024
+      },
+      "count": 1024,
+      "inputs_sha256": "9dca77a0585a299dab43a4d72771344656eb52c29410a7df96deebeeeb069131",
+      "outputs_sha256": "003c0284776233a37ceecc00e5ca09977b754c99e15a18defb5b9bb9e14a972d",
+      "source": "levenshtein_distance.py"
+    }
+  },
+  "targets": [
+    "native",
+    "wasm"
+  ]
+}

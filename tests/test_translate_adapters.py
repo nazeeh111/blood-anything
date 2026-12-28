@@ -73,6 +73,61 @@ def ok(): return True
         source.write_text("raise AssertionError('changed source ran')\n")
         self.invoke("py", "ok", [[]], error="original source changed")
 
+    def test_python_text_keeps_code_points_across_adapters(self):
+        values = ["", "A\0é€", "a\u0301", "\ufeff", "\U0001f600\U0010ffff", "\ufffd"]
+        self.spec("py", """
+def f(data, bias, tag):
+    assert type(data) is str and type(tag) is bytes
+    return len(data) + bias + tag[0]
+""", {"f": fn(["str", "i32", "bytes"], "i32")})
+        rows = [[s, -1, [2]] for s in values]
+        expected = [len(s) + 1 for s in values]
+        encoded = {b"".join(ord(ch).to_bytes(4, "little") for ch in s).hex(): len(s)
+                   for s in values}
+        self.assertEqual(self.invoke("py", "f", rows), expected)
+        (self.build / "native.py").write_text(f"""
+def check(data, bias, tag):
+    assert type(data) is bytes and type(tag) is bytes
+    return {encoded!r}[data.hex()] + bias + tag[0]
+exports = {{"ba_f": check}}
+""")
+        self.assertEqual(self.invoke("py", "f", rows, "blood"), expected)
+        if NODE:
+            (self.build / "bridge.mjs").write_text("""
+const known = """ + json.dumps(encoded) + """;
+export default {ba_f(data, bias, tag) {
+  if (!(data instanceof Uint8Array) || !(tag instanceof Uint8Array)) throw Error("missing byte view");
+  return known[Buffer.from(data).toString("hex")] + bias + tag[0];
+}};
+""")
+            self.assertEqual(self.invoke("node", "f", rows, "blood", "wasm"), expected)
+            (self.build / "bridge.mjs").write_text("export default {ba_f(data) { data[0] = 42; return 1; }};")
+            self.invoke("node", "f", [rows[1]], "blood", "wasm", error="read-only")
+
+    def test_text_requires_valid_unicode_scalars_and_python_source(self):
+        params = {"f": fn(["str"], "i32")}
+        self.spec("py", "raise AssertionError('invalid input reached the source')", params)
+        routes = [("py", "original", "native"), ("py", "blood", "native")]
+        if NODE:
+            routes.append(("node", "blood", "wasm"))
+        for runtime, mode, target in routes:
+            for bad in ("\ud800", "a\udfff", [97], 42):
+                self.invoke(runtime, "f", [["valid"], [bad]], mode, target, error="Unicode string")
+        self.spec("mjs", "throw Error('wrong language');", params)
+        for runtime, mode, target in routes:
+            self.invoke(runtime, "f", [["abc"]], mode, target, error="Python source")
+        # A caller's locale or error policy cannot replace malformed UTF-8.
+        raw = b'{"function":"f","inputs":[["\xff"]]}'
+        self.spec("py", "", params)
+        commands = [([sys.executable, "-B", self.out / "call.py"], b"UnicodeDecodeError")]
+        if NODE:
+            commands.append(([NODE, self.out / "call.mjs"], b"ERR_ENCODING_INVALID_ENCODED_DATA"))
+        for cmd, message in commands:
+            proc = subprocess.run([*cmd, "blood"], input=raw, cwd=self.root, capture_output=True,
+                                  env=dict(os.environ, PYTHONIOENCODING="utf-8:replace"), timeout=15)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(message, proc.stderr)
+
     def test_ctypes_byte_positions_and_scalars(self):
         adapter = runpy.run_path(str(self.out / "call.py"))
         signature = fn(["u32", "bytes", "bool", "bytes", "i64", "f64"], "u64")

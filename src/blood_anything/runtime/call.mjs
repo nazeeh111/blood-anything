@@ -39,6 +39,20 @@ function scalar(kind, value) {
 }
 
 function argument(kind, value) {
+  if (kind === "str") {
+    if (spec.language !== "python") throw TypeError("string inputs require a Python source");
+    if (typeof value !== "string" || !value.isWellFormed())
+      throw TypeError("expected a Unicode string without surrogates");
+    // A JS string's length counts UTF-16 units. Iterate over whole code points instead.
+    const bytes = new Uint8Array(4 * value.length);
+    const view = new DataView(bytes.buffer);
+    let offset = 0;
+    for (const ch of value) {
+      view.setUint32(offset, ch.codePointAt(0), true);
+      offset += 4;
+    }
+    return bytes.subarray(0, offset);
+  }
   if (kind === "bytes") {
     if (!Array.isArray(value) || !value.every(v => Number.isInteger(v) &&
         !Object.is(v, -0) && v >= 0 && v <= 255))
@@ -85,7 +99,8 @@ async function bind(mode, name, fn) {
   throw Error("missing original export " + origin);
 }
 
-const request = JSON.parse(readFileSync(0, "utf8"), literal);
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const request = JSON.parse(utf8.decode(readFileSync(0)), literal);
 const { function: name, inputs } = request;
 if (Object.keys(request).length !== 2 || typeof name !== "string" ||
     !Object.hasOwn(spec.functions, name) || !Array.isArray(inputs) || !inputs.length)
@@ -97,10 +112,12 @@ const batches = inputs.map(row => {
   return row.map((v, i) => argument(fn.params[i], v));
 });
 const call = await bind(process.argv[2], name, fn);
+const encoded = fn.params.includes("str");
 const results = batches.map((args, i) => {
+  const before = encoded ? inputs[i].map((v, j) => fn.params[j] === "str" ? args[j].slice() : v) : inputs[i];
   const value = call(...args);
   for (const [j, arg] of args.entries())
-    if (arg instanceof Uint8Array && arg.some((v, k) => v !== inputs[i][j][k]))
+    if (arg instanceof Uint8Array && (arg.length !== before[j].length || arg.some((v, k) => v !== before[j][k])))
       throw Error("changed a read-only byte argument");
   return result(fn.result, value);
 });

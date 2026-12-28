@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 from threading import RLock
 
@@ -36,12 +37,34 @@ def scalar(kind, value):
     raise ValueError(f"expected a lossless JSON {kind}")
 
 
+def text(value):
+    if type(value) is not str:
+        raise TypeError("expected a Unicode string")
+    if re.search(r"[\ud800-\udfff]", value):
+        raise ValueError("expected a Unicode string without surrogates")
+    return value
+
+
+def native_call(params, call):
+    """Python indexes code points. Pass exactly four little-endian bytes per scalar."""
+    if "str" not in params:
+        return call
+
+    def invoke(*args):
+        return call(*(arg.encode("utf-32-le") if kind == "str" else arg
+                      for kind, arg in zip(params, args, strict=True)))
+
+    return invoke
+
+
 def arguments(params, row):
     if not isinstance(row, list) or len(row) != len(params):
         raise ValueError(f"expected a row of {len(params)} arguments")
     args = []
     for kind, value in zip(params, row):
-        if kind != "bytes":
+        if kind == "str":
+            args.append(text(value))
+        elif kind != "bytes":
             args.append(scalar(kind, value))
         elif isinstance(value, list) and all(type(b) is int and 0 <= b <= 255 for b in value):
             args.append(bytes(value))
@@ -146,7 +169,7 @@ def bind(mode, spec, name, fn):
         if os.environ.get("BA_TARGET") != "native" or not os.environ.get("BA_BUILD"):
             raise ValueError("expected BA_BUILD and BA_TARGET=native")
         path = Path(os.environ["BA_BUILD"]).resolve() / "native.py"
-        return module(path, path.read_bytes()).exports[fn["symbol"]]
+        return native_call(fn["params"], module(path, path.read_bytes()).exports[fn["symbol"]])
     if mode != "original":
         raise ValueError("expected original or blood")
     path, data = checked(spec, "source")
@@ -168,13 +191,15 @@ def bind(mode, spec, name, fn):
 def main():
     sys.dont_write_bytecode = True
     spec = json.loads((HERE / "spec.json").read_bytes())
-    request = json.load(sys.stdin, parse_float=decimal, parse_constant=decimal,
-                        parse_int=lambda text: -0.0 if text == "-0" else int(text))
+    request = json.loads(sys.stdin.buffer.read().decode("utf-8"), parse_float=decimal, parse_constant=decimal,
+                         parse_int=lambda text: -0.0 if text == "-0" else int(text))
     name, rows = request.get("function"), request.get("inputs")
     if (len(request) != 2 or not isinstance(name, str) or name not in spec["functions"]
             or not isinstance(rows, list) or not rows):
         raise ValueError("expected a known function and a nonempty inputs array")
     fn = spec["functions"][name]
+    if "str" in fn["params"] and spec["language"] != "python":
+        raise ValueError("string inputs require a Python source")
     batches = [arguments(fn["params"], row) for row in rows]
     call = bind(sys.argv[1], spec, name, fn)
     print(json.dumps([result(fn["result"], call(*args)) for args in batches], allow_nan=False))

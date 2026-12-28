@@ -1,0 +1,21 @@
+// tasks.py:1
+pub fn port_twice(v_x: i32) -> i32 {
+    return (std.i64.rem_floor(((v_x * 2i32)).to_i64(), (1777i32).to_i64())).to_i32()
+}
+
+// tasks.py:4
+pub fn port_work() -> i32 {
+    let v_total: i32 = 0i32
+    for v_i in 0i32..150000i32 {
+        v_total = (v_total + port_twice(v_i))
+    }
+    return v_total
+}
+
+// Input lines: 0 signed decimal integers. Output: one decimal integer.
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let answer = port_work()
+        std.sys.Stdio.write_out("$answer\n")?
+    }
+}

@@ -19,7 +19,7 @@
 blood-anything translate src --out blood-port
 ```
 
-On [15 functions from six open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched the originals on **2,838 inputs**.
+On [17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched **4,886 calls** to the originals.
 
 [Install](#install) · [First translation](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Agents](#bring-your-coding-agent) · [Docs](llms.txt)
 
@@ -69,12 +69,13 @@ Pass a file, directory or `Cargo.toml`. Select a function and its helpers with `
 
 | Start with | What to try |
 | --- | --- |
-| Python, JavaScript, TypeScript | Arithmetic, branches, local helpers, byte loops |
+| Python | Unicode strings, integer lists, loops and local helpers |
+| JavaScript, TypeScript | Arithmetic, branches, byte reductions and named imports |
 | Rust, Go | Fixed-width scalars, slice reads, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Any executable | Compare stdin, stdout, errors and declared file effects |
 
-Our [seven-language test](scripts/translations.py) translated 21 functions into one package. All 608 inputs matched across 19 exports on native and Wasm. Explore the [upstream results](evidence/translated.json) and [Go standard-library replay](evidence/go-stdlib.json).
+Our [seven-language test](scripts/translations.py) translated 21 functions into one package. All 608 inputs matched across 19 exports on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
 
 ## Try the offline demo
 
@@ -100,11 +101,13 @@ blood-anything go -- python3 workload.py
 
 Open `.blood-anything/TASK.md` for the ranking. For a supported candidate, review the code in `.blood-anything/draft/port/` and run `blood-anything verify .blood-anything/draft` on trusted sources. Your original stays in use.
 
-Moving [a Python helper](examples/boundary/tasks.py) meant **150,000 calls** into Blood. Moving the caller with it cut that to **one**. Python still won on both hosts. [How the ranking works](docs/workflow.md#why-would-i-move-two-functions-together)
+In [this Python command](examples/boundary/tasks.py), translating one helper meant **150,000 calls** into Blood. Moving the loop too cut that to **one**. Python still won. Translating the [whole command](examples/boundary/standalone/port.blood) also removed Python startup. The generated executable printed the same `133085076` and ran **27.82× faster on Linux** and **8.17× faster on macOS** in this test.
+
+[Reproduce the 11 paired runs](docs/evidence.md#a-whole-command-generated-by-go) · [Raw timings](evidence/application.json) · [Ranking](docs/workflow.md#why-would-i-move-two-functions-together)
 
 ## Is Blood faster?
 
-Blood beat Python on long edit-distance comparisons and lost to JavaScript on short ones. Each cell shows **first run / repeat**. Each median covers 11 process pairs, including startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
+A [handwritten Blood library](examples/distance/port/edit.blood) beat Python on long edit-distance comparisons and lost to JavaScript on short ones. Each cell shows **first run / repeat**. Each median covers 11 process pairs, including startup, conversion and calls into Blood. **2×** means half the time. **Below 1×** favors the original.
 
 | Caller and workload | Target | Linux x64 | macOS arm64 |
 | --- | --- | ---: | ---: |
