@@ -110,13 +110,13 @@ def parser(machine=None):
     a.add_argument("destination", type=Path, nargs="?", help="fresh output directory (default blood-port)")
     a.add_argument("--out", type=Path, help="output directory instead of a positional destination")
     a.add_argument("--function", "-f", action="append", default=[], help="select a function with its helpers, repeatable")
-    a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp"])
+    a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp","ruby"])
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
     a.add_argument("--app", action="store_true", help="translate a Python command that reads integer lines and prints an integer")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
-    a.add_argument("--cases", type=Path, help="supply JSONL batches for named exports, or stdin strings for --app")
+    a.add_argument("--cases", type=Path, help="infer signatures from JSONL batches. Add --verify to replay them. Apps take stdin strings with --verify")
     a.add_argument("--count", type=int, default=32, help="up to this many inputs per function")
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--min", type=int, default=-16, help="inclusive sampling bound")
@@ -273,7 +273,7 @@ def dispatch(a):
                 "destination differs, choose a new --out")
         return {"file": str(a.out.resolve())}, f"Open {a.out.resolve()} in a browser. Everything runs offline."
     if a.action == "doctor":
-        data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc"]}
+        data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc", "ruby"]}
         import os
         data.update(python=sys.version.split()[0], wasm_linker=os.getenv("BLOOD_WASM_LD") or data["wasm-ld"])
         data["wasm_cc"] = os.getenv("BA_WASM_CC") or os.getenv("BLOOD_CC") or data["clang"]

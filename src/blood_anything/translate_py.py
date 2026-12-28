@@ -319,7 +319,27 @@ class _Body(ast.NodeTransformer):
         return node
 
 
-def _function(node, names, constants, helpers):
+def _parameters(name, positional, hints):
+    """Specialize missing annotations before validating operations such as sum(bytes)."""
+    kinds = hints.get(name)
+    require(name not in hints or (isinstance(kinds, (list, tuple)) and len(kinds) == len(positional)),
+            f"{name} expects {len(positional)} parameter types")
+    params = []
+    for i, arg in enumerate(positional):
+        declared = _annotation(arg.annotation) if arg.annotation else None
+        kind = "i32"
+        if kinds is not None:
+            kind = kinds[i]
+            require(isinstance(kind, str) and kind in _TYPES.values(),
+                    f"unsupported input type for {arg.arg}")
+            require(not declared or kind == declared
+                    or (kind == "i32" and declared in {"i64", "u32", "u64", "f64"}),
+                    f"input type for {arg.arg} conflicts with the Python annotation")
+        params.append((arg.arg, declared or kind))
+    return params
+
+
+def _function(node, names, constants, helpers, hints):
     require(isinstance(node, ast.FunctionDef), "async functions need a manual port")
     require(names[node.name] == 1, f"multiple bindings for {node.name!r}")
     require(not node.decorator_list, "decorated functions need a manual port")
@@ -330,7 +350,7 @@ def _function(node, names, constants, helpers):
     positional = args.posonlyargs + args.args
     require(not node.type_comment and not any(arg.type_comment for arg in positional),
             "use inline annotations instead of type comments")
-    params = [(arg.arg, _annotation(arg.annotation) if arg.annotation else "i32") for arg in positional]
+    params = _parameters(node.name, positional, hints)
     result = _annotation(node.returns) if node.returns else ""
     require(result not in {"bytes", "str"}, "bytes and str can only be passed as read-only input")
     if "sum" not in names and "*" not in names:
@@ -344,7 +364,9 @@ def _function(node, names, constants, helpers):
     return Function(node.name, params, result, body, node.lineno)
 
 
-def parse(source: str, path: str, *, imported=None) -> list[Function]:
+def parse(source: str, path: str, *, imported=None,
+          hints: dict[str, list[str]] | None = None) -> list[Function]:
+    require(hints is None or isinstance(hints, dict), "expected a mapping of function names to input types")
     try:
         module = ast.parse(source.removeprefix("\ufeff"), filename=path, type_comments=True)
         # ast.parse alone accepts invalid scopes, duplicate parameters and misplaced break/return.
@@ -359,7 +381,7 @@ def parse(source: str, path: str, *, imported=None) -> list[Function]:
     functions = []
     for node in definitions:
         try:
-            fn = _function(node, names, constants, helpers)
+            fn = _function(node, names, constants, helpers, hints or {})
         except (Problem, RecursionError) as exc:
             fn = Function.blocked(node.name, node.lineno, str(exc))
         fn.public = not node.name.startswith("_")

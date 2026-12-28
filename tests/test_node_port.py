@@ -28,8 +28,8 @@ class NodePort(unittest.TestCase):
         path = self.root / ("maths" + extension)
         path.write_text(source)
         base, units, summary = lower(path, self.out)
-        record, _, exports = units[0]
         self.assertFalse(summary["partial"], summary)
+        record, _, exports = units[0]
         _manifest(base, self.out, record, exports, label="caller", target="wasm", custom=custom,
                   count=3, seed=42, low=0, high=3, node=False, records=summary["files"])
         shutil.copyfile(RUNTIME / "port.mjs", self.out / "port.mjs")
@@ -94,25 +94,49 @@ writeFileSync("init.mjs", 'throw Error("stale code ran")');
 await assert.rejects(loadPort(plan), /init.mjs changed/);
 ''')
 
-    def test_wasm_uses_cli_audit_and_real_shadow_comparisons(self):
-        plan = self.plan('export function score(x) { if (x === 9) return 42; return x + 1; }',
-                         custom=[{"function": "score", "inputs": [[0], [1]]}])
-        # This fixture agrees at 0 and 1. It traps at -1 and disagrees at 9.
+    def verify_wasm(self, plan, exports, hex_wasm):
         build = self.out / "build"
         build.mkdir()
         wasm = build / "port.wasm"
-        wasm.write_bytes(bytes.fromhex(
-            "0061736d01000000 01060160017f017f 03020100 070e010a"
-            "706f72745f73636f7265 0000 0a120110 002000417f460440000b200041016a0b"))
+        wasm.write_bytes(bytes.fromhex(hex_wasm))
         for name in ("web.mjs", "bridge.mjs"):
             shutil.copyfile(RUNTIME / name, build / name)
         abi = dict(compiler=dict(version="test fixture"), sources=blood_sources(self.out / "port"),
                    wasm=dict(file=wasm.name, sha256=file_hash(wasm)),
-                   exports=dict(port_score=dict(args=["i32"], result="i32")),
+                   exports=exports,
                    artifacts={p.name: file_hash(p) for p in build.iterdir()})
         save(build / "abi.json", abi)
         with patch("blood_anything.build.build", return_value=(build, abi)):
             Session.from_path(plan).verify()
+
+    def test_utf16_strings_use_audited_bytes_and_reject_lone_surrogates(self):
+        plan = self.plan('export function units(s: string): number { return s.length; }', ".mts",
+                         custom=[{"function": "units", "inputs": [[""], ["🐍"], ["a\0b"]]}])
+        # One scratch allocation at offset 1. The export returns byte length >> 1.
+        self.verify_wasm(plan, dict(port_units=dict(args=["bytes"], result="i32")),
+                         "0061736d01000000 010c0260027f7f017f60027f7f00 030403000001 0503010001 "
+                         "073204 0a706f72745f756e6974730000 0b626c6f6f645f616c6c6f630001 "
+                         "0a626c6f6f645f667265650002 066d656d6f72790200 "
+                         "0a1103 070020014101760b 040041010b 02000b")
+        self.node(r'''
+const events = [];
+for (const mode of ["original", "blood", "shadow"]) {
+  const api = await loadPort(plan, {mode, cli, target: "wasm", report: event => events.push(event)});
+  for (const s of ["", "a\0b", "🐍", "\ufeff", "a\u0301", "\u{10ffff}"])
+    assert.equal(api.units(s), s.length);
+  for (const bad of ["\ud800", "x\udfff", new Uint8Array(), 31, null])
+    assert.throws(() => api.units(bad), /Unicode string/);
+}
+assert.deepEqual(events, []);
+''')
+
+    def test_wasm_uses_cli_audit_and_real_shadow_comparisons(self):
+        plan = self.plan('export function score(x) { if (x === 9) return 42; return x + 1; }',
+                         custom=[{"function": "score", "inputs": [[0], [1]]}])
+        # This fixture agrees at 0 and 1. It traps at -1 and disagrees at 9.
+        self.verify_wasm(plan, dict(port_score=dict(args=["i32"], result="i32")),
+                         "0061736d01000000 01060160017f017f 03020100 070e010a"
+                         "706f72745f73636f7265 0000 0a120110 002000417f460440000b200041016a0b")
         self.node('''
 const events = [];
 process.env.BA_TARGET = "native";

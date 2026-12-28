@@ -2,22 +2,24 @@
 from __future__ import annotations
 
 import ast
-from collections import Counter
 import math
-from pathlib import Path
 import re
+from collections import Counter
+from pathlib import Path
 
 from .core import Problem, require
+from .translate_text import TEXT_PREDICATES, string_literal, text_call
 from .translate_tokens import ASSIGN, Cursor, Token, _number, lex
 from .translate_types import resolve_results
 from .translation import Function
-
 
 _GROUP = {"(": ")", "[": "]", "{": "}"}
 _DECL = {"let", "const", "var"}
 _START = _DECL | {"function", "export", "import", "declare", "class", "interface",
                   "type", "module", "exports", "async"}
-_TYPES = {"number": "i32", "boolean": "bool", "Uint8Array": "bytes"}
+_TYPES = {"number": "i32", "boolean": "bool", "Uint8Array": "bytes", "string": "utf16"}
+_INPUTS = frozenset(_TYPES.values()) | {"f64"}
+_TEXT_METHODS = {"startsWith": "__text_starts", "endsWith": "__text_ends", "includes": "__text_includes"}
 _NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
 
@@ -124,6 +126,34 @@ def _constants(chunks, language, excluded):
     return {k: v for k, v in values.items() if names[k] == 1}
 
 
+class _TextComparisons(ast.NodeTransformer):
+    """Lower only literal equality after the shared parser has applied JS precedence."""
+
+    def __init__(self, parser):
+        self.parser = parser
+
+    def visit_Compare(self, node):
+        self.generic_visit(node)
+        left, right = node.left, node.comparators[0]
+        p = self.parser
+        if left in p.literals:
+            literal, value, step = left, right, 1
+        elif right in p.literals:
+            literal, value, step = right, left, -1
+        else:
+            return node
+        # The common AST erases the difference between == and ===. Look at the
+        # operator on the literal side, including a parenthesized literal.
+        i = p.literals.pop(literal) + step
+        while 0 <= i < len(p.tokens) and p.tokens[i].text == (")" if step > 0 else "("):
+            i += step
+        if not 0 <= i < len(p.tokens) or p.tokens[i].text not in {"===", "!=="}:
+            raise p.error("string comparisons require === or !==")
+        p.text_parameter(value)
+        call = text_call("__text_equal", value, literal)
+        return ast.UnaryOp(ast.Not(), call) if isinstance(node.ops[0], ast.NotEq) else call
+
+
 class _JS(Cursor):
     def __init__(self, tokens, language, bindings, constants):
         super().__init__(tokens, language)
@@ -132,7 +162,11 @@ class _JS(Cursor):
         # A var nested in a block can shadow a module name throughout the function.
         self.constants = {} if constants and any(t.text == "var" for t in tokens) else constants
         self.locals = {}  # name -> writable
+        self.parameters = set()
         self.byte_inputs = set()
+        self.length_inputs = set()
+        self.text_inputs = set()
+        self.literals = {}
         self.references = set()
         self.reductions = 0
 
@@ -162,6 +196,11 @@ class _JS(Cursor):
 
     def primary(self):
         name = self.peek()
+        if name.startswith(("'", '"')):
+            literal = string_literal(name)
+            self.literals[literal] = self.i
+            self.take()
+            return literal
         if name == "Math" and self.peek(1) == ".":
             if name in self.locals or name in self.module:
                 raise self.error("shadowed Math operation")
@@ -191,12 +230,33 @@ class _JS(Cursor):
                 raise self.error(f"unknown or uninitialized local {name}")
         return super().primary()
 
+    def text_parameter(self, value):
+        if not isinstance(value, ast.Name) or value.id not in self.parameters:
+            raise self.error("expected a named string parameter")
+        self.text_inputs.add(value.id)
+
     def postfix(self, value):
+        if self.peek() == "." and (self.peek(1) == "charCodeAt" or self.peek(1) in _TEXT_METHODS):
+            self.text_parameter(value)
+            self.take(".")
+            method = self.take()
+            self.take("(")
+            if method in _TEXT_METHODS:
+                literal = string_literal(self.take())
+                self.accept(",")
+                self.take(")")
+                return text_call(_TEXT_METHODS[method], value, literal)
+            index = self.expr()
+            self.take(")")
+            # JavaScript returns one UTF-16 code unit, including individual surrogates.
+            node = ast.Subscript(value, index, ast.Load())
+            node.code_unit = True
+            return node
         node = super().postfix(value)
         if isinstance(node, ast.Call) and node.func.id == "len" and self.peek(-1) == "length":
             node.func.builtin = True
             if isinstance(value, ast.Name):
-                self.byte_inputs.add(value.id)
+                self.length_inputs.add(value.id)
         elif isinstance(node, ast.Subscript) and isinstance(value, ast.Name):
             self.byte_inputs.add(value.id)
         return node
@@ -300,6 +360,8 @@ class _JS(Cursor):
             while True:
                 name = self.identifier()
                 typ = self.annotation()
+                if typ == "utf16":
+                    raise self.error("string values can only be passed as read-only parameters")
                 self.take("=")
                 value = self.initializer(statements)
                 self.declare(name, mutable)
@@ -384,7 +446,7 @@ class _JS(Cursor):
             raise self.error("loop bounds must stay fixed")
         return ast.For(ast.Name(name, ast.Store()), iterator, body, [])
 
-    def function(self, name, line, arrow):
+    def function(self, name, line, arrow, hints):
         params = []
         if arrow and self.peek() != "(":
             params.append((self.identifier(), None))
@@ -397,8 +459,19 @@ class _JS(Cursor):
                 if not self.accept(","):
                     break
             self.take(")")
+        if name in hints:
+            kinds = hints[name]
+            if not isinstance(kinds, (list, tuple)) or len(params) != len(kinds):
+                raise self.error(f"{name} expects {len(params)} parameter types")
+            for (key, declared), kind in zip(params, kinds):
+                if not isinstance(kind, str) or kind not in _INPUTS:
+                    raise self.error(f"unsupported input type for {key}")
+                if declared and kind != declared and (declared, kind) != ("i32", "f64"):
+                    raise self.error(f"input type for {key} conflicts with the TypeScript annotation")
+            params = [(key, kind) for (key, _), kind in zip(params, kinds)]
         for key, _ in params:
             self.declare(key, True)
+            self.parameters.add(key)
         result = self.annotation()
         if arrow:
             if self.newline():
@@ -414,15 +487,45 @@ class _JS(Cursor):
             raise self.error("unexpected syntax after function")
         if not any(isinstance(node, ast.Return) for stmt in body for node in ast.walk(stmt)):
             raise self.error("expected a scalar return")
-        if any(k in self.byte_inputs and t not in {None, "bytes"} for k, t in params):
-            raise self.error("byte operations require a Uint8Array parameter")
-        types = [(k, t or ("bytes" if k in self.byte_inputs else "i32")) for k, t in params]
-        if result == "bytes":
+        if self.literals:
+            _TextComparisons(self).visit(ast.Module(body, []))
+            if self.literals:
+                raise self.error("use string literals only for strict comparisons or text predicates")
+        types = []
+        for key, declared in params:
+            # An otherwise ambiguous .length retains the byte-array default.
+            kind = declared or ("utf16" if key in self.text_inputs else
+                                "bytes" if key in self.byte_inputs or key in self.length_inputs else "i32")
+            if key in self.byte_inputs and kind != "bytes":
+                raise self.error("byte operations require a Uint8Array parameter")
+            if key in self.length_inputs and kind not in {"bytes", "utf16"}:
+                raise self.error("length requires a Uint8Array or string parameter")
+            if key in self.text_inputs and kind != "utf16":
+                raise self.error("text operations require a string parameter")
+            types.append((key, kind))
+        text = {key for key, kind in types if kind == "utf16"}
+        if text:
+            _check_text_uses(body, text)
+        if result in {"bytes", "utf16"}:
             raise self.error("expected a scalar return type")
         return Function(name, types, result or "", body, line)
 
 
-def _definition(tokens, head, language, bindings, constants):
+def _check_text_uses(body, text):
+    """Keep string coercion, aliasing and implicit string results out of scalar inference."""
+    for node in ast.walk(ast.Module(body, [])):
+        if isinstance(node, ast.Call) and (node.func.id == "len" or node.func.id in TEXT_PREDICATES
+                                           or not getattr(node.func, "builtin", False)):
+            continue  # A direct helper call is checked against the helper signature.
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, ast.Name) or child.id not in text or getattr(child, "builtin", False):
+                continue
+            if isinstance(node, ast.Subscript) and child is node.value and getattr(node, "code_unit", False):
+                continue  # Unlike charCodeAt, bracket indexing returns a string.
+            raise Problem("use length, charCodeAt, text predicates or typed helpers with strings")
+
+
+def _definition(tokens, head, language, bindings, constants, hints):
     c = _JS(tokens, language, bindings, constants)
     public = c.accept("export")
     default = public and c.accept("default")
@@ -448,11 +551,10 @@ def _definition(tokens, head, language, bindings, constants):
             default = True
     elif not default and c.peek() not in {"async", "function"}:
         return None
-    if name or c.peek() == "=":
-        if not c.accept("="):
-            fn = Function.blocked(name, tokens[0].line, "expected a simple function binding")
-            fn.public = public
-            return fn
+    if (name or c.peek() == "=") and not c.accept("="):
+        fn = Function.blocked(name, tokens[0].line, "expected a simple function binding")
+        fn.public = public
+        return fn
     async_ = c.accept("async")
     regular = c.accept("function")
     generator = regular and c.accept("*")
@@ -465,7 +567,7 @@ def _definition(tokens, head, language, bindings, constants):
     try:
         require(not (ambient or generator or async_), "expected a synchronous function with a body")
         require(not internal or internal == name, "function expression has a different internal name")
-        fn = c.function(name, line, not regular)
+        fn = c.function(name, line, not regular, hints)
     except (Problem, RecursionError) as exc:
         fn = Function.blocked(name, line, str(exc))
     fn.public = public
@@ -474,8 +576,10 @@ def _definition(tokens, head, language, bindings, constants):
     return fn
 
 
-def parse(source: str, path: str, *, imported: dict[str, str] | None = None) -> list[Function]:
-    """Use only import names and scalar result types resolved by the project scanner."""
+def parse(source: str, path: str, *, imported: dict[str, str] | None = None,
+          hints: dict[str, list[str]] | None = None) -> list[Function]:
+    """Use resolved helper results and optional parameter kinds keyed by source function."""
+    require(hints is None or isinstance(hints, dict), "expected a mapping of function names to input types")
     language = "typescript" if Path(path).suffix in {".ts", ".mts", ".cts", ".tsx"} else "javascript"
     source = source.removeprefix("\ufeff")
     if source.startswith("#!"):
@@ -500,7 +604,7 @@ def parse(source: str, path: str, *, imported: dict[str, str] | None = None) -> 
     constants = _constants(chunks, language, bindings | reassigned)
     functions = []
     for tokens, head in chunks:
-        fn = _definition(tokens, head, language, bindings, constants)
+        fn = _definition(tokens, head, language, bindings, constants, hints or {})
         if fn is not None:
             if fn.name in exports:
                 fn.public = True

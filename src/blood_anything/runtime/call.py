@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 TYPES = dict(i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
              f64=c.c_double, bool=c.c_bool, bytes=c.POINTER(c.c_uint8))
 SAFE = 2**53 - 1
+ENCODINGS = {"str": "utf-32-le", "utf16": "utf-16-le", "utf8": "utf-8"}
 
 
 def decimal(text):
@@ -46,12 +47,12 @@ def text(value):
 
 
 def native_call(params, call):
-    """Python indexes code points. Pass exactly four little-endian bytes per scalar."""
-    if "str" not in params:
+    """Pass code points, UTF-16 units or UTF-8 bytes without a BOM or terminator."""
+    if not any(kind in ENCODINGS for kind in params):
         return call
 
     def invoke(*args):
-        return call(*(arg.encode("utf-32-le") if kind == "str" else arg
+        return call(*(arg.encode(ENCODINGS[kind]) if kind in ENCODINGS else arg
                       for kind, arg in zip(params, args, strict=True)))
 
     return invoke
@@ -62,7 +63,7 @@ def arguments(params, row):
         raise ValueError(f"expected a row of {len(params)} arguments")
     args = []
     for kind, value in zip(params, row):
-        if kind == "str":
+        if kind in ENCODINGS:
             args.append(text(value))
         elif kind != "bytes":
             args.append(scalar(kind, value))
@@ -141,6 +142,8 @@ def oracle(library, fn):
     target = library["oracle_" + fn["symbol"]]
     signature = []
     for kind in fn["params"]:
+        if kind in ENCODINGS:
+            kind = "bytes"
         signature.append(TYPES[kind])
         if kind == "bytes":
             signature.append(c.c_size_t)
@@ -161,7 +164,7 @@ def oracle(library, fn):
             raise ValueError("changed a read-only byte argument")
         return value
 
-    return call
+    return native_call(fn["params"], call)
 
 
 def bind(mode, spec, name, fn):
@@ -200,6 +203,10 @@ def main():
     fn = spec["functions"][name]
     if "str" in fn["params"] and spec["language"] != "python":
         raise ValueError("string inputs require a Python source")
+    if "utf16" in fn["params"] and spec["language"] not in ("javascript", "typescript"):
+        raise ValueError("UTF-16 inputs require a JavaScript or TypeScript source")
+    if "utf8" in fn["params"] and spec["language"] not in ("go", "rust"):
+        raise ValueError("UTF-8 inputs require a Go or Rust source")
     batches = [arguments(fn["params"], row) for row in rows]
     call = bind(sys.argv[1], spec, name, fn)
     print(json.dumps([result(fn["result"], call(*args)) for args in batches], allow_nan=False))

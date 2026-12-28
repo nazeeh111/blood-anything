@@ -10,7 +10,7 @@ from .profile import IGNORE
 
 
 _LANGUAGES = {
-    ".py": "python", ".go": "go", ".rs": "rust",
+    ".py": "python", ".rb": "ruby", ".go": "go", ".rs": "rust",
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
     ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
     ".c": "c", ".h": "c",

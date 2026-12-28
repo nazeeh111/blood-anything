@@ -9,11 +9,13 @@ from textwrap import indent
 from .core import Problem, require
 from .translation import Function, Value
 from .translate_vectors import vector_statement
+from .translate_text import TEXT_PREDICATES, text_predicate
 
 INT = {"i32", "u32", "i64", "u64"}
 NUMBER = INT | {"f64"}
 SCALAR = NUMBER | {"bool"}
-TYPES = {**{t: t for t in SCALAR}, "bytes": "[u8]", "str": "[u8]"}
+SLICES = {"bytes", "str", "utf8", "utf16"}
+TYPES = {**{t: t for t in SCALAR}, **dict.fromkeys(SLICES, "[u8]")}
 C = {"c", "cpp"}
 DYNAMIC = {"python", "javascript", "typescript"}
 BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "/",
@@ -125,7 +127,7 @@ class Emitter:
             var = self.fresh("v_" + name)
             arg = var
             if name in written:
-                require(kind not in ("bytes", "str"), f"{kind} parameter {name!r} is read-only")
+                require(kind not in SLICES, f"{kind} parameter {name!r} is read-only")
                 arg = self.fresh("arg_" + name)
                 self.prelude.append(f"let {var} = {arg}")
             params.append(f"{arg}: {TYPES[kind]}")
@@ -133,6 +135,11 @@ class Emitter:
             if kind == "str":
                 self.prelude += [f"// {var} contains Python code points in UTF-32LE.",
                                  f"assert({var}.len() % 4 == 0)"]
+            elif kind == "utf16":
+                self.prelude += [f"// {var} contains JavaScript code units in UTF-16LE.",
+                                 f"assert({var}.len() % 2 == 0)"]
+            elif kind == "utf8":
+                self.prelude.append(f"// {var} must contain valid UTF-8.")
         body, stopped = self.statements(fn.body)
         require(stopped, "a value must be returned on every path")
         signature = f"pub fn {self.target(fn.name)}({', '.join(params)}) -> {fn.result}"
@@ -162,6 +169,8 @@ class Emitter:
             return self.common([node.body, node.orelse])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             name = node.func.id
+            if getattr(node.func, "builtin", False) and name in TEXT_PREDICATES:
+                return "bool"
             if name in self.symbols and not getattr(node.func, "builtin", False):
                 return self.symbols[name].result
             if name in SCALAR:
@@ -170,7 +179,7 @@ class Emitter:
                 return "i32"
             if name in ("abs", "min", "max"):
                 return self.common(node.args)
-            if name == "len" and self.lang == "rust":
+            if name in ("len", "__utf8_count") and self.lang == "rust":
                 return "u64"
         return None
 
@@ -252,10 +261,12 @@ class Emitter:
             return self.call(node, expected)
         if isinstance(node, ast.Subscript):
             data, seq = self.expr(node.value)
-            require(seq in ("bytes", "str", "list"), "expected a byte or text sequence or a local list")
+            require(seq in SLICES or seq == "list", "expected a byte or text sequence or a local list")
             offset = self.offset(node.slice, self.length(data, seq))
             if seq == "str":
                 return self.character(data, offset)
+            if seq == "utf16":
+                return Value(f"std.bytes.load_u16_le({data}, {offset} * 2u64).to_i32()", "i32")
             if seq == "list":
                 return Value(f"{data}[{offset}]", "i32")
             kind = expected if expected in NUMBER else self.default
@@ -264,7 +275,8 @@ class Emitter:
 
     @staticmethod
     def length(data, kind):
-        return f"({data}.len() / 4u64)" if kind == "str" else f"{data}.len()"
+        width = {"str": 4, "utf16": 2}.get(kind)
+        return f"({data}.len() / {width}u64)" if width else f"{data}.len()"
 
     @staticmethod
     def character(data, index):
@@ -355,7 +367,7 @@ class Emitter:
 
     def division(self, node, a, b, kind):
         op = type(node.op)
-        floor = op is ast.FloorDiv or (self.lang == "python" and op is ast.Mod)
+        floor = op is ast.FloorDiv or (self.lang in {"python", "ruby"} and op is ast.Mod)
 
         def normal(x, y):
             if not floor:
@@ -412,6 +424,8 @@ class Emitter:
         name, args = node.func.id, node.args
         builtin = getattr(node.func, "builtin", False)
         require(builtin or name not in self.env, f"local {name!r} shadows a function")
+        if builtin and name in TEXT_PREDICATES:
+            return text_predicate(self, name, args)
         if name in self.symbols and not builtin:
             callee = self.symbols[name]
             require(not callee.reason, f"cannot call {name!r}: {callee.reason}")
@@ -426,9 +440,18 @@ class Emitter:
             return convert(self.expr(args[0]), name)
         if name == "ord" and builtin and self.lang == "python" and len(args) == 1:
             return Value(self.expr(args[0], "char").code, "i32")
+        if name == "__utf8_count" and builtin and len(args) == 1:
+            data = self.expr(args[0], "utf8").code
+            kind = "u64" if self.lang == "rust" else "i64"
+            count, byte = self.fresh("scalars"), self.fresh("byte")
+            # The bridge accepts Unicode strings only. Each non-continuation
+            # byte then starts exactly one Unicode scalar.
+            step = block([f"if ({byte} & 192u8) != 128u8 {{ {count} += 1 }}"])
+            body = block([f"let {count} = 0{kind}", f"for {byte} in {data} {step}", count])
+            return Value(f"({body})", kind)
         if name == "len" and len(args) == 1:
             data, seq = self.expr(args[0])
-            require(seq in ("bytes", "str", "list"), "len expects a sequence")
+            require(seq in SLICES or seq == "list", "len expects a sequence")
             kind = expected if expected in INT else self.hint(node) or self.default
             return convert(Value(self.length(data, seq), "u64"), kind)
         if name == "abs" and len(args) == 1:
@@ -451,7 +474,7 @@ class Emitter:
             var = self.env[name]
             require(var.kind == value.kind, f"cannot change the type of {name!r}")
             return f"{var.code} = {value.code}"
-        if self.lang == "python" and self.depth and not declare:
+        if self.lang in {"python", "ruby"} and self.depth and not declare:
             # Blood has lexical blocks. Share storage across Python branches,
             # but expose the local only on paths where it was assigned.
             if name not in self.storage:
@@ -546,7 +569,7 @@ class Emitter:
             test = self.condition(node.test)
             yes, left_stops, left = self.branch(node.body)
             no, right_stops, right = self.branch(node.orelse)
-            if self.lang == "python":
+            if self.lang in {"python", "ruby"}:
                 reachable = [env for stops, env in ((left_stops, left), (right_stops, right))
                              if not stops]
                 if reachable:
@@ -603,7 +626,9 @@ class Emitter:
         name, source = node.target.id, node.iter
         declare = self.lang != "python" or name not in self.env
         if isinstance(source, ast.Name):
-            data = self.expr(source, "bytes").code
+            data, kind = self.expr(source)
+            require(kind == "bytes" or (kind == "utf8" and self.lang == "rust"),
+                    "expected bytes for byte iteration")
             item = self.fresh("byte")
             value = Value(f"{item}.to_{self.default}()", self.default)
             return [], f"for {item} in {data}", [self.store(name, value, declare)]

@@ -5,6 +5,7 @@ import ast
 from collections import defaultdict, deque
 
 from .translation import Function
+from .translate_text import TEXT_PREDICATES
 
 
 def _infer(fn, signatures):
@@ -15,7 +16,7 @@ def _infer(fn, signatures):
     def combine(kinds):
         # A literal takes its enclosing width. Unknown calls gain a type as their helpers
         # are visited. Conflicting operands are diagnosed by the emitter.
-        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool", "bytes", "str", "char", "list")
+        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool", "bytes", "str", "utf8", "utf16", "char", "list")
         return max(kinds, key=priority.index, default="")
 
     def kind(expr):
@@ -42,6 +43,8 @@ def _infer(fn, signatures):
             return combine(map(kind, (expr.body, expr.orelse)))
         if isinstance(expr, ast.Call):
             name = expr.func.id
+            if getattr(expr.func, "builtin", False) and name in TEXT_PREDICATES:
+                return "bool"
             if name in signatures and not getattr(expr.func, "builtin", False):
                 return signatures[name]
             if name == "list":
@@ -120,7 +123,7 @@ def resolve_results(functions: list[Function], *, imported: dict[str, str] | Non
                 pending.append(caller)
                 queued.add(caller)
     for fn in untyped.values():
-        if fn.result in ("str", "bytes", "list", "char"):
+        if fn.result in ("str", "bytes", "utf8", "utf16", "list", "char"):
             fn.reason = f"{fn.result} cannot be returned, expected a scalar result"
         elif not fn.result and not fn.reason:
             fn.reason = "could not infer a scalar result, add a return annotation"

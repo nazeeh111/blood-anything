@@ -1,4 +1,4 @@
-# Port a function to Blood in seven languages
+# Port a function to Blood in eight languages
 
 For loops, helper calls and multi-file inputs, start with
 [`translate`](translation.md). To try it without a compiler, save one of the
@@ -123,6 +123,19 @@ pub fn discount(n: i32) -> i32 {
 
 Give each arm a single expression. End with `_` or cover both boolean values.
 Guards and destructuring patterns need a manual port.
+
+## Ruby to Blood
+
+Use `translate` for top-level methods with explicit parentheses, integer
+arithmetic and boolean conditions. Verification runs trusted source with Ruby.
+
+```sh
+printf '%s\n' 'def band(n, enabled)' '  enabled || n.odd? ? n / 3 : n % 7' 'end' > band.rb
+printf '%s\n' '{"function":"band","inputs":[[-10,true],[-8,false],[9,false]]}' > rows.jsonl
+blood-anything translate band.rb bands --cases rows.jsonl --verify --target both
+```
+
+These calls return `[-4, 6, 3]`. Negative integer division rounds down.
 
 ## Go to Blood
 

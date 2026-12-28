@@ -1,14 +1,14 @@
-"""Lower Go scalar functions and read-only byte slices without running Go."""
+"""Lower Go scalar functions, strings and read-only byte slices without running Go."""
 from __future__ import annotations
 
 import ast
 from collections import Counter
 from copy import copy, deepcopy
+from itertools import pairwise
 
 from .core import Problem
 from .translate_tokens import Cursor, Token, lex
 from .translation import Function
-
 
 # The native Go adapter targets 64-bit hosts.
 _TYPES = {"int": "i64", "uint": "u64", "int32": "i32", "uint32": "u32",
@@ -90,9 +90,11 @@ def _units(tokens: list[Token]):
 
 
 class _Go(Cursor):
-    def __init__(self, tokens, constants=None):
+    def __init__(self, tokens, constants=None, utf8_package=None, rune_conversion=True):
         super().__init__(tokens, "go")
         self.constants = constants or {}
+        self.utf8_package = utf8_package
+        self.rune_conversion = rune_conversion
         self.locals: dict[str, str | ast.Constant] = {}
         self.step = []
         self.in_expr = False
@@ -101,7 +103,7 @@ class _Go(Cursor):
     def scalar(self):
         name = self.take()
         if name not in _TYPES:
-            raise self.error(f"unsupported Go type {name!r}, use an integer, bool, float64 or []byte input")
+            raise self.error(f"unsupported Go type {name!r}, use a scalar, string or []byte input")
         return _TYPES[name]
 
     def names(self):
@@ -128,6 +130,8 @@ class _Go(Cursor):
                 if not self.accept("]") or self.take() not in {"byte", "uint8"}:
                     raise self.error("only read-only []byte or []uint8 slices are supported")
                 kind = "bytes"
+            elif self.accept("string"):
+                kind = "utf8"
             else:
                 kind = self.scalar()
             for arg in names:
@@ -172,6 +176,21 @@ class _Go(Cursor):
             if len(rune) != 1:
                 raise self.error("use a single character or a numeric rune value")
             return ast.Constant(ord(rune))
+        count = (name == self.utf8_package and name not in self.locals
+                 and self.peek(1) == "." and self.peek(2) == "RuneCountInString")
+        convert = (self.rune_conversion and name == "len" and self.peek(1) == "("
+                   and self.peek(2) == "[" and "len" not in self.locals and "rune" not in self.locals)
+        if count or convert:
+            prefix = (name, ".", "RuneCountInString", "(") if count else ("len", "(", "[", "]", "rune", "(")
+            for token in prefix:
+                self.take(token)
+            arg = self.expr()
+            if not isinstance(arg, ast.Name) or self.locals.get(arg.id) != "utf8":
+                raise self.error("rune counting requires a string parameter")
+            self.take(")")
+            if convert:
+                self.take(")")
+            return ast.Call(_builtin("__utf8_count"), [arg], [])
         if self.peek(1) == ".":
             raise self.error("Go selectors and package calls need a manual port")
         if name in _TYPES and name not in self.locals and self.peek(1) == "(":
@@ -191,7 +210,10 @@ class _Go(Cursor):
         self.in_expr = True
         value = super().expr(min_prec)
         self.in_expr = False
-        return _ByteArithmetic().visit(value) if "bytes" in self.locals.values() else value
+        # Indexing a Go string yields a byte, including inside a multibyte rune.
+        if any(kind in ("bytes", "utf8") for kind in self.locals.values()):
+            return _ByteArithmetic().visit(value)
+        return value
 
     def block(self):
         previous = self.locals.copy()
@@ -259,6 +281,8 @@ class _Go(Cursor):
             raise self.error(f"cannot assign non-local {name!r}")
         if self.locals[name] == "bytes":
             raise self.error("byte slices are read-only")
+        if self.locals[name] == "utf8":
+            raise self.error("string inputs are read-only")
         if self.locals[name] == "byte":
             raise self.error("convert the byte to a wider integer before updating it")
         if isinstance(self.locals[name], ast.Constant):
@@ -304,7 +328,10 @@ class _Go(Cursor):
         source = self.expr()
         if self.peek() or len(names) > 2:
             raise self.error("unsupported range clause")
-        is_bytes = isinstance(source, ast.Name) and self.locals.get(source.id) == "bytes"
+        kind = self.locals.get(source.id) if isinstance(source, ast.Name) else None
+        if kind == "utf8":
+            raise self.error("range over a Go string visits runes, use a byte-indexed loop")
+        is_bytes = kind == "bytes"
         if len(names) == 2 and not is_bytes:
             raise self.error("two range variables require a []byte input")
         if names and all(name == "_" for name in names):
@@ -402,7 +429,15 @@ def parse(source: str, path: str) -> list[Function]:
     # unresolved so only functions that depend on them are declined.
     declarations = list(units)
     constants = {}
+    utf8_package, rune_conversion = None, True
     for unit in declarations:
+        if unit[0].text == "import":
+            # Resolve the standard library by import path, never by name alone.
+            for prev, token in pairwise(unit):
+                if token.text in {'"unicode/utf8"', '`unicode/utf8`'} and prev.text not in {".", "_"}:
+                    utf8_package = prev.text if prev.text.isidentifier() and prev.text != "import" else "utf8"
+        elif len(unit) > 1 and unit[1].text in {"len", "rune"}:
+            rune_conversion = False
         if unit[0].text == "const":
             parser = _Go(unit)
             try:
@@ -413,7 +448,7 @@ def parse(source: str, path: str) -> list[Function]:
                 constants.update(parser.locals)
     functions = []
     for unit in declarations:
-        parser = _Go(unit, constants)
+        parser = _Go(unit, constants, utf8_package, rune_conversion)
         if parser.peek() in {"const", "import", "type", "var"}:
             continue
         line = unit[0].line

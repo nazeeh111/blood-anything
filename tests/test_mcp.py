@@ -82,6 +82,42 @@ class Stdio(unittest.TestCase):
         self.assertEqual([r["error"]["code"] for r in (missing, wrong, malformed)], [-32602, -32022, -32602])
         self.assertEqual(wrong["error"]["data"]["supported"], [MODERN, LEGACY])
 
+    def test_inline_examples_are_type_hints_only(self):
+        private = "π👩‍💻-private-example"
+        source = "export function score(text, enabled){ return enabled ? text.length : 0; }"
+        example = {"function": "score", "inputs": [[private, True], ["", False]]}
+        base = dict(language="javascript", source=source)
+        invalid = [
+            None, [], "/tmp/data.json", [dict(example, inputs=[])],
+            [dict(example, path="/tmp/data.json")], [dict(example, function="unknown")],
+            [dict(example, function=private, inputs=[None])],
+            [dict(example, function="private_example_name", inputs=[None])],
+            [dict(example, inputs=[[private, True], [1, False]])],
+            [dict(example, inputs=[[True, private]])],
+            [dict(example, inputs=[[private]])], [dict(example, inputs=[["é" * 32768, True]])],
+        ]
+        listing, *blocked, valid = self.exchange(
+            rpc(1, "tools/list", _meta=META),
+            *(call(i, dict(base, examples=bad)) for i, bad in enumerate(invalid, 2)),
+            call(20, dict(language="python", source="def f(n): return n\nprint(f(int(input())))",
+                          app=True, examples=[{"function": "f", "inputs": [[1]]}])),
+            call(21, dict(base, examples=[example])))
+        tool, = listing["result"]["tools"]
+        self.assertIn("examples", tool["inputSchema"]["properties"])
+        for reply in blocked:
+            self.assertTrue(reply["result"]["isError"])
+            self.assertEqual(reply["result"]["structuredContent"]["status"], "blocked")
+        self.assertNotIn(private, json.dumps([*blocked, valid], ensure_ascii=False))
+        self.assertNotIn("private_example_name", str(blocked))
+        result = valid["result"]
+        self.assertFalse(result["isError"])
+        report = result["structuredContent"]
+        self.assertEqual(json.loads(result["content"][0]["text"]), report)
+        self.assertEqual(report["files"][0]["functions"][0]["params"], ["utf16", "bool"])
+        self.assertEqual(report["status"], "emitted")
+        self.assertIn("v_enabled: bool", report["code"]["port.blood"])
+        self.assertIn("UTF-16LE", report["code"]["port.blood"])
+
     def test_no_files_or_commands_and_clear_diagnostics(self):
         args = dict(language="python", source="def keep(x): return x")
         invalid = [{**args, "path": "../secret.py"}, {**args, "verify": True},

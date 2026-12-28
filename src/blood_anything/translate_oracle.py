@@ -44,12 +44,15 @@ def _c(symbol, origin, params, result, cpp):
 def _rust(symbol, origin, params, result, edition):
     decl, args = [], []
     for i, kind in enumerate(params):
-        if kind == "bytes":
+        if kind in ("bytes", "utf8"):
             decl.extend([f"a{i}: *const u8", f"n{i}: usize"])
             # Rust slices require a non-null pointer even when empty.
             lib = "std" if edition == "2015" else "core"
-            args.append(f"if n{i} == 0 {{ &[] }} else {{ unsafe {{ "
-                        f"::{lib}::slice::from_raw_parts(a{i}, n{i}) }} }}")
+            value = (f"if n{i} == 0 {{ &[] }} else {{ unsafe {{ "
+                     f"::{lib}::slice::from_raw_parts(a{i}, n{i}) }} }}")
+            if kind == "utf8":
+                value = f'::{lib}::str::from_utf8({value}).expect("invalid UTF-8 oracle input")'
+            args.append(value)
         else:
             decl.append(f"a{i}: {kind}")
             # The native front end maps isize/usize to i64/u64.
@@ -69,9 +72,11 @@ def _go(symbol, origin, params, result):
     decl, args = [], []
     for i, kind in enumerate(params):
         arg, size = _names(i, origin)
-        if kind == "bytes":
+        if kind in ("bytes", "utf8"):
             decl.extend([f"{arg} *C.uint8_t", f"{size} C.size_t"])
             value = f"unsafe.Slice((*byte)(unsafe.Pointer({arg})), int({size}))"
+            if kind == "utf8":
+                value = f"string({value})"
         else:
             decl.append(f"{arg} {SCALARS[kind][3]}")
             value = f"{SCALARS[kind][2]}({arg})"
@@ -92,6 +97,7 @@ def _units(source: bytes, language: str, functions: dict[str, dict], *, edition=
     require(functions, "no functions selected for verification")
     path = rf"{_NAME}(?:::{_NAME})*" if language in {"rust", "cpp"} else _NAME
     wrappers, seen = [], set()
+    sequences = {"bytes", "utf8"} if language in ("rust", "go") else {"bytes"}
     for name, spec in functions.items():
         origin = spec.get("origin") or name
         symbol = "oracle_" + spec["symbol"]
@@ -100,7 +106,7 @@ def _units(source: bytes, language: str, functions: dict[str, dict], *, edition=
                 f"invalid native name for {name!r}")
         require(symbol not in seen, f"duplicate oracle symbol {symbol}")
         seen.add(symbol)
-        require(result in SCALARS and all(t in SCALARS or t == "bytes" for t in params),
+        require(result in SCALARS and all(t in SCALARS or t in sequences for t in params),
                 f"unsupported native signature for {name!r}")
         if language == "rust":
             wrappers.append(_rust(symbol, origin, params, result, edition))
@@ -118,7 +124,7 @@ def _units(source: bytes, language: str, functions: dict[str, dict], *, edition=
         tokens = lex(text, "go")
         main = any(a.text == "func" and b.text == "main" for a, b in zip(tokens, tokens[1:]))
         imports = f'package main\n/*\n{_HEADERS}*/\nimport "C"\nimport "reflect"\n'
-        if any("bytes" in spec["params"] for spec in functions.values()):
+        if any(t in sequences for spec in functions.values() for t in spec["params"]):
             imports += 'import "unsafe"\n'
         if not main:
             body += "\nfunc main() {}\n"

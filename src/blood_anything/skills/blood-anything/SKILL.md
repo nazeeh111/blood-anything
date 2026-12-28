@@ -1,6 +1,6 @@
 ---
 name: blood-anything
-description: Translate code to the Blood language, repair a generated port, or verify a migration. Use for Python, JS, TS, Rust, C, C++ or Go source, or to compare any two executable commands. Local CLI with native and Wasm replay.
+description: Translate code to the Blood language, repair a generated port, or verify a migration. Use for Python, JS, TS, Rust, C, C++, Ruby or Go source, or to compare any two executable commands. Local CLI with native and Wasm replay.
 ---
 
 # Blood Anything
@@ -24,6 +24,11 @@ Pass the parent folder for cross-file helpers or `Cargo.toml` for Rust. Use
 `--app` for a Python integer command. For a pasted snippet pipe source text
 into `blood-anything translate - --language python --agent` or use the optional
 MCP tool `translate_source`. Both previews only translate.
+
+For dynamic signatures pass `--cases FILE` to `translate` before reviewing.
+This infers types without running the source. The MCP equivalent is an
+`examples` array of batches. Keep sensitive inputs local. Supply the file to
+`verify` again to replay those rows, or pass separate held-out examples.
 
 ## Read the result
 

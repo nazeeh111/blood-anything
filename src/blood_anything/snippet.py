@@ -8,14 +8,15 @@ from .core import Problem, require, wire
 from .translate import lower
 
 
-_SUFFIX = {"python": ".py", "javascript": ".mjs", "typescript": ".mts",
+_SUFFIX = {"python": ".py", "ruby": ".rb", "javascript": ".mjs", "typescript": ".mts",
            "rust": ".rs", "go": ".go", "c": ".c", "cpp": ".cpp"}
 LANGUAGES = tuple(_SUFFIX)
 MAX_SOURCE_BYTES = 64 * 1024
+MAX_EXAMPLE_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 256 * 1024
 
 
-def snippet(source: str, language: str, *, functions=(), app=False) -> dict:
+def snippet(source: str, language: str, *, functions=(), app=False, examples=None) -> dict:
     """Return a static translation and its generated files, never an execution verdict."""
     require(isinstance(language, str) and language in _SUFFIX,
             "choose a language from " + ", ".join(LANGUAGES))
@@ -33,12 +34,38 @@ def snippet(source: str, language: str, *, functions=(), app=False) -> dict:
         raise Problem("expected Unicode source without unpaired surrogates") from exc
     require(len(data) <= MAX_SOURCE_BYTES, "source exceeds 64 KiB, use a file or a smaller snippet")
 
+    if examples is not None:
+        require(not app, "examples are for library functions, omit app")
+        require(isinstance(examples, list) and examples, "examples must be a nonempty list of call batches")
+        try:
+            size = len(wire(examples))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise Problem("examples must contain valid JSON values") from exc
+        require(size <= MAX_EXAMPLE_BYTES, "examples exceed 64 KiB, send fewer rows")
+        for index, batch in enumerate(examples, 1):
+            name = batch.get("function") if isinstance(batch, dict) else None
+            require(isinstance(name, str) and name.isidentifier(),
+                    f"example batch {index} requires a function identifier")
+
     try:
         with TemporaryDirectory(prefix="ba-snippet-") as tmp:
             path = Path(tmp) / ("snippet" + _SUFFIX[language])
             out = path.parent / "translated"
             path.write_bytes(data)
-            _, _, report = lower(path, out, functions=functions, app=app)
+            try:
+                _, units, report = lower(path, out, functions=functions, app=app, custom=examples)
+            except Problem as exc:
+                # Keep the location of invalid input without echoing an unverified function name.
+                name, _, detail = str(exc).partition(" ")
+                if examples and detail.startswith(("batch ", "row ")) and any(
+                        b["function"] == name for b in examples):
+                    raise Problem("example " + detail) from None
+                raise
+            if examples is not None:
+                exports = {name for _, _, table in units for name in table}
+                for index, batch in enumerate(examples, 1):
+                    require(batch["function"] in exports,
+                            f"example batch {index} needs a selected, translatable function with compatible arguments")
             del report["source_root"]
             report["code"] = {name: (out / "port" / name).read_bytes().decode("utf-8")
                               for name in report.get("sources", {})}

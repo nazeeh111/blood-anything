@@ -1,17 +1,29 @@
 """Exercise JS and TS parsing on source strings without executing project modules."""
 import ast
 import json
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.core import Problem
 from blood_anything.translate_emit import emit
 from blood_anything.translate_js import parse
+
+
+def _fixture_score(fn):
+    """Run only this test file's fixed score fixtures against Node."""
+    signature = ", ".join(key for key, _ in fn.params)
+    tree = ast.parse(f"def score({signature}): pass")
+    tree.body[0].body = fn.body
+    namespace = {"__builtins__": {"range": range, "max": max, "len": len}}
+    code = compile(ast.fix_missing_locations(tree), "<score fixture>", "exec")
+    exec(code, namespace)  # noqa: S102 - test-owned AST with restricted builtins
+    return namespace["score"]
 
 
 class JavaScript(unittest.TestCase):
@@ -75,6 +87,156 @@ class JavaScript(unittest.TestCase):
         self.assertIsInstance(loop.body[0].body[0], ast.Continue)
         self.assertIsInstance(loop.body[1].body[0], ast.AugAssign)
 
+    def test_hints_specialize_untyped_and_typescript_number_parameters(self):
+        source = """
+            const quote = (price, free) => free || price >= 30 ? 0 : 4;
+            export {quote as cost};
+            export const weight = (units: number): number => units * 2
+        """
+        hints = {"quote": ["i32", "bool"], "weight": ["f64"]}
+        quote, weight = parse(source, "cart.ts", hints=hints)
+        self.assertEqual((quote.origin, quote.params), ("cost", [("price", "i32"), ("free", "bool")]))
+        self.assertEqual((weight.params, weight.result), ([("units", "f64")], "f64"))
+        self.assertEqual(hints, {"quote": ["i32", "bool"], "weight": ["f64"]})
+        self.assertIn("bool", emit(quote, {}, {"quote": "port_quote"}, "typescript"))
+
+    def test_hint_conflicts_block_only_the_named_definition(self):
+        for annotation, kinds in [("number", ["bool"]), ("boolean", ["i32"]),
+                                  ("string", ["bytes"]), ("Uint8Array", ["utf16"]),
+                                  ("number", ["u32"]), ("number", []), ("number", ["i32", "i32"])]:
+            with self.subTest(annotation=annotation, kinds=kinds):
+                bad, good = parse(f"const bad = (x: {annotation}) => 0; export const good = x => x",
+                                  "demo.ts", hints={"bad": kinds})
+                self.assertTrue(bad.reason)
+                self.assertFalse(good.reason)
+
+    def test_length_does_not_change_the_default_byte_contract(self):
+        source = "export const size = s => s.length"
+        default, = self.accepted(source)
+        hinted, = parse(source, "size.mjs", hints={"size": ["utf16"]})
+        typed, helper = self.accepted("""
+            export const size = (s: string): number => units(s)
+            const units = (s: string) => s.length
+        """, "size.ts")
+        self.assertEqual(default.params, [("s", "bytes")])
+        for fn in (hinted, typed, helper):
+            self.assertEqual((fn.params, fn.result), ([("s", "utf16")], "i32"))
+        self.assertEqual(ast.unparse(helper.body[0].value), "len(s)")
+        self.assertTrue(helper.body[0].value.func.builtin)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_code_units_match_node_across_surrogate_pairs_and_nul(self):
+        source = """
+            export function score(s) {
+                let total = s.length;
+                for (let i = 0; i < s.length; ++i) {
+                    total += s.charCodeAt(i) * (i + 1);
+                }
+                return total;
+            }
+        """
+        fn, = self.accepted(source)
+        self.assertEqual(fn.params, [("s", "utf16")])
+        self.assertEqual(ast.unparse(fn.body[1].body[0].value), "s[i] * (i + 1)")
+        score = _fixture_score(fn)
+        rows = ["", "abc", "é", "e\u0301", "🩸", "👩‍💻", "a\0z"]
+        js = source + f"console.log(JSON.stringify({json.dumps(rows)}.map(score)))"
+        expected = subprocess.check_output(["node", "--input-type=module", "-e", js], timeout=20)
+        actual = []
+        for row in rows:
+            raw = row.encode("utf-16-le")
+            actual.append(score([a + 256 * b for a, b in zip(raw[::2], raw[1::2])]))
+        self.assertEqual(actual, json.loads(expected))
+
+    def test_reject_string_results_and_mixed_sequence_operations(self):
+        for expr in ["s", "s[0]", "s[0].length", "s + 1", "s === s", "s.charAt(0)", "s.charCodeAt()",
+                     "s.charCodeAt(1, 2)", "s.reduce((n, b) => n + b, 0)", "Math.max(s, 1)"]:
+            with self.subTest(expr=expr):
+                bad, good = parse(f"const bad = (s: string) => {expr}; "
+                                  "export const good = (s: string) => s.charCodeAt(0)", "text.ts")
+                self.assertTrue(bad.reason)
+                self.assertFalse(good.reason)
+        local, = parse("function bad() { const x = 1; return x.charCodeAt(0) }", "text.js")
+        self.assertTrue(local.reason)
+        for expr, kind in [("x.length", "bool"), ("x.charCodeAt(0)", "bytes"), ("x[0]", "utf16")]:
+            bad, = parse(f"export const bad = x => {expr}", "text.mjs", hints={"bad": [kind]})
+            self.assertTrue(bad.reason)
+
+    def test_literal_predicates_support_typed_strings_and_preserve_helper_names(self):
+        user, allowed, rejected = self.accepted("""
+            function __text_equal(x: number) { return x + 2 }
+            export const allowed = (s: string): boolean =>
+                (s === "ok" || s.startsWith("yes:")) && !s.endsWith("?")
+            export const rejected = (s: string) => ('no') !== s ? s.includes('!') : false
+        """, "labels.ts")
+        symbols = {f.name: f for f in (user, allowed, rejected)}
+        names = {name: "port_" + name for name in symbols}
+        self.assertEqual(user.result, "i32")
+        for fn in (allowed, rejected):
+            self.assertEqual((fn.params, fn.result), ([("s", "utf16")], "bool"))
+            blood = emit(fn, symbols, names, "typescript")
+            self.assertIn("std.bytes.eq(v_s,", blood)
+            self.assertNotIn("port___text_equal(", blood)
+        self.assertIn("std.bytes.ends_with(", emit(allowed, symbols, names, "typescript"))
+        self.assertIn("(!std.bytes.eq(", emit(rejected, symbols, names, "typescript"))
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_literal_predicate_bytes_match_node_including_unaligned_lookalikes(self):
+        source = r"""
+            export const exact = s => s === ('\uD83E\uDE78')
+            export const except = s => '\x41\0a' !== s
+            export const starts = s => s.startsWith('\uD83E')
+            export const ends = s => s.endsWith('é\u{1FA78}')
+            export const has = s => s.includes('A')
+            export const empty = s => s.includes('')
+        """
+        # "䄀\0" contains A's byte pair at an odd offset, between code units.
+        rows = ["", "🩸", "é🩸", "e\u0301🩸", "A", "䄀\0", "A\0a", "A🩸", "🩸A"]
+        js = source + f"console.log(JSON.stringify({json.dumps(rows)}.map(s => " \
+                      "[exact(s),except(s),starts(s),ends(s),has(s),empty(s)])))"
+        expected = subprocess.check_output(["node", "--input-type=module", "-e", js], timeout=20)
+        exact, other, starts, ends, has, empty = self.accepted(source)
+
+        def pattern(fn, op):
+            blood = emit(fn, {}, {fn.name: "port_" + fn.name}, "javascript")
+            self.assertIn("std.bytes." + op + "(", blood)
+            raw, = re.findall(r'b"((?:\\x[0-9a-f]{2})*)"', blood)
+            return bytes.fromhex(raw.replace("\\x", ""))
+
+        a, b = pattern(exact, "eq"), pattern(other, "eq")
+        c, d = pattern(starts, "starts_with"), pattern(ends, "ends_with")
+        needle = pattern(has, "starts_with")
+        self.assertIn("+= 2u64", emit(has, {}, {"has": "port_has"}, "javascript"))
+        self.assertIn("return true", emit(empty, {}, {"empty": "port_empty"}, "javascript"))
+        actual = []
+        for row in rows:
+            data = row.encode("utf-16-le")
+            aligned = any(data.startswith(needle, i) for i in range(0, len(data), 2))
+            actual.append([data == a, data != b, data.startswith(c), data.endswith(d), aligned, True])
+        self.assertEqual(actual, json.loads(expected))
+
+    def test_text_predicates_reject_coercions_dynamic_patterns_and_invalid_escapes(self):
+        for expr in ["s == 'x'", "s != ('x')", "('x') == s", "s == 'x' === true", "'x' < s",
+                     "'x' === 'x'", "s === s", "'x'", "s + 'x'", "s.includes(s)", "s.startsWith(/x/)",
+                     "s.endsWith('x', 2)", "s.includes('x', 0)", r"s === '\041'", r"s === '\8'",
+                     r"s === '\xZZ'", r"s.startsWith('\u{110000}')", r"s.endsWith('\q')"]:
+            with self.subTest(expr=expr):
+                bad, good = parse(f"const bad = (s: string) => {expr}; "
+                                  "export const good = (s: string) => s.startsWith('x')", "text.ts")
+                self.assertTrue(bad.reason)
+                self.assertFalse(good.reason)
+        bad, = parse("const bad = x => x === 'x'", "text.js", hints={"bad": ["bytes"]})
+        self.assertTrue(bad.reason)
+
+    def test_generated_literals_are_data_and_scale_without_expanding_comparisons(self):
+        value = '"\\\n}) // 👋' + "a" * 1000
+        fn, = self.accepted(f"export const match = s => s === {json.dumps(value)}")
+        blood = emit(fn, {}, {"match": "port_match"}, "javascript")
+        self.assertEqual(blood.count("std.bytes.eq("), 1)
+        self.assertNotIn("}) //", blood)
+        raw, = re.findall(r'b"((?:\\x[0-9a-f]{2})*)"', blood)
+        self.assertEqual(bytes.fromhex(raw.replace("\\x", "")), value.encode("utf-16-le"))
+
     def test_byte_for_of_and_descending_loop(self):
         total, = self.accepted("""
             export function sum(a) {
@@ -109,15 +271,12 @@ class JavaScript(unittest.TestCase):
         self.assertEqual(blood.count("for "), 2)
         self.assertNotIn("reduce(", blood)
         # Run the normalized loop IR from this trusted fixture on the same rows as Node.
-        tree = ast.parse("def score(data, bias): pass")
-        tree.body[0].body = fn.body
-        namespace = {}
-        exec(compile(ast.fix_missing_locations(tree), "<reducer fixture>", "exec"), namespace)
+        score = _fixture_score(fn)
         inputs = [[], [0], [255], [0, 2, 127, 255], list(range(256))]
         rows = [[data, bias] for data in inputs for bias in (-5, 0, 8)]
         js = source + f"console.log(JSON.stringify({rows}.map(([a,b]) => score(Uint8Array.from(a),b))))"
         result = subprocess.check_output(["node", "--input-type=module", "-e", js], timeout=20)
-        self.assertEqual([namespace["score"](bytes(a), b) for a, b in rows], json.loads(result))
+        self.assertEqual([score(bytes(a), b) for a, b in rows], json.loads(result))
 
     def test_typed_arrow_and_helper_reductions(self):
         count, step, total = self.accepted("""
@@ -207,7 +366,7 @@ class JavaScript(unittest.TestCase):
             export async function two(x) { return x; }
             export function* three(x) { yield x; }
             export const four = (x?: number) => x
-            export const five = (s: string): number => s.length
+            export const five = (s: string): string => s
             export function six(Math: number) { return Math.abs(0) }
             export const seven = (a: number, b: number) => a + b
         """, "input.ts")

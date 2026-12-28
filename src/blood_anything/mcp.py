@@ -30,6 +30,23 @@ _TOOL = {
             "functions": {"type": "array", "items": {"type": "string"},
                           "description": "Select functions by name, including their local helpers."},
             "app": {"type": "boolean", "description": "Translate a Python integer command."},
+            "examples": {
+                "type": "array", "minItems": 1,
+                "description": "Infer library argument types from positional calls. Up to 64 KiB of JSON. "
+                               "Never executed. Omit for app translations.",
+                "items": {
+                    "type": "object", "required": ["function", "inputs"], "additionalProperties": False,
+                    "properties": {
+                        "function": {"type": "string", "minLength": 1},
+                        "inputs": {"type": "array", "minItems": 1, "items": {
+                            "type": "array", "maxItems": 256, "items": {"anyOf": [
+                                {"type": "number"}, {"type": "boolean"}, {"type": "string"},
+                                {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+                            ]},
+                        }},
+                    },
+                },
+            },
         },
         "required": ["source", "language"],
         "additionalProperties": False,
@@ -46,7 +63,9 @@ def _call(args):
     # Reject additional properties before calling Python. No paths or execution flags.
     try:
         if set(args) - _TOOL["inputSchema"]["properties"].keys() or not {"source", "language"} <= args.keys():
-            raise Problem("Supply source and language. Only functions and app are optional.")
+            raise Problem("Supply source and language. Only functions, app and examples are optional.")
+        if "examples" in args and args["examples"] is None:
+            raise Problem("examples must be a nonempty list of call batches")
         report = snippet(**args)
         failed = not report["emitted"] or bool(report["missing"])
     except Problem as exc:

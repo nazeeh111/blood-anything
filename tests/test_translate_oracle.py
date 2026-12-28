@@ -27,6 +27,23 @@ def render(language, text):
 
 
 class OriginalWrappers(unittest.TestCase):
+    def test_rust_str_checked_utf8_including_null_empty_input(self):
+        source = "pub fn size(s: &str, b: &[u8]) -> usize { s.len() + b.len() }"
+        unit = render("rust", source)["caller.rs"]
+        self.assertIn("a0: *const u8, n0: usize, a1: *const u8, n1: usize", unit)
+        self.assertIn("::core::str::from_utf8(if n0 == 0 { &[] } else { unsafe { "
+                      "::core::slice::from_raw_parts(a0, n0) } }).expect(", unit)
+        self.assertEqual(unit.count("from_utf8"), 1)
+        self.assertNotIn("unchecked", unit)
+        self.assertIn("::core::slice::from_raw_parts(a1, n1)", unit)
+
+    def test_go_string_takes_a_length_delimited_copy(self):
+        source = "package text\nfunc Size(s string) int { return len(s) }"
+        unit = render("go", source)["caller.go"]
+        self.assertIn('import "unsafe"', unit)
+        self.assertIn("a0 *C.uint8_t, n0 C.size_t", unit)
+        self.assertIn("string(unsafe.Slice((*byte)(unsafe.Pointer(a0)), int(n0)))", unit)
+
     def test_c_multiple_original_functions_and_name_collision(self):
         source = """#include <stdint.h>
 static int twice(int x) { return x + x; }
@@ -109,10 +126,10 @@ func Enabled(b bool) bool { return b }"""
 
     def test_invalid_or_ambiguous_metadata_fails_before_generation(self):
         spec = {"symbol": "ba_x", "origin": "x", "params": [], "result": "i32"}
-        for patch in ({"origin": "x(); other"}, {"symbol": "a!"}, {"result": "bytes"},
-                      {"params": ["void"]}, {"origin": "module::x"}):
-            with self.subTest(patch=patch), self.assertRaises(Problem):
-                _units(b"", "c", {"x": {**spec, **patch}})
+        for change in ({"origin": "x(); other"}, {"symbol": "a!"}, {"result": "bytes"},
+                       {"params": ["void"]}, {"params": ["utf8"]}, {"origin": "module::x"}):
+            with self.subTest(change=change), self.assertRaises(Problem):
+                _units(b"", "c", {"x": {**spec, **change}})
         with self.assertRaisesRegex(Problem, "duplicate"):
             _units(b"", "rust", {"one": spec, "two": spec})
         with self.assertRaisesRegex(Problem, "package"):

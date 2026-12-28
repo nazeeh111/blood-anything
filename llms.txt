@@ -14,7 +14,7 @@
 - [README](README.md) — Install, run a first port and check the tested scope.
 - [Try Pixelmatch](docs/launch.md) — Inspect the wrong image, reduce it and apply the repair offline.
 - [Install](docs/install.md) — Local wheel, npm tarball, compiler and Wasm linker.
-- [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust and Go to Blood.
+- [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust, Go and Ruby to Blood.
 - [Workflow](docs/workflow.md) — Profile a workload, choose a boundary and replay the change.
 - [Agent skill](src/blood_anything/skills/blood-anything/SKILL.md) — Portable task instructions for Codex, Claude Code and OpenCode.
 - [Protocol](docs/protocol.md) — Executable, byte, structured-input and file effect contracts.

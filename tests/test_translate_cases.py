@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem, parse, wire
-from blood_anything.translate_cases import cases
+from blood_anything.translate_cases import cases, input_hints
 
 
 def sample(params, count=64, seed=17, low=-20, high=20):
@@ -17,6 +17,51 @@ def sample(params, count=64, seed=17, low=-20, high=20):
 
 
 class TranslationCases(unittest.TestCase):
+    def test_infer_argument_types_across_functions_and_batches(self):
+        batches = [
+            {"function": "shipping", "inputs": [[4999, False], [7500, False], [0, True]]},
+            {"function": "blend", "inputs": [[[], "", 2**32], [[0, 255], "🐟", 0]]},
+            {"function": "unit", "inputs": [[]]},
+            {"function": "blend", "inputs": [[[128], "e\u0301", -0.0]]},
+        ]
+        original = wire(batches)
+        expected = {"shipping": ["i32", "bool"], "blend": ["bytes", "str", "f64"], "unit": []}
+        self.assertEqual(input_hints(batches), expected)
+        self.assertEqual(input_hints(batches[::-1]), expected)
+        self.assertEqual(wire(batches), original)
+        self.assertEqual(input_hints(None), {})
+        self.assertEqual(input_hints([{"function": "f", "inputs": [[-2**31], [2**31 - 1]]}]), {"f": ["i32"]})
+
+    def test_inference_rejects_ambiguity_and_invalid_argument_values(self):
+        for batches in ([], {}, [None], [{"function": "", "inputs": [[]]}], [{"function": "f"}],
+                        [{"function": "f", "inputs": [], "result": 0}],
+                        [{"function": "f", "inputs": [[1]]}, {"function": "f", "inputs": [[]]}]):
+            with self.subTest(batches=batches), self.assertRaises(Problem):
+                input_hints(batches)
+        for rows in ([], [0], [[None]], [[{}]], [[1], [True]], [[0.5], ["0.5"]], [[], [1]], [[[]], [""]],
+                     [[2**31]], [[-2**31 - 1]], [[float("nan")]], [[float("inf")]], [[2.0**53]],
+                     [[[-1]]], [[[256]]], [[[1.5]]], [[[False]]], [["\ud800"]], [[1] * 257]):
+            with self.subTest(rows=rows), self.assertRaises(Problem):
+                input_hints([{"function": "f", "inputs": rows}])
+        with self.assertRaisesRegex(Problem, "f batch 1 row 2 argument 2: inconsistent"):
+            input_hints([{"function": "f", "inputs": [[0, True], [0, 1]]}])
+
+    def test_text_encodings_share_unicode_domains_and_probes(self):
+        from blood_anything.cases import generate, valid
+
+        expected = sample(["str", "bytes", "str"])
+        for kinds in (["utf8", "bytes", "utf16"], ["utf16", "bytes", "str"], ["utf8", "bytes", "utf8"]):
+            with self.subTest(kinds=kinds):
+                self.assertEqual(sample(kinds), expected)
+                domain = dict(type="calls", functions={"score": kinds}, min=-20, max=20)
+                prior = {"function": "score", "inputs": expected}
+                self.assertTrue(valid(prior, domain))
+                new, = generate(domain, 8, 731, [prior])
+                self.assertTrue(valid(new, domain))
+                self.assertTrue(all(row not in expected for row in new["inputs"]))
+                for bad in (True, 42, [12], "\ud800"):
+                    self.assertFalse(valid({"function": "score", "inputs": [[bad, [], ""]]}, domain))
+
     def test_fresh_rows_exclude_recordings_and_regressions_per_function(self):
         from blood_anything.cases import generate, valid
 

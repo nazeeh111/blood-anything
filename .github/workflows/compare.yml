@@ -1,0 +1,59 @@
+name: Native translation comparison
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-comparison
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: vincentkoc/blood-anything
+          ref: 8119453d9958005fea70ecec985a385c58dfc80b
+          path: .peer
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.26.12"
+          cache: false
+      - name: Install pinned tools in runner scratch
+        run: |
+          python3 scripts/toolchain.py --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          cd .peer
+          echo '6df3fe721fbd9c6c0d2a109fbb4ebe1bbce02abc1b6334e3edf42622d18aae73  package-lock.json' | shasum -a 256 -c -
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Expose the Blood compiler
+        run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
+      - name: Generate and replay each task on both CLIs
+        run: python3 scripts/compare_tools.py --peer .peer --out "$RUNNER_TEMP/native.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-comparison-${{ runner.os }}
+          path: ${{ runner.temp }}/native.json
+          if-no-files-found: error

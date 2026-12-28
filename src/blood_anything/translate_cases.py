@@ -5,12 +5,13 @@ from itertools import product
 import math
 import random
 
-from .core import LIMIT, require, wire
+from .core import LIMIT, Problem, require, wire
 
 
 _SAFE = 2**53 - 1
 _INTS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
          "i64": (-_SAFE, _SAFE), "u64": (0, _SAFE)}
+_TEXT_KINDS = {"str", "utf8", "utf16"}
 _BYTES = (b"", b"\xff", b"\0", b"\0\x7f\x80\xff\0", b"\xff" * 32, bytes(range(256)))
 # Paired probes distinguish Python code points from UTF-8 bytes, UTF-16 units
 # and normalized text. Keep related strings close enough to catch one bad edit.
@@ -22,13 +23,56 @@ _TEXT, _OTHER_TEXT = zip(
 )
 
 
+def input_hints(batches, *, defer_width=False) -> dict[str, list[str]]:
+    """Infer parameter kinds across every row for each dynamically typed export."""
+    from .runtime.call import arguments
+
+    if batches is None:
+        return {}
+    require(isinstance(batches, (tuple, list)) and batches, "expected nonempty JSONL call batches")
+    hints = {}
+    kinds = {int: "i32", bool: "bool", float: "f64", str: "str", list: "bytes"}
+    for index, batch in enumerate(batches, 1):
+        require(isinstance(batch, dict) and set(batch) == {"function", "inputs"}
+                and isinstance(batch["function"], str) and batch["function"].strip()
+                and isinstance(batch["inputs"], list) and batch["inputs"],
+                f"batch {index}: expected a function name and nonempty inputs")
+        name = batch["function"]
+        for number, row in enumerate(batch["inputs"], 1):
+            where = f"{name} batch {index} row {number}"
+            require(isinstance(row, list) and len(row) <= 256,
+                    f"{where}: expected an array of at most 256 arguments")
+            params = hints.setdefault(name, [None] * len(row))
+            require(len(row) == len(params), f"{where}: expected {len(params)} arguments")
+            for i, value in enumerate(row):
+                kind = kinds.get(type(value))
+                require(kind, f"{where} argument {i+1}: expected a scalar or byte array")
+                if params[i] and params[i] != kind:
+                    require({params[i], kind} == {"i32", "f64"},
+                            f"{where} argument {i+1}: inconsistent types {params[i]} and {kind}")
+                    kind = "f64"
+                params[i] = kind
+    # Check values after promotion. An integer may fit f64 but exceed i32,
+    # and the answer must not depend on which batch contained the float.
+    for index, batch in enumerate(batches, 1):
+        name = batch["function"]
+        for number, row in enumerate(batch["inputs"], 1):
+            try:
+                # Declarations can widen integers. Check exact widths once resolved.
+                signature = ["i64" if defer_width and t == "i32" else t for t in hints[name]]
+                arguments(signature, row)
+            except (ValueError, TypeError) as error:
+                raise Problem(f"{name} batch {index} row {number}: {error}") from error
+    return hints
+
+
 def _domain(kind, low, high, count):
     """Return boundary probes and, where feasible, a discrete sampling grid."""
     if kind == "bool":
         return (False, True), (False, True)
     if kind == "bytes":
         return _BYTES, None
-    if kind == "str":
+    if kind in _TEXT_KINDS:
         return _TEXT, None
     if kind == "f64":
         edges = [v for v in (float(low), float(high), 0.0, -0.0, 0.5, -0.5, 1.0, -1.0,
@@ -54,7 +98,7 @@ def _domain(kind, low, high, count):
 def _candidates(params, count, rng, low, high):
     domains = {kind: _domain(kind, low, high, count) for kind in dict.fromkeys(params)}
     edges = [domains[k][0] for k in params]
-    text_columns = [i for i, kind in enumerate(params) if kind == "str"]
+    text_columns = [i for i, kind in enumerate(params) if kind in _TEXT_KINDS]
     for column in text_columns[1::2]:
         edges[column] = _OTHER_TEXT
     grids = [domains[k][1] for k in params]
@@ -72,7 +116,7 @@ def _candidates(params, count, rng, low, high):
             return rng.choice(grid)
         if kind == "bytes":
             return rng.randbytes(rng.randint(1, 64))
-        if kind == "str":
+        if kind in _TEXT_KINDS:
             return "".join(rng.choices("aAbc09 \t\n\0é\u0301文😀", k=rng.randint(1, 64)))
         return rng.uniform(low, high)
 

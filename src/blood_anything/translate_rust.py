@@ -1,4 +1,4 @@
-"""Read scalar Rust functions and borrowed byte slices without running Rust."""
+"""Read scalar Rust functions and borrowed string or byte slices without running Rust."""
 from __future__ import annotations
 
 import ast
@@ -205,10 +205,13 @@ def _check_narrow(value: ast.expr, kind: str) -> None:
 
 def _type(c: Cursor) -> str:
     if c.accept("&"):
-        if c.peek().startswith("'"):
-            c.take()
+        lifetime = c.take() if c.peek().startswith("'") else ""
+        if c.accept("str"):
+            if lifetime == "'static":
+                raise c.error("a borrowed input cannot provide a static Rust string")
+            return "utf8"
         if c.peek() != "[" or [t.text for t in c.group("[", "]")] != ["u8"]:
-            raise c.error("only read-only &[u8] references are supported")
+            raise c.error("only read-only &[u8] and &str references are supported")
         return "bytes"
     kind = c.identifier()
     if kind in {"usize", "isize"}:
@@ -236,6 +239,7 @@ class _Rust(Cursor):
         self.constants = constants
         self.results = results
         self.types = {}
+        self.byte_views = {}
         self.rhs_start = None
         self.scopes = [{}]
         self.used = set()
@@ -267,7 +271,7 @@ class _Rust(Cursor):
         if not sig.accept("->"):
             raise sig.error("Rust function must return a scalar")
         result = sig.take() if sig.peek() in _NARROW else _type(sig)
-        if sig.peek() or result == "bytes":
+        if sig.peek() or result in {"bytes", "utf8"}:
             raise sig.error("unsupported Rust return type or signature")
         body = self._statements()
         if self.peek():
@@ -357,6 +361,34 @@ class _Rust(Cursor):
             other = [self._if()] if self.peek() == "if" else self.block()
         return ast.If(condition, then, other)
 
+    def _starts_iterator(self) -> bool:
+        if self.peek(1) != ".":
+            return False
+        if self.peek(2) == "as_bytes" and self.peek(5) == ".":
+            return self.peek(6) in {"iter", "into_iter"}
+        return self.peek(2) in {"iter", "into_iter", "bytes"}
+
+    def _byte_iterator(self) -> tuple[str, int]:
+        """Resolve the byte source and borrow depth of one iterator item."""
+        source, _, _ = self._lookup(self.identifier())
+        kind = self.types.get(source)
+        self.take(".")
+        if kind == "utf8" and self.accept("as_bytes"):
+            self.take("(")
+            self.take(")")
+            self.take(".")
+            kind = "bytes"
+        method = self.identifier()
+        if kind == "utf8" and method == "bytes":
+            refs = 0
+        elif kind == "bytes" and method in {"iter", "into_iter"}:
+            refs = 1
+        else:
+            raise self.error("use .bytes() on a string or .iter() on a byte slice")
+        self.take("(")
+        self.take(")")
+        return self.byte_views.get(source, source), refs
+
     def _loop(self) -> ast.stmt:
         kind = self.take()
         binding = None
@@ -364,13 +396,12 @@ class _Rust(Cursor):
             copied = self.accept("&")
             local = self.identifier()
             self.take("in")
-            if self.peek(1) == "." and self.peek(2) in {"iter", "into_iter"}:
-                name, _, _ = self._lookup(self.identifier())
+            if self._starts_iterator():
+                name, refs = self._byte_iterator()
+                if copied and not refs:
+                    raise self.error(".bytes() yields values, not references")
+                copied = copied or not refs
                 items = ast.Name(name, ast.Load())
-                self.take(".")
-                self.take()
-                self.take("(")
-                self.take(")")
                 if self.accept("."):
                     if self.take() not in {"copied", "cloned"} or copied:
                         raise self.error("expected .copied() on a borrowed byte iterator")
@@ -379,6 +410,8 @@ class _Rust(Cursor):
                     copied = True
             else:
                 items = self.expr()
+                if self._kind(items) == "utf8":
+                    raise self.error("use .bytes() to iterate over a Rust string")
             if self.peek() in {"..", "..="}:
                 if copied:
                     raise self.error("cannot destructure a range index by reference")
@@ -420,6 +453,13 @@ class _Rust(Cursor):
             value = self._rhs(setup)
             self.take(";")
             target = ast.Name(self._bind(local, mutable), ast.Store())
+            if getattr(value, "rust_bytes", False):
+                if mutable or kind not in {None, "bytes"}:
+                    raise self.error("borrow the UTF-8 bytes as an immutable &[u8]")
+                # A shared view aliases the parameter for the entire borrow.
+                self.byte_views[target.id] = value.id
+                self.types[target.id] = "bytes"
+                return setup
             self.types[target.id] = kind or self._kind(value)
             if kind:
                 return [*setup, ast.AnnAssign(target, ast.Name(kind, ast.Load()), value, 1)]
@@ -445,6 +485,8 @@ class _Rust(Cursor):
             name, mutable, _ = self._lookup(self.identifier())
             if not mutable:
                 raise self.error(f"cannot update immutable Rust binding {name!r}")
+            if self.types.get(name) == "utf8":
+                raise self.error("string inputs are read-only")
             target = ast.Name(name, ast.Store())
             op = self.take()
             value = self._rhs(setup)
@@ -484,6 +526,8 @@ class _Rust(Cursor):
     def _kind(self, node: ast.expr) -> str | None:
         """Find a match subject's type. The emitter still checks all operands."""
         if isinstance(node, ast.Name):
+            if getattr(node, "rust_bytes", False):
+                return "bytes"
             return self.types.get(node.id)
         if isinstance(node, ast.Constant):
             return "bool" if type(node.value) is bool else node.kind
@@ -501,8 +545,10 @@ class _Rust(Cursor):
             name = node.func.id
             if not getattr(node.func, "builtin", False):
                 return self.results.get(name)
-            if name in _SCALARS or name == "len":
-                return "u64" if name == "len" else name
+            if name in {"len", "__utf8_count"}:
+                return "u64"
+            if name in _SCALARS:
+                return name
             if node.args:
                 return self._kind(node.args[0])
         return None
@@ -610,15 +656,8 @@ class _Rust(Cursor):
     def _reduction(self) -> ast.expr:
         """Fuse byte filters with a terminal reduction at the current statement."""
         setup = self.rhs_setup
-        source, _, _ = self._lookup(self.identifier())
-        if self.types.get(source) != "bytes":
-            raise self.error("Rust iterator reductions require a borrowed byte slice")
+        source, refs = self._byte_iterator()
         self.take(".")
-        self.take()  # iter or into_iter
-        self.take("(")
-        self.take(")")
-        self.take(".")
-        refs = 1
         item = self._fresh("item")
         self.types[item] = "u8"
         body = []
@@ -695,8 +734,7 @@ class _Rust(Cursor):
 
     def primary(self) -> ast.expr:
         token = self.peek()
-        if (self.i == self.rhs_start and token.isidentifier() and self.peek(1) == "."
-                and self.peek(2) in {"iter", "into_iter"}):
+        if self.i == self.rhs_start and token.isidentifier() and self._starts_iterator():
             return self._reduction()
         if token == "b" and self.peek(1).startswith("'"):
             literal = ast.Constant(_byte_literal(self), kind="u8")
@@ -759,22 +797,40 @@ class _Rust(Cursor):
             name, _, reference = self._lookup(path[0])
             if reference:
                 raise self.error("borrowed byte requires *byte or a for &byte pattern")
+            if name in self.byte_views:
+                view = ast.Name(self.byte_views[name], ast.Load())
+                view.rust_bytes = True
+                return view
             return ast.Name(name, ast.Load())
         return super().primary()
 
     def cast(self, value: ast.expr) -> ast.expr:
         self.take("as")
         kind = _type(self)
-        if kind in {"bytes", "bool"}:
+        if kind in {"bytes", "utf8", "bool"}:
             raise self.error(f"unsupported Rust cast to {kind}")
         return _call(kind, value)
 
     def postfix(self, value: ast.expr) -> ast.expr:
+        if self.peek() == "[" and self._kind(value) == "utf8":
+            raise self.error("use .as_bytes() before indexing a Rust string")
         value = super().postfix(value)
         while self.accept("."):
             method = self.identifier()
             self.take("(")
-            if method in {"len", "abs"}:
+            if method in {"as_bytes", "chars"}:
+                if not isinstance(value, ast.Name) or self._kind(value) != "utf8":
+                    raise self.error(f".{method}() requires a Rust string parameter")
+                self.take(")")
+                if method == "as_bytes":
+                    value.rust_bytes = True
+                    value = super().postfix(value)
+                    continue
+                self.take(".")
+                self.take("count")
+                self.take("(")
+                value = _call("__utf8_count", value)
+            elif method in {"len", "abs"}:
                 value = _call(method, value)
             elif method == "is_empty":
                 value = ast.Compare(_call("len", value), [ast.Eq()], [ast.Constant(0)])

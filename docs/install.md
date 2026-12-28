@@ -89,6 +89,8 @@ pre-alpha and the exported ABI may change. Windows is outside the tested process
 - The C++, Rust and Go smoke tests additionally need a C++20 compiler, rustc with unsafe
   extern block support, and Go 1.22+ with cgo enabled.
 
+- Ruby source replay needs Ruby with `json` and `bigdecimal`. The translator itself runs in Python.
+
 ### Optional project-local compiler download
 
 The [installer](../scripts/toolchain.py) contains the pinned archive digests. It downloads

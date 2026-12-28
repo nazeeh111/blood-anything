@@ -114,8 +114,16 @@ paths or executable commands.
 {"language":"rust","source":"pub fn square(n: i32) -> i32 { n * n }","functions":["square"]}
 ```
 
+For untyped parameters, include example calls in the request. The translator
+uses these only for type inference. It accepts up to 64 KiB of encoded example
+batches. Keep private inputs out of model prompts.
+
+```json
+{"language":"javascript","source":"export function size(s, active) { return active ? s.length : 0; }","examples":[{"function":"size","inputs":[["hi",true]]}]}
+```
+
 The language names are `python`, `javascript`, `typescript`, `rust`, `go`, `c`
-and `cpp`. Optional `functions` selects names. Optional `app` selects a Python
+`cpp` and `ruby`. Optional `functions` selects names. Optional `app` selects a Python
 integer command. Read `structuredContent.code` and check `partial`, `missing`
 and `files` before using a translation. The limits are 64 KiB of UTF-8 source,
 256 KiB per encoded report and 512 KiB per incoming message.

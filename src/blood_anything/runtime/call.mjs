@@ -6,7 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const spec = JSON.parse(readFileSync(resolve(here, "spec.json"), "utf8"));
+const mode = process.argv[2];
 const wide = kind => kind === "i64" || kind === "u64";
+const isText = kind => kind === "str" || kind === "utf16" || kind === "utf8";
 
 // Compare decimal digits and exponent independently of the serializer's notation.
 function decimal(text) {
@@ -39,10 +41,12 @@ function scalar(kind, value) {
 }
 
 function argument(kind, value) {
-  if (kind === "str") {
-    if (spec.language !== "python") throw TypeError("string inputs require a Python source");
+  if (isText(kind)) {
     if (typeof value !== "string" || !value.isWellFormed())
       throw TypeError("expected a Unicode string without surrogates");
+    if (mode === "original") return value;
+    if (kind === "utf16") return Buffer.from(value, "utf16le");
+    if (kind === "utf8") return Buffer.from(value, "utf8");
     // A JS string's length counts UTF-16 units. Iterate over whole code points instead.
     const bytes = new Uint8Array(4 * value.length);
     const view = new DataView(bytes.buffer);
@@ -73,7 +77,7 @@ function result(kind, value) {
   return Object.is(checked, -0) ? "-0.0" : JSON.stringify(checked);
 }
 
-async function bind(mode, name, fn) {
+async function bind(name, fn) {
   if (mode === "blood") {
     const { BA_BUILD, BA_TARGET } = process.env;
     if (!BA_BUILD || !["native", "wasm"].includes(BA_TARGET))
@@ -106,15 +110,22 @@ if (Object.keys(request).length !== 2 || typeof name !== "string" ||
     !Object.hasOwn(spec.functions, name) || !Array.isArray(inputs) || !inputs.length)
   throw Error("expected a known function and a nonempty inputs array");
 const fn = spec.functions[name];
+if (fn.params.includes("str") && spec.language !== "python")
+  throw TypeError("string inputs require a Python source");
+if (fn.params.includes("utf16") && !["javascript", "typescript"].includes(spec.language))
+  throw TypeError("UTF-16 inputs require a JavaScript or TypeScript source");
+if (fn.params.includes("utf8") && !["go", "rust"].includes(spec.language))
+  throw TypeError("UTF-8 inputs require a Go or Rust source");
 const batches = inputs.map(row => {
   if (!Array.isArray(row) || row.length !== fn.params.length)
     throw Error("expected a row of " + fn.params.length + " arguments");
   return row.map((v, i) => argument(fn.params[i], v));
 });
-const call = await bind(process.argv[2], name, fn);
-const encoded = fn.params.includes("str");
+const call = await bind(name, fn);
+const encoded = mode === "blood" && fn.params.some(isText);
 const results = batches.map((args, i) => {
-  const before = encoded ? inputs[i].map((v, j) => fn.params[j] === "str" ? args[j].slice() : v) : inputs[i];
+  // Buffer.slice shares its backing store. Copy encoded strings before checking for mutation.
+  const before = encoded ? inputs[i].map((v, j) => isText(fn.params[j]) ? Uint8Array.from(args[j]) : v) : inputs[i];
   const value = call(...args);
   for (const [j, arg] of args.entries())
     if (arg instanceof Uint8Array && (arg.length !== before[j].length || arg.some((v, k) => v !== before[j][k])))

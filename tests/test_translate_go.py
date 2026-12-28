@@ -24,6 +24,53 @@ def render(code):
 
 
 class Go(unittest.TestCase):
+    def test_strings_keep_byte_length_and_rune_count_distinct(self):
+        fn = functions("""func Excess(a, b string) int {
+    return len(a) - len([]rune(b))
+}""")["Excess"]
+        self.assertFalse(fn.reason, fn.reason)
+        self.assertEqual(fn.params, [("a", "utf8"), ("b", "utf8")])
+        self.assertEqual(ast.unparse(fn.body[0]), "return len(a) - __utf8_count(b)")
+        self.assertTrue(fn.body[0].value.right.func.builtin)
+        for package, name in (('import "unicode/utf8"', "utf8"),
+                              ('import (\n text "unicode/utf8"\n)', "text")):
+            with self.subTest(package=package):
+                fn = functions(f"""{package}
+func N(s string) int {{ return {name}.RuneCountInString(s) }}""")["N"]
+                self.assertFalse(fn.reason, fn.reason)
+                self.assertEqual(ast.unparse(fn.body[0]), "return __utf8_count(s)")
+                self.assertTrue(fn.body[0].value.func.builtin)
+
+    def test_string_byte_loops_and_wrapping_before_widening(self):
+        fns = functions("""func Score(s string) int {
+    n := 0
+    for i := 0; i < len(s); i++ { n += int(s[i]) }
+    return n
+}
+func First(s string) int { if len(s)==0 { return 0 }; return int(s[0]+1) }""")
+        for fn in fns.values():
+            self.assertFalse(fn.reason, fn.reason)
+            self.assertEqual(fn.params, [("s", "utf8")])
+        loop = fns["Score"].body[2]
+        self.assertEqual(ast.unparse(loop.test), "i < len(s)")
+        self.assertEqual(ast.unparse(loop.body[0]), "n += i64(s[i])")
+        self.assertEqual(ast.unparse(fns["First"].body[-1]), "return i64(s[0] + 1 & 255)")
+
+    def test_string_refusals_preserve_rune_and_binding_semantics(self):
+        for header in ("range s", "i := range s", "i, r := range s"):
+            with self.subTest(header=header):
+                fn = functions(f"func N(s string) int {{ for {header} {{ }}; return 0 }}")["N"]
+                self.assertIn("runes", fn.reason)
+        for code in ("func N(s string) int { s = s; return 1 }",
+                     "func N(s string) int { s[0] = 9; return 1 }",
+                     "func N(s string) string { return s }",
+                     "func N(s []byte) int { return len([]rune(s)) }",
+                     "func len(a []rune) int { return 0 }\nfunc N(s string) int { return len([]rune(s)) }",
+                     'import "example.org/utf8"\nfunc N(s string) int { return utf8.RuneCountInString(s) }',
+                     'import "unicode/utf8"\nfunc N(utf8, s string) int { return utf8.RuneCountInString(s) }'):
+            with self.subTest(code=code):
+                self.assertTrue(functions(code)["N"].reason)
+
     def test_typed_groups_private_helper_and_control_flow(self):
         code = """func clip(x, lo, hi int32) int32 {
     if x < lo { return lo } else if x > hi { return hi }

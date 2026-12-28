@@ -27,7 +27,7 @@ function scalar(type, value) {
   throw RangeError("expected a lossless " + type);
 }
 
-function typed(name, fn, call) {
+function typed(name, fn, call, blood = false) {
   if (typeof call !== "function") throw Error("missing export " + name);
   return function (...args) {
     if (args.length !== fn.params.length) throw TypeError("wrong argument count for " + name);
@@ -36,6 +36,10 @@ function typed(name, fn, call) {
       if (type === "bytes") {
         if (!(arg instanceof Uint8Array) || arg.buffer instanceof SharedArrayBuffer)
           throw TypeError("expected an unshared Uint8Array");
+      } else if (type === "utf16") {
+        if (typeof arg !== "string" || !arg.isWellFormed())
+          throw TypeError("expected a Unicode string without surrogates");
+        if (blood) args[i] = Buffer.from(arg, "utf16le");
       } else scalar(type, arg);
     }
     return scalar(fn.result, call(...args));
@@ -66,7 +70,8 @@ async function verified(cli, path, command, spec, specHash, target) {
   ).map(row => row.input.function));
   for (const [name, fn] of Object.entries(spec.functions)) {
     if (!sampled.has(name)) throw Error("no verified inputs for " + name);
-    if (!equal(abi.exports[fn.symbol], {args: fn.params, result: fn.result}))
+    const args = fn.params.map(type => type === "utf16" ? "bytes" : type);
+    if (!equal(abi.exports[fn.symbol], {args, result: fn.result}))
       throw Error("wrong ABI for " + name);
   }
   // Bind the audited target explicitly. Concurrent loads must never change BA_TARGET.
@@ -125,7 +130,7 @@ export async function loadPort(plan, {mode = "original", target = "native", repo
     const key = fn.origin || name;
     const owner = mod && !Object.hasOwn(mod, key) && Object.hasOwn(mod, "module.exports") ? mod.default : mod;
     const originalFn = mod && typed(name, fn, owner && Object.hasOwn(owner, key) && owner[key]);
-    const blood = bridge && typed(name, fn, bridge.exports[fn.symbol]);
+    const blood = bridge && typed(name, fn, bridge.exports[fn.symbol], true);
     const run = bridge
       ? bridge.route(originalFn, blood, mode, event => report({function: name, ...event}))
       : originalFn;

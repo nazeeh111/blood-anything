@@ -12,6 +12,7 @@ from blood_anything.snippet import LANGUAGES, MAX_SOURCE_BYTES, snippet
 
 SOURCES = {
     "python": "def square(x: int) -> int: return x * x",
+    "ruby": "def square(x); x * x; end",
     "javascript": "export function square(x) { return x * x; }",
     "typescript": "export function square(x: number): number { return x * x; }",
     "rust": "pub fn square(x: i32) -> i32 { x * x }",
@@ -58,6 +59,45 @@ class Snippet(unittest.TestCase):
             self.assertEqual(blocked["status"], "blocked")
             self.assertEqual(blocked["code"], {})
             self.assertTrue(blocked["unreadable"] or blocked["blocked"])
+
+    def test_examples_specialize_untyped_inputs_without_echoing_values(self):
+        private = "沙漠🦀-not-in-the-result"
+        batches = [{"function": "lengthIf", "inputs": [[private, True], ["", False]]}]
+        js = "export function lengthIf(label, active) { return active ? label.length : 0; }"
+        result = snippet(js, "javascript", examples=batches)
+        self.assertEqual(result["status"], "emitted")
+        self.assertEqual(result["files"][0]["functions"][0]["params"], ["utf16", "bool"])
+        self.assertIn("UTF-16LE", result["code"]["port.blood"])
+        self.assertNotIn(private.encode(), wire(result))
+        self.assertNotIn("examples", result)
+        py = snippet("def lengthIf(label, active): return len(label) if active else 0",
+                     "python", examples=batches)
+        self.assertEqual(py["files"][0]["functions"][0]["params"], ["str", "bool"])
+        self.assertIn("UTF-32LE", py["code"]["port.blood"])
+        self.assertNotIn(private.encode(), wire(py))
+
+    def test_example_batch_validation(self):
+        source = "def price(n: int): return n * 2"
+        good = {"function": "price", "inputs": [[3]]}
+        for examples in ([], {}, [None], [dict(good, path="test.py")], [dict(good, inputs=[])],
+                         [dict(good, inputs=[3])], [dict(good, inputs=[[]])],
+                         [dict(good, function="missing")], [dict(good, inputs=[[True]])],
+                         [good, dict(good, inputs=[["private-example"]])],
+                         [dict(good, inputs=[[None]])], [dict(good, inputs=[[float("nan")]])],
+                         [dict(good, inputs=[["\ud800"]])], [dict(good, inputs=[[[256]]])]):
+            with self.subTest(examples=examples), self.assertRaises(Problem) as error:
+                snippet(source, "python", examples=examples)
+            self.assertNotIn("private-example", str(error.exception))
+        with self.assertRaisesRegex(Problem, "library"):
+            snippet(source + "\nprint(price(int(input())))", "python", app=True, examples=[good])
+        with self.assertRaisesRegex(Problem, "64 KiB"):
+            snippet("def size(s): return len(s)", "python",
+                    examples=[{"function": "size", "inputs": [["é" * 32768]]}])
+        with self.assertRaises(Problem):
+            snippet(source + "\ndef other(): return 1", "python", functions=["other"], examples=[good])
+        empty = snippet("def zero(): return 0", "python",
+                        examples=[{"function": "zero", "inputs": [[]]}])
+        self.assertEqual(empty["emitted"], 1)
 
     def test_application(self):
         report = snippet(SOURCES["python"] + "\nprint(square(int(input())))", "python", app=True)

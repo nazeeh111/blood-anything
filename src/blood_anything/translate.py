@@ -19,11 +19,11 @@ from .core import (ROOT, Problem, atomic, digest, file_hash, key, mkdir,
                    load, parse, path_argument, require, save, within)
 from .process import checked
 from .session import Failure, Session
-from .translate_cases import cases
+from .translate_cases import cases, input_hints
 from .translate_emit import emit
 from .translate_tree import discover, language
 
-_PARSERS = {"python": "py", "rust": "rust", "javascript": "js", "typescript": "js",
+_PARSERS = {"python": "py", "ruby": "ruby", "rust": "rust", "javascript": "js", "typescript": "js",
             "go": "go", "c": "c", "cpp": "c"}
 _JS = {"javascript", "typescript"}
 _NATIVE = {"rust", "c", "cpp", "go"}
@@ -40,7 +40,7 @@ def _closure(roots, graph):
     return selected
 
 
-def _read_modules(paths, base):
+def _read_modules(paths, base, hints=None):
     """Read each source exactly once. The resolved graph never imports user code."""
     from graphlib import CycleError, TopologicalSorter
     from .translate_links import resolve
@@ -78,6 +78,11 @@ def _read_modules(paths, base):
         kind = records[rel]["language"]
         parser = import_module(".translate_" + _PARSERS[kind], __package__)
         kwargs = {}
+        if hints and kind in ("python", "ruby"):
+            kwargs["hints"] = hints
+        if hints and kind in _JS:
+            kwargs["hints"] = {name: ["utf16" if t == "str" else t for t in kinds]
+                               for name, kinds in hints.items()}
         if (kind in _JS or kind == "python") and rel in links:
             kwargs["imported"] = {alias: types[ref] for alias, ref in links[rel].items()
                                   if ref in types}
@@ -92,9 +97,9 @@ def _read_modules(paths, base):
     return records, parsed, links
 
 
-def _lower_modules(paths, base, wanted, entry_file=None):
+def _lower_modules(paths, base, wanted, entry_file=None, hints=None):
     """Select a transitive set of real bodies. Never leave unresolved stubs."""
-    records, parsed, links = _read_modules(paths, base)
+    records, parsed, links = _read_modules(paths, base, hints)
     defs, bindings, tags, output_names = {}, {}, {}, {}
     counts = Counter()
     for rel, items in parsed.items():
@@ -169,6 +174,8 @@ def _lower_modules(paths, base, wanted, entry_file=None):
             if export:
                 exports[fn.name] = dict(symbol=symbol, origin=fn.origin or fn.name,
                                         params=[t for _, t in fn.params], result=fn.result)
+                if hints and fn.name in hints:
+                    row.update(params=exports[fn.name]["params"], result=fn.result)
                 definition = f'@export("{symbol}")\n' + definition
             location = rel.encode("unicode_escape").decode("ascii")
             code.append(f"// {location}:{fn.line}\n{definition}")
@@ -190,7 +197,7 @@ def _write_package(port, units):
             atomic(port / record["output"], ("\n\n".join(code) + "\n").encode(), new=True)
 
 
-def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None):
+def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None, custom=None):
     """Generate a manifest and package. Do not run the input or any compiler."""
     require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
     if paths is None:
@@ -207,7 +214,10 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
                 "--app expects one Python file and no --function filter")
         original = source.read_bytes()
         wanted = {parse_app(original.decode("utf-8-sig"))}
-    records, units = _lower_modules(paths, base, wanted, entry_file)
+    hints = {} if app else input_hints(custom, defer_width=True)
+    records, units = _lower_modules(paths, base, wanted, entry_file, hints)
+    if hints:
+        _check_rows(units, custom)
     if app:
         require(digest(original) == records[0]["sha256"], "application changed during translation")
     rows = [fn for rec in records for fn in rec["functions"]]
@@ -219,6 +229,8 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
                    source_root=os.path.relpath(base, out), selected=sorted(wanted),
                    emitted=generated, blocked=len(rows) - generated, unreadable=errors,
                    missing=missing, exports=sum(len(t) for _, _, t in units), partial=partial)
+    if hints:
+        summary["hints"] = hints
     if entry_file is not None:
         summary["entry_file"] = entry_file
     out.mkdir(parents=True, mode=0o700)
@@ -276,11 +288,14 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
     copied = set()
 
     def caller(js, mode):
-        file = "call.mjs" if js else "call.py"
+        if mode == "original" and kind == "ruby":
+            program, file = "ruby", "call.rb"
+        else:
+            program, file = ("node", "call.mjs") if js else ("python3", "call.py")
         if file not in copied:
             atomic(here / file, (ROOT / "runtime" / file).read_bytes(), new=True)
             copied.add(file)
-        return ["node" if js else "python3", str((here / file).relative_to(out)), mode]
+        return [program, str((here / file).relative_to(out)), mode]
 
     adapters = {}
     if target in ("native", "both"):
@@ -315,6 +330,22 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
     return path
 
 
+def _check_rows(units, batches):
+    """Check inputs against resolved signatures before compiling or running any user code."""
+    from .runtime.call import arguments
+
+    for _, _, exports in units:
+        for batch in batches:
+            fn = exports.get(batch["function"])
+            if fn is None:
+                continue
+            for index, row in enumerate(batch["inputs"], 1):
+                try:
+                    arguments(fn["params"], row)
+                except (TypeError, ValueError) as exc:
+                    raise Problem(f"{batch['function']} row {index}: {exc}") from exc
+
+
 def _prepare(base, out, units, report, *, target, custom, count, seed, low, high):
     """Configure every selected module before running any comparisons."""
     if report.get("kind") == "app":
@@ -338,6 +369,8 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
     selected = [(rec, exports) for rec, _, exports in units if exports]
     require(selected, "no callable exports to verify, select a function explicitly")
     if custom is not None:
+        input_hints(custom, defer_width=True)
+        _check_rows(units, custom)
         names = Counter(name for _, exports in selected for name in exports)
         require(all(isinstance(b, dict) and isinstance(b.get("function"), str)
                     and names[b["function"]] == 1 for b in custom)
@@ -475,7 +508,11 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                 and src.is_file() and file_hash(src) == rec["sha256"],
                 f"stale draft, original changed: {rec['path']}")
         paths.append(src)
-    records, units = _lower_modules(paths, base, set(report.get("selected", [])), report.get("entry_file"))
+    hints = report.get("hints", {})
+    require(isinstance(hints, dict) and all(isinstance(t, list) and all(isinstance(k, str) for k in t)
+                                            for t in hints.values()), "invalid translation hints")
+    records, units = _lower_modules(paths, base, set(report.get("selected", [])),
+                                    report.get("entry_file"), hints)
     if report.get("kind") == "app":
         from .translate_app import parse_app
         require(len(paths) == 1 and parse_app(paths[0].read_text(encoding="utf-8-sig")) == report["entry"],
@@ -493,9 +530,10 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
               target="native", inputs=None, count=32, seed=42, low=-16, high=16, compiler="blood"):
     out = out.parent.resolve() / out.name
     require(not app or target != "wasm", "choose native or both for applications")
-    require(verify or inputs is None, "--cases requires --verify")
+    require(verify or not app or inputs is None, "use --verify for --app with --cases")
     custom = _batches(inputs)
-    base, units, report = lower(source, out, functions=functions, languages=languages, app=app)
+    base, units, report = lower(source, out, functions=functions, languages=languages,
+                                app=app, custom=custom)
     if not report["emitted"] or (not verify and not check):
         return report
     if verify:

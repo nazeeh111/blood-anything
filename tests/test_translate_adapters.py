@@ -36,7 +36,8 @@ class Adapters(unittest.TestCase):
     def spec(self, suffix, code, functions, **extra):
         path = self.root / ("source #1." + suffix)
         path.write_text(code)
-        language = {"py": "python", "mts": "typescript", "c": "c"}.get(suffix, "javascript")
+        language = {"py": "python", "mts": "typescript", "c": "c",
+                    "rs": "rust", "go": "go"}.get(suffix, "javascript")
         spec = dict(source="../" + path.name, source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                     language=language, functions=functions, **extra)
         (self.out / "spec.json").write_text(json.dumps(spec))
@@ -127,6 +128,65 @@ export default {ba_f(data, bias, tag) {
                                   env=dict(os.environ, PYTHONIOENCODING="utf-8:replace"), timeout=15)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn(message, proc.stderr)
+
+    def test_utf8_oracle_uses_byte_lengths_and_preserves_nul(self):
+        adapter = runpy.run_path(str(self.out / "call.py"))
+        signature = fn(["utf8", "i32", "utf8"], "i32")
+        pointer = c.POINTER(c.c_uint8)
+        abi = [pointer, c.c_size_t, c.c_int32, pointer, c.c_size_t]
+        received = []
+
+        @c.CFUNCTYPE(c.c_int32, *abi)
+        def callback(a, alen, bias, b, blen):
+            received.append((bytes(a[:alen]), bias, bytes(b[:blen])))
+            return alen - blen + bias
+
+        call = adapter["oracle"]({"oracle_ba_f": callback}, signature)
+        self.assertEqual(list(callback.argtypes), abi)
+        for a, b in [("", "A\0é"), ("\ufeff", "🐍\U0010ffff")]:
+            args = adapter["arguments"](signature["params"], [a, -2, b])
+            self.assertEqual(call(*args), len(a.encode()) - len(b.encode()) - 2)
+            self.assertEqual(received[-1], (a.encode(), -2, b.encode()))
+
+    def test_text_wire_encoding_matches_source_language(self):
+        rows = [[""], ["A\0é€"], ["a\u0301"], ["\ufeff"], ["🐍\U0010ffff"]]
+        for suffix in ("rs", "go", "mjs", "mts"):
+            js = suffix in ("mjs", "mts")
+            kind, codec = ("utf16", "utf-16-le") if js else ("utf8", "utf-8")
+            encoded = [s.encode(codec) for s, in rows]
+            expected = [len(data) // (2 if js else 1) for data in encoded]
+            known = dict(zip((data.hex() for data in encoded), expected))
+            self.spec(suffix, "export function f(s) { return s.length; }" if js else "",
+                      {"f": fn([kind], "i32")})
+            (self.build / "native.py").write_text(
+                f'exports = {{"ba_f": lambda data: {known!r}[data.hex()]}}\n')
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.invoke("py", "f", rows, "blood"), expected)
+                self.invoke("py", "f", [["\ud800"]], "blood", error="Unicode string")
+                if not NODE:
+                    continue
+                if js:
+                    self.assertEqual(self.invoke("node", "f", rows), expected)
+                    self.invoke("node", "f", [["\udfff"]], error="Unicode string")
+                (self.build / "bridge.mjs").write_text("""
+const known = """ + json.dumps(known) + """;
+export default {ba_f(data) {
+  if (!(data instanceof Uint8Array)) throw Error("missing byte view");
+  return known[Buffer.from(data).toString("hex")];
+}};
+""")
+                target = "native" if suffix == "mjs" else "wasm"
+                self.assertEqual(self.invoke("node", "f", rows, "blood", target), expected)
+                self.invoke("node", "f", [["\ud800"]], "blood", "wasm", error="Unicode string")
+                (self.build / "bridge.mjs").write_text("export default {ba_f(data) { data[0]++; return 1; }};")
+                self.invoke("node", "f", [rows[1]], "blood", "wasm", error="read-only")
+
+    def test_text_rejects_cross_language_abis(self):
+        for suffix, kind, message in (("rs", "utf16", "JavaScript"), ("mjs", "utf8", "Rust")):
+            self.spec(suffix, "", {"f": fn([kind], "i32")})
+            self.invoke("py", "f", [["abc"]], "blood", error=message)
+            if NODE:
+                self.invoke("node", "f", [["abc"]], "blood", "wasm", error=message)
 
     def test_ctypes_byte_positions_and_scalars(self):
         adapter = runpy.run_path(str(self.out / "call.py"))

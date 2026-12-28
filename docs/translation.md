@@ -122,6 +122,33 @@ of positional argument lists. Include every selected export. The response is
 one result per row in order, here `[6,7,0]`. A single byte-array argument uses
 an extra level of nesting, as in `{"function":"weight","inputs":[[[0,255]],[[]]]}`.
 
+## Infer argument types without running code
+
+An untyped `size(s)` could receive bytes or text. Supply example rows when
+drafting to distinguish the two. The following command generates a package
+without loading the module. Only the final command executes trusted code.
+
+```sh
+printf '%s\n' 'export function size(s, active) { return active ? s.length : 0; }' > size.mjs
+printf '%s\n' '{"function":"size","inputs":[["hi",true]]}' > example.jsonl
+blood-anything translate size.mjs text-port --cases example.jsonl --agent
+printf '%s\n' '{"function":"size","inputs":[["😀",true],["hi",false]]}' > new.jsonl
+blood-anything verify text-port --cases new.jsonl --target both --agent
+```
+
+Expect `[2, 0]` from the two calls. JavaScript counts UTF-16 code units. Python
+counts Unicode code points. Go string length and Rust `str.len()` count UTF-8
+bytes. The same emoji has lengths 2, 1 and 4 respectively. The generated
+callers encode JSON strings without normalization. Raw byte-slice callers
+must supply valid UTF-16LE for JavaScript, UTF-32LE for Python and UTF-8 for
+Go and Rust.
+
+The draft records argument kinds in `translation.json`. Each parameter must
+have a consistent type across rows. Integers and fractional numbers together
+infer `f64`. Declared signatures can narrow the accepted set. The draft keeps
+no argument values. Give `verify` the file again to replay the same examples.
+Use `translate --cases FILE --verify` to draft and execute in one command.
+
 ## Check fresh inputs
 
 For a translated library with generated cases, ask for additional argument
@@ -250,12 +277,20 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 | Language | Useful inputs | Examples outside the subset |
 | --- | --- | --- |
 | Python | `int` and untyped parameters default to `i32`, plus `float`, `bool`, `bytes`, `str` | Decorators, default arguments, list comprehensions |
-| JavaScript | Named exports, integer parameters, byte loops | Async functions, dynamic property calls |
-| TypeScript | `number` parameters use `i32`, `boolean`, `Uint8Array` | Union parameters, generic functions |
-| Go | `int` uses `i64`, `[]byte`, `range` | Maps, multiple return values |
-| Rust | Fixed-width numbers, `&[u8]` iterators, [scalar matches](languages.md#rust-to-blood) | Generic functions, mutable slices |
+| JavaScript | Named exports, booleans, numbers, strings and byte loops | Async functions, dynamic property calls |
+| TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `Uint8Array` | Union parameters, generic functions |
+| Go | `int` uses `i64`, `string`, `[]byte`, byte range loops | Maps, multiple return values |
+| Rust | Fixed-width numbers, `&str`, `&[u8]` iterators, [scalar matches](languages.md#rust-to-blood) | Generic functions, mutable slices |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |
+| Ruby | Top-level methods with explicit parameters, guards and implicit returns | Classes, blocks, dynamic dispatch |
 | C++ | Free functions, fixed-width scalars, guarded reads from const byte slices | Overloads, default arguments |
+
+JavaScript and TypeScript text support length, in-bounds `charCodeAt`, strict
+literal equality and the literal tests `startsWith`, `endsWith` and `includes`.
+Go and Rust also support counting Unicode scalars with `len([]rune(s))`,
+`utf8.RuneCountInString(s)` or `s.chars().count()`. Run
+[`python3 scripts/check_text.py`](../scripts/check_text.py) to reproduce the
+cross-language checks on native and Wasm.
 
 Python text supports length, iteration, indexing, `enumerate`, character
 comparisons and `ord`. Local integer lists support indexing, assignment,

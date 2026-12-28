@@ -12,6 +12,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.core import Problem, digest
+from blood_anything.runtime.call import arguments
+from blood_anything.translate_cases import input_hints
 from blood_anything.translate_emit import emit
 from blood_anything.translate_py import dependencies, parse, sibling_links
 
@@ -70,6 +72,54 @@ def normalized(functions):
 
 
 class PythonTranslation(unittest.TestCase):
+    def test_cases_specialize_untyped_parameters_before_lowering(self):
+        source = """def shipping(subtotal, member, /): return 0 if member or subtotal >= 5000 else 795
+def weight(x): return x * 2
+def units(s): return len(s)
+def checksum(data): return sum(data)
+def untouched(x): return x
+"""
+        cases = [
+            {"function": "shipping", "inputs": [[4999, False], [5000, False], [0, True]]},
+            {"function": "weight", "inputs": [[3], [-0.25]]},
+            {"function": "units", "inputs": [[""], ["😀"], ["a\\0b"], ["e\\u0301"]]},
+            {"function": "checksum", "inputs": [[[]], [[0, 127, 255]]]},
+        ]
+        kinds = input_hints(cases)
+        functions = parse(source, "cost.py", hints=kinds)
+        symbols = {fn.name: fn for fn in functions}
+        self.assertEqual(symbols["untouched"].params, [("x", "i32")])
+        self.assertEqual(symbols["weight"].result, "f64")
+        original = {}
+        exec(source, original)
+        ir = normalized(functions)
+        for batch in cases:
+            name = batch["function"]
+            fn = symbols[name]
+            self.assertEqual([kind for _, kind in fn.params], kinds[name])
+            self.assertTrue(emit(fn, symbols, {key: "ba_" + key for key in symbols}, "python"))
+            for row in batch["inputs"]:
+                args = arguments(kinds[name], row)
+                self.assertEqual(ir[name](*args), original[name](*args))
+
+    def test_cases_preserve_annotations_and_isolate_conflicts(self):
+        source = """def f(a: 'i64', b: 'u32', c: 'u64', d: float): return d
+def g(a: int): return a
+def h(a: bool): return a
+"""
+        hints = {"f": ["i32"] * 4, "g": ["f64"], "h": ["i32"]}
+        wide, narrow, flag = parse(source, "typed.py", hints=hints)
+        self.assertEqual(wide.params, [("a", "i64"), ("b", "u32"), ("c", "u64"), ("d", "f64")])
+        self.assertEqual(wide.result, "f64")
+        for fn in (narrow, flag):
+            self.assertIn("conflicts with the Python annotation", fn.reason)
+        for kinds in (None, [], ["bytes", "bool"], ["unknown"], [[]]):
+            with self.subTest(kinds=kinds):
+                [fn] = parse("def f(n): return n", "f.py", hints={"f": kinds})
+                self.assertTrue(fn.reason)
+        with self.assertRaises(Problem):
+            parse("def f(x): return x", "f.py", hints=[])
+
     def test_multifunction_kernels(self):
         functions = parse(KERNELS, "kernels.py")
         self.assertEqual([f.name for f in functions],

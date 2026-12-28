@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
 
-**Blood Anything** gives coding agents a local translator for [Blood](https://github.com/anomalyco/blood). Turn supported Python, JavaScript, TypeScript, Rust, Go, C and C++ functions into editable Blood. Compare behavior and speed with the original. No AI account required.
+**Blood Anything** gives coding agents a local translator for [Blood](https://github.com/anomalyco/blood). Turn supported Python, JavaScript, TypeScript, Rust, Go, C, C++ and Ruby functions into editable Blood. Compare behavior and speed with the original. No AI account required.
 
 ```sh
 blood-anything translate src blood-port --agent
@@ -88,12 +88,13 @@ Pass a file, directory or `Cargo.toml`. Select a function and its helpers with `
 | Start with | What to try |
 | --- | --- |
 | Python | Unicode strings, integer lists, loops and local helpers |
-| JavaScript, TypeScript | Arithmetic, branches, byte reductions and named imports |
-| Rust, Go | Fixed-width scalars, slice reads, loops and local functions |
+| JavaScript, TypeScript | UTF-16 text, byte reductions, branches and named imports |
+| Rust, Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
+| Ruby | Top-level methods with scalar arguments, guards and implicit returns |
 | Any executable | Compare stdin, stdout, errors and declared file effects |
 
-Our [seven-language test](scripts/translations.py) translated 21 functions into one package. All 608 inputs matched across 19 exports on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
+Two tests cover all eight languages. Replay [608 calls across 19 exports](scripts/translations.py) or [164 calls covering Unicode, booleans and Ruby arithmetic](scripts/check_text.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
 
 ## Try the offline demo
 

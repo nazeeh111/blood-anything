@@ -89,6 +89,66 @@ for i in range_inclusive(1, end):
     total += i
 return total""")
 
+    def test_str_byte_length_scalar_count_and_borrowed_byte_view(self):
+        fn = self.one("""pub fn excess<'a>(s: &'a str) -> usize {
+            s.len() - s.chars().count()
+        }""")
+        self.assertEqual(fn.params, [("s", "utf8")])
+        self.assertBody(fn, "return len(s) - __utf8_count(s)")
+        self.assertTrue(fn.body[0].value.right.func.builtin)
+        first = self.one("""pub fn first(s: &str) -> u32 {
+            if s.is_empty() { return 0; }
+            s.as_bytes()[0] as u32
+        }""")
+        self.assertBody(first, """if len(s) == 0:
+    return 0
+return u32(s[0])""")
+        fn = self.one("""fn sum(s: &str) -> u32 {
+            let text: &[u8] = s.as_bytes();
+            let mut n: u32 = 0;
+            for i in 0..text.len() { n += text[i] as u32; }
+            n
+        }""")
+        self.assertBody(fn, """n: u32 = 0
+for i in range(0, len(s)):
+    n += u32(s[i])
+return n""")
+
+    def test_str_bytes_iterate_by_value_and_as_bytes_by_reference(self):
+        for clause in ("b in s.bytes()", "&b in s.as_bytes()", "b in s.as_bytes().iter().copied()"):
+            with self.subTest(clause=clause):
+                fn = self.one(f"""fn add(s: &str) -> u32 {{
+                    let mut n: u32 = 0;
+                    for {clause} {{ n += b as u32; }}
+                    n
+                }}""")
+                self.assertBody(fn, """n: u32 = 0
+for b in s:
+    n += u32(b)
+return n""")
+        for source in ("s.bytes()", "s.as_bytes().iter().copied()",
+                       "let view = s.as_bytes(); view.iter().copied()"):
+            with self.subTest(source=source):
+                fn = self.one(f"fn sum(s: &str) -> u32 {{ {source}.map(u32::from).sum() }}")
+                self.assertBody(fn, """total_1: u32 = 0
+for item_1 in s:
+    total_1 += u32(item_1)
+return total_1""")
+
+    def test_decline_invalid_or_mutating_string_operations(self):
+        for source in ("fn f(s: &str) -> u8 { s[0] }", "fn f(s: &str) -> &str { s }",
+                       "fn f(s: &'static str) -> usize { s.len() }",
+                       "fn f(s: &mut str) -> usize { s.len() }",
+                       "fn f(mut s: &str) -> usize { s = s; s.len() }",
+                       "fn f(s: &str) -> usize { s.iter().count() }",
+                       "fn f(s: &str) -> usize { for b in s {} 0 }",
+                       "fn f(s: &str) -> usize { for &b in s.bytes() {} 0 }",
+                       "fn f(s: &str) -> usize { s.as_bytes().chars().count() }",
+                       "fn f(s: &[u8]) -> usize { s.chars().count() }"):
+            with self.subTest(source=source):
+                fn, = parse(source, "lib.rs")
+                self.assertTrue(fn.reason)
+
     def test_byte_slices_and_explicit_casts(self):
         fn = self.one("""pub fn checksum<'a>(data: &'a [u8]) -> u64 {
             if data.is_empty() { return 0; }
