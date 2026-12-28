@@ -92,7 +92,7 @@ def audit_timings(bench, sizes, answers, names, threshold, check_receipt):
             if count is None:
                 count = len(pairs)
             require(1 <= len(pairs) == count <= 200, "invalid paired sample count")
-            check_receipt(name, bucket["diagnostic"]["candidate"])
+            check_receipt(name, bucket["diagnostic"]["candidate"], bucket["input"])
             for i, pair in enumerate(pairs):
                 require(pair["first"] == ("candidate" if i % 2 else "original"),
                         "unexpected pair order")
@@ -103,7 +103,7 @@ def audit_timings(bench, sizes, answers, names, threshold, check_receipt):
                         type(m[field]) is int and m[field] >= 0 for field in
                         ("cpu_ns", "max_rss_bytes", "encode_ns", "decode_ns", "input_bytes", "output_bytes")),
                         "invalid sample metrics")
-                check_receipt(name, pair["candidate"])
+                check_receipt(name, pair["candidate"], bucket["input"])
             for field, value in summary(pairs, threshold).items():
                 require(bucket[field] == value, "benchmark summary differs from raw pairs")
         require(item["first_winning_intervals"] == crossovers(buckets), "crossover changed")

@@ -87,6 +87,8 @@ jobs:
           (cd examples/distance/port && blood test && blood lint)
           python3 scripts/abi.py
           python3 scripts/lifts.py --both
+          python3 scripts/translations.py
+          python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
           (cd examples/boundary/port && blood test && blood lint)
           ./bin/blood-anything verify --plan examples/cli/blood-anything.json
           ./bin/blood-anything verify --plan examples/distance/blood-anything.json

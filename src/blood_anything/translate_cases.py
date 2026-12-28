@@ -1,0 +1,96 @@
+"""Deterministic positional requests for translated functions."""
+from __future__ import annotations
+
+from itertools import product
+import math
+import random
+
+from .core import LIMIT, require, wire
+
+
+_SAFE = 2**53 - 1
+_INTS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
+         "i64": (-_SAFE, _SAFE), "u64": (0, _SAFE)}
+_BYTES = (b"", b"\xff", b"\0", b"\0\x7f\x80\xff\0", b"\xff" * 32, bytes(range(256)))
+
+
+def _domain(kind, low, high, count):
+    """Return boundary probes and, where feasible, a discrete sampling grid."""
+    if kind == "bool":
+        return (False, True), (False, True)
+    if kind == "bytes":
+        return _BYTES, None
+    if kind == "f64":
+        edges = [v for v in (float(low), float(high), 0.0, -0.0, 0.5, -0.5, 1.0, -1.0,
+                             low + 0.5, high - 0.5) if low <= v <= high]
+        # Near 2**53 even a nonempty interval may have very few distinct doubles.
+        if high - low <= 2 * count * max(math.ulp(low), math.ulp(high)):
+            grid = [float(low)]
+            while grid[-1] < high:
+                grid.append(math.nextafter(grid[-1], math.inf))
+            if low == high == 0:
+                grid.append(-0.0)
+            return edges, grid
+        return edges, None
+    require(kind in _INTS, f"unsupported parameter type {kind!r}")
+    start, stop = _INTS[kind]
+    lo, hi = max(start, low), min(stop, high)
+    require(lo <= hi, f"no {kind} values in [{low}, {high}], adjust the sample bounds")
+    edges = [v for v in (lo, hi, 0, 1, -1, lo + 1, hi - 1, 127, 128, 255, 256)
+             if lo <= v <= hi]
+    return edges, range(lo, hi + 1)
+
+
+def _candidates(params, count, rng, low, high):
+    domains = {kind: _domain(kind, low, high, count) for kind in dict.fromkeys(params)}
+    edges = [domains[k][0] for k in params]
+    grids = [domains[k][1] for k in params]
+    finite = None not in grids
+    if finite and math.prod(map(len, grids)) <= count:
+        yield from product(*grids)  # A zero-argument function has a single empty row.
+        return
+    for i in range(max(map(len, edges))):
+        yield [xs[i % len(xs)] for xs in edges]
+        if i == 1 and len(params) > 1:
+            for j in (0, 1):
+                yield [xs[(k + j) % 2] for k, xs in enumerate(edges)]
+    for _ in range(4 * count):
+        yield [rng.choice(grid) if grid is not None else
+               rng.randbytes(rng.randint(1, 64)) if kind == "bytes" else rng.uniform(low, high)
+               for kind, grid in zip(params, grids)]
+    # Fill the last gaps of an almost exhausted grid without unbounded retries.
+    require(finite, "could not draw enough distinct rows, widen the sample bounds")
+    yield from product(*(grid[:count] for grid in grids))
+
+
+def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int) -> list[dict]:
+    """Generate up to count distinct rows per function within inclusive bounds."""
+    require(type(count) is int and 1 <= count <= 10000, "sample count must be 1..10000")
+    require(type(seed) is int, "seed must be an integer")
+    require(type(low) is type(high) is int and -_SAFE <= low <= high <= _SAFE,
+            "sample bounds must be ordered JSON-safe integers")
+    require(isinstance(functions, dict) and 1 <= len(functions) <= 10000,
+            "expected 1..10000 functions to sample")
+    batches = []
+    size = 2
+    for name, spec in functions.items():
+        require(isinstance(name, str) and name and isinstance(spec, dict), "invalid function spec")
+        params = spec.get("params")
+        require(isinstance(params, list) and len(params) <= 256 and all(isinstance(k, str) for k in params),
+                f"{name} requires a list of at most 256 parameter types")
+        batch = {"function": name, "inputs": []}
+        size += len(wire(batch)) + bool(batches)
+        seen = set()
+        for values in _candidates(params, count, random.Random(f"{seed}:{name}"), low, high):
+            row = [list(v) if isinstance(v, bytes) else v for v in values]
+            encoded = wire(row)  # Distinguish signed zero.
+            if encoded in seen:
+                continue
+            size += len(encoded) + bool(seen)
+            require(size <= LIMIT, "sample batches exceed the byte limit, reduce the sample count")
+            seen.add(encoded)
+            batch["inputs"].append(row)
+            if len(seen) == count:
+                break
+        batches.append(batch)
+    return batches

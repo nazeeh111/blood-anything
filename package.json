@@ -1,7 +1,7 @@
 {
   "name": "@nazeeh111/blood-anything",
   "version": "0.1.0",
-  "description": "Find what to port to Blood. Catch behavior changes. Measure native and Wasm from the caller.",
+  "description": "Translate Python, JavaScript, TypeScript, Rust, Go, C and C++ functions to Blood. Verify native and Wasm results.",
   "keywords": [
     "blood",
     "blood-lang",

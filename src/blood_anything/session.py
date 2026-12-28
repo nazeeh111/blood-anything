@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 import os
 from pathlib import Path
 import platform
@@ -18,6 +19,7 @@ from .core import (STATE, Problem, argv, difference, digest, executable, file_ha
 from .process import observe, payload
 
 PLAN = "blood-anything.json"
+_DEFAULT_PLAN = object()  # A supplied plan can decode to JSON null.
 FIELDS = {"version", "protocol", "original", "cases", "sources", "port", "timeout", "allowed",
           "scratch", "domain", "seed", "fresh", "benchmark", "min_speedup", "repeats",
           "regressions", "workload"}
@@ -25,7 +27,10 @@ FIELDS = {"version", "protocol", "original", "cases", "sources", "port", "timeou
 
 def plan_path(root):
     explicit = root / PLAN
-    return explicit if explicit.exists() else root / STATE / "plan.json"
+    generated = root / STATE / "plan.json"
+    require(not (explicit.exists() and generated.exists()),
+            f"found both {PLAN} and {STATE}/plan.json. Keep one default plan or select a file with --plan")
+    return explicit if explicit.exists() else generated
 
 
 def _arrays(items):
@@ -52,21 +57,23 @@ class Failure(Exception):
 class Session:
     @classmethod
     def from_path(cls, path):
+        require(path.is_file(), f"plan not found: {path}")
         path = path.resolve()
-        if path.name == PLAN:
-            return cls(path.parent)
+        root, tag = path.parent, None
         if path.name == "plan.json" and path.parent.name == STATE:
-            return cls(path.parent.parent)
-        result = cls(path.parent, load(path), tag="plan-" + key(path.name)[:16])
+            root = path.parent.parent
+        elif path.name != PLAN:
+            tag = "plan-" + key(path.name)[:16]
+        result = cls(root, load(path), tag=tag)
         result.path = path
         return result
 
-    def __init__(self, root, config=None, *, tag=None):
+    def __init__(self, root, config=_DEFAULT_PLAN, *, tag=None):
         self.root = root.resolve()
         self.work = state(self.root)
         if tag:
             self.work = mkdir(self.work / tag)
-        self.path = None if config is not None else plan_path(self.root)
+        self.path = plan_path(self.root) if config is _DEFAULT_PLAN else None
         if self.path:
             require(self.path.is_file(), "start with blood-anything go -- <workload>")
             config = load(self.path)
@@ -89,7 +96,6 @@ class Session:
         require(type(self.scratch) is bool, "scratch must be a boolean")
         self.sources = config.get("sources", [])
         require(_arrays(self.sources), "sources must be an array of relative file names")
-        self.cases = self._cases()
         self.baseline = self.work / "recording.json"
         self.port = config.get("port")
         if self.port:
@@ -114,9 +120,15 @@ class Session:
                 require(isinstance(p.get("adapters"), dict) and p["adapters"],
                         "library requires an adapters object")
                 if "calls" in p:
-                    require(type(p["calls"]) is int and p["calls"] > 0, "port.calls must be positive")
+                    require(p["calls"] == "inputs" or type(p["calls"]) is int and p["calls"] > 0,
+                            "port.calls must be positive or inputs")
                 for cmd in p["adapters"].values():
                     argv(cmd)
+
+    @cached_property
+    def cases(self):
+        # Rollback to the original needs only the request, even if the corpus is offline.
+        return self._cases()
 
     def _cases(self):
         values = self.plan.get("cases", [""] if self.protocol == "stdio" else None)
@@ -168,6 +180,14 @@ class Session:
                                   for k, cmd in p.get("adapters", {}).items()}
         return result
 
+    def _expected_calls(self, value):
+        expected = self.port.get("calls")
+        if expected == "inputs":
+            require(isinstance(value, dict) and isinstance(value.get("inputs"), list)
+                    and value["inputs"], "expected a nonempty input batch")
+            return len(value["inputs"])
+        return expected
+
     def execute(self, runner, value, *, detail=False):
         cmd, extra, witness = runner or (self.original, {}, None)
         if detail:
@@ -176,8 +196,9 @@ class Session:
                                   scratch=self.scratch, allowed=self.allowed, extra=extra, witness=witness)
         if witness and self.port.get("calls"):
             observed = metrics["bridge"]["calls"]
-            require(observed == self.port["calls"],
-                    f"expected {self.port['calls']} Blood calls, observed {observed} (partial fallback?)")
+            expected = self._expected_calls(value)
+            require(observed == expected,
+                    f"expected {expected} Blood calls, observed {observed} (partial fallback?)")
         return output, metrics
 
     def stable(self, runner, value, who, *, first=None):
@@ -314,13 +335,16 @@ class Session:
                     seen.add(key(value))
         return corpus
 
-    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood"):
+    def invalidate(self, reason):
+        seal(self.latest, {"status": "incomplete", "reason": reason, "started": time_ns()})
+
+    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood", shared=None):
         require(self.port, "configure port in the plan first")
-        seal(self.latest, {"status": "incomplete", "started": time_ns()})
+        self.invalidate("verification started")
         new = not self.baseline.exists()
         baseline = self.record() if new else self._recording()
         candidate = self.candidate()
-        runners, out, abi = targets(self.root, self.port, compiler=compiler)
+        runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared)
         seed = self.plan.get("seed", 17) if seed is None else seed
         fresh = self.plan.get("fresh", 0) if fresh is None else fresh
         saved = self._saved()
@@ -386,14 +410,14 @@ class Session:
         names = self.port.get("targets") or list(self.port.get("adapters", {})) or [
             "command" if self.port["kind"] == "command" else "native"]
 
-        def receipt(name, metrics):
+        def receipt(name, metrics, value):
             if self.port["kind"] != "library":
                 return
             calls = metrics["bridge"]
             require(type(calls["calls"]) is int and calls["calls"] > 0
                     and type(calls["traps"]) is int and calls["traps"] == 0
                     and calls["id"] == data["build"][name]["sha256"], "invalid bridge receipt")
-            require(self.port.get("calls", calls["calls"]) == calls["calls"],
+            require(self._expected_calls(value) in (None, calls["calls"]),
                     "observed calls differ from the plan")
 
         rows = data["observations"]
@@ -410,7 +434,7 @@ class Session:
             require(set(row["results"]) == set(names), "missing target observation")
             for name, obs in row["results"].items():
                 require(obs["digest"] == key(row["expected"]), "observed result differs")
-                receipt(name, obs["metrics"])
+                receipt(name, obs["metrics"], value)
         if "benchmark" in data:
             known = {key(row["input"]): key(row["expected"]) for row in rows}
             audit_timings(data["benchmark"], self.sizes(), known, names,

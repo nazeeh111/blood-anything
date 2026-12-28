@@ -1,0 +1,65 @@
+{
+  "algorithms.rs": {
+    "repository": "TheAlgorithms/Rust",
+    "commit": "976f1cdcdab3fab85301c38b28c28e6c5c503e9a",
+    "license": "MIT",
+    "sha256": "96eceae54ef4fadef5210f0980429c8e2e1a5d3a9d6a190efcb78f6f51fcae0b",
+    "parts": [
+      {
+        "path": "src/math/square_pyramidal_numbers.rs",
+        "sha256": "e7a78d19c44029c3f55ecbfbc5c1b36bbd477d3336de1d9f75007792ac935147",
+        "lines": [[4, 6]]
+      },
+      {
+        "path": "src/math/lucas_series.rs",
+        "sha256": "2226f50fcb20e549f706feeca27f58eddeffda2fa3820d956e8d38d415c8d52a",
+        "lines": [[14, 25]]
+      },
+      {
+        "path": "src/math/signum.rs",
+        "sha256": "184c9d59ae2dea00be1353e1aeb0db4637806f0fb39d28bf6d4b4fcbe977d850",
+        "lines": [[8, 16]]
+      }
+    ]
+  },
+  "imageproc.rs": {
+    "repository": "image-rs/imageproc",
+    "commit": "f28465ed1dcf35c55f9a7ebf2b22033bed168354",
+    "license": "MIT",
+    "sha256": "d2b4cb1aeb6898164e4f7399f8f01f16ec04a370998a03c5810ca9de5623778c",
+    "parts": [
+      {
+        "path": "src/haar.rs",
+        "sha256": "f91c3dd72f1f73892df901adb90dfba9aa6bda13ece95817427b872715b028d2",
+        "lines": [[361, 375], [377, 380]]
+      }
+    ]
+  },
+  "ryu.rs": {
+    "repository": "dtolnay/ryu",
+    "commit": "75f9e707e77c89717ffb9c2a01fe2c28a016cc82",
+    "license": "Apache-2.0 OR BSL-1.0",
+    "sha256": "7609a782606654e495e4087abda35621feab0f01663508a7db608f1c1149d43f",
+    "parts": [
+      {
+        "path": "src/d2s_intrinsics.rs",
+        "sha256": "bbf15472f4299942312e80a992cbc2f47f85f17ed193f24084534434dbfb26e7",
+        "lines": [[24, 26], [29, 31], [34, 36]]
+      }
+    ]
+  },
+  "paeth-predictor.cjs": {
+    "repository": "pngjs/pngjs",
+    "commit": "c565210c602527eb459f857eeb78183997482d5b",
+    "license": "MIT",
+    "path": "lib/paeth-predictor.js",
+    "sha256": "48555b909af708593dade8e8df75d18ecdffdb6577e362eac01eae357ef1e0e9"
+  },
+  "calendar.py": {
+    "repository": "python/cpython",
+    "commit": "823f0323ee6ec1402088b73bce1a38473cac36dc",
+    "license": "PSF-2.0",
+    "path": "Lib/calendar.py",
+    "sha256": "071c962f9000d42c565b92bae4063e1b7f615ae2db4f574e7c682c41f99c5146"
+  }
+}

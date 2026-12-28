@@ -17,7 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
-NEEDED = ("runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
+NEEDED = ("translate.py", "runtime/call.py", "runtime/call.mjs", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
@@ -95,6 +95,11 @@ def exercise(cli, cwd, env, full):
     p = json.loads(invoke("go","--json","--","python3","calc.py"))
     require(p["method"] == "cProfile" and any(n["name"]=="score" for n in p["nodes"].values()),
             "no measured function in clean install")
+    require(p.get("draft", {}).get("emitted") == 1, "no automatic Blood draft on first run")
+    draft = cwd / ".blood-anything/draft/port/port.blood"
+    require("port_score" in draft.read_text(), "missing measured function")
+    emitted = json.loads(invoke("translate", "calc.py", "review", "--json"))
+    require(emitted["status"] == "emitted" and emitted["emitted"] == 1, "bad source translation")
     (cwd/"cases.jsonl").write_text('{"x":1}\n{"x":2}\n')
     args = ["compare","--cases","cases.jsonl","--json","--","/bin/cat",":::"]
     report = json.loads(invoke(*args,"/bin/cat"))

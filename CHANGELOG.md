@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- Translate files, directories and Cargo workspace sources to editable Blood across seven languages.
+- Replay a shared native and Wasm build through generated callers and report unsupported functions.
+- Draft a measured source module on the first go run, keeping activation explicit.
+
 - Profile Python and Node workloads and rank individual functions and caller groups.
 - Compare byte or JSON behavior, including application errors, explicit mutations and declared file effects.
 - Generate bounded inputs, shrink a discrepancy and replay the regression on subsequent builds.

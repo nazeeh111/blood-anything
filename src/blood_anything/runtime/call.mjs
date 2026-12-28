@@ -1,0 +1,104 @@
+// Run one batch against the recorded JS/TS module or the chosen Blood bridge.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const spec = JSON.parse(readFileSync(resolve(here, "spec.json"), "utf8"));
+const wide = kind => kind === "i64" || kind === "u64";
+
+// Compare decimal digits and exponent independently of the serializer's notation.
+function decimal(text) {
+  const [mantissa, exponent = "0"] = text.replace(/^-/, "").split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const digits = (whole + fraction).replace(/^0+/, "");
+  if (!digits) return "0";
+  const significant = digits.replace(/0+$/, "");
+  return significant + "e" + (Number(exponent) - fraction.length + digits.length - significant.length);
+}
+
+function literal(key, value, context) {
+  if (typeof value !== "number" || !/[.eE]/.test(context.source)) return value;
+  if (!Number.isFinite(value) || decimal(context.source) !== decimal(String(value)))
+    throw RangeError("number cannot round-trip through binary64");
+  // Keep JSON 1.0 distinct from 1 until a parameter type has been selected.
+  return new Number(value);
+}
+
+function scalar(kind, value) {
+  if (kind === "bool" && typeof value === "boolean") return value;
+  if (kind === "f64" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)
+    return value;
+  if (Number.isSafeInteger(value) && !Object.is(value, -0)) {
+    if (kind === "i32" && (value | 0) === value) return value;
+    if (kind === "u32" && (value >>> 0) === value) return value;
+    if (kind === "i64" || (kind === "u64" && value >= 0)) return value;
+  }
+  throw RangeError("expected a lossless JSON " + kind);
+}
+
+function argument(kind, value) {
+  if (kind === "bytes") {
+    if (!Array.isArray(value) || !value.every(v => Number.isInteger(v) &&
+        !Object.is(v, -0) && v >= 0 && v <= 255))
+      throw TypeError("expected an array of bytes");
+    return Uint8Array.from(value);
+  }
+  if (kind === "f64" && value instanceof Number) value = value.valueOf();
+  const checked = scalar(kind, value);
+  return wide(kind) ? BigInt(checked) : checked;
+}
+
+function result(kind, value) {
+  if (wide(kind)) {
+    if (typeof value !== "bigint") throw TypeError("expected a BigInt result");
+    value = Number(value);
+  }
+  const checked = scalar(kind, value);
+  return Object.is(checked, -0) ? "-0.0" : JSON.stringify(checked);
+}
+
+async function bind(mode, name, fn) {
+  if (mode === "blood") {
+    const { BA_BUILD, BA_TARGET } = process.env;
+    if (!BA_BUILD || !["native", "wasm"].includes(BA_TARGET))
+      throw Error("expected BA_BUILD and BA_TARGET=native or wasm");
+    const port = (await import(pathToFileURL(resolve(BA_BUILD, "bridge.mjs")))).default;
+    if (Object.hasOwn(port, fn.symbol)) return port[fn.symbol];
+    throw Error("missing Blood export " + fn.symbol);
+  }
+  if (mode !== "original" || !["javascript", "typescript"].includes(spec.language))
+    throw Error("expected original JS/TS or blood");
+  const source = resolve(here, spec.source);
+  if (createHash("sha256").update(readFileSync(source)).digest("hex") !== spec.source_sha256)
+    throw Error("original source changed, translate again");
+  const module = await import(pathToFileURL(source));
+  const origin = fn.origin || name;
+  if (Object.hasOwn(module, origin)) return module[origin];
+  // Node exposes a CommonJS exports object as default, even without named exports.
+  if (Object.hasOwn(module, "module.exports") && module.default && Object.hasOwn(module.default, origin))
+    return module.default[origin];
+  throw Error("missing original export " + origin);
+}
+
+const request = JSON.parse(readFileSync(0, "utf8"), literal);
+const { function: name, inputs } = request;
+if (Object.keys(request).length !== 2 || typeof name !== "string" ||
+    !Object.hasOwn(spec.functions, name) || !Array.isArray(inputs) || !inputs.length)
+  throw Error("expected a known function and a nonempty inputs array");
+const fn = spec.functions[name];
+const batches = inputs.map(row => {
+  if (!Array.isArray(row) || row.length !== fn.params.length)
+    throw Error("expected a row of " + fn.params.length + " arguments");
+  return row.map((v, i) => argument(fn.params[i], v));
+});
+const call = await bind(process.argv[2], name, fn);
+const results = batches.map((args, i) => {
+  const value = call(...args);
+  for (const [j, arg] of args.entries())
+    if (arg instanceof Uint8Array && arg.some((v, k) => v !== inputs[i][j][k]))
+      throw Error("changed a read-only byte argument");
+  return result(fn.result, value);
+});
+console.log("[" + results.join(",") + "]");

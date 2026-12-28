@@ -1,0 +1,92 @@
+"""Sampling tests run without a compiler or external adapters."""
+from itertools import product
+import math
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from blood_anything.core import Problem, parse, wire
+from blood_anything.translate_cases import cases
+
+
+def sample(params, count=64, seed=17, low=-20, high=20):
+    batch, = cases({"score": {"params": params}}, count, seed, low, high)
+    return batch["inputs"]
+
+
+class TranslationCases(unittest.TestCase):
+    def test_batch_shape_and_exhaustive_finite_grids(self):
+        functions = {"constant": {"params": []}, "score": {"params": ["i32", "u64", "bool"]}}
+        first, second = cases(functions, 100, 17, -1, 1)
+        self.assertEqual(first, {"function": "constant", "inputs": [[]]})
+        self.assertEqual(second["function"], "score")
+        grid = product((-1, 0, 1), (0, 1), (False, True))
+        self.assertCountEqual(second["inputs"], [list(row) for row in grid])
+        self.assertTrue(all(type(row[2]) is bool for row in second["inputs"]))
+        self.assertEqual(sample(["bool"]), [[False], [True]])
+        self.assertEqual(sample(["i32", "u32"], low=3, high=3), [[3, 3]])
+
+    def test_signed_edges_and_asymmetric_probes(self):
+        rows = sample(["i32", "i32"], count=16)
+        for pair in [(-20, -20), (20, 20), (-20, 20), (20, -20), (0, 0), (-1, -1), (1, 1)]:
+            self.assertIn(list(pair), rows)
+        self.assertEqual(len({wire(row) for row in rows}), 16)
+        self.assertTrue(all(2 <= n <= 9 for row in sample(["i32", "i64"], low=2, high=9)
+                            for n in row))
+
+    def test_json_and_integer_width_limits(self):
+        safe = 2**53 - 1
+        rows = sample(["i32", "u32", "i64", "u64"], low=-safe, high=safe)
+        widths = [(-2**31, 2**31 - 1), (0, 2**32 - 1), (-safe, safe), (0, safe)]
+        for column, limits in zip(zip(*rows), widths):
+            self.assertTrue(all(type(v) is int for v in column))
+            self.assertEqual((min(column), max(column)), limits)
+        with self.assertRaisesRegex(Problem, "u32"):
+            sample(["u32"], low=-8, high=-1)
+
+    def test_reproducible_mixed_inputs_roundtrip(self):
+        kinds = ["bool", "bytes", "f64", "u32"]
+        rows = sample(kinds)
+        self.assertEqual(wire(rows), wire(parse(wire(rows))))
+        self.assertEqual(len({wire(row) for row in rows}), 64)
+        self.assertEqual(wire(rows), wire(sample(kinds)))
+        self.assertNotEqual(wire(rows), wire(sample(kinds, seed=18)))
+        _, more = cases({"other": {"params": ["i32"]}, "score": {"params": kinds}},
+                        64, 17, -20, 20)
+        self.assertEqual(wire(rows), wire(more["inputs"]))
+        flags, buffers, numbers, _ = zip(*rows)
+        self.assertTrue(all(type(v) is bool for v in flags))
+        self.assertIn([], buffers)
+        self.assertIn([255], buffers)
+        self.assertTrue(any(0 in buf and 255 in buf for buf in buffers))
+        self.assertTrue(all(type(n) is int and 0 <= n <= 255 for buf in buffers for n in buf))
+        self.assertTrue(all(type(v) is float and math.isfinite(v) and -20 <= v <= 20 for v in numbers))
+        self.assertTrue(any(not v.is_integer() for v in numbers))
+        self.assertEqual({math.copysign(1, v) for v in numbers if v == 0}, {-1, 1})
+
+    def test_near_exhaustion_and_singletons(self):
+        self.assertEqual(len(set(map(tuple, sample(["i32"], count=999, low=1, high=1000)))), 999)
+        self.assertEqual({wire(row) for row in sample(["f64"], low=0, high=0)}, {b"[0.0]", b"[-0.0]"})
+        safe = 2**53 - 1
+        self.assertEqual(sample(["f64"], low=safe - 1, high=safe), [[float(safe - 1)], [float(safe)]])
+
+    def test_wire_budget_includes_all_batches(self):
+        functions = {"one": {"params": ["bytes"]}, "two": {"params": ["bool"]}}
+        args = functions, 8, 17, -1, 1
+        size = len(wire(cases(*args)))
+        with patch("blood_anything.translate_cases.LIMIT", size):
+            self.assertEqual(len(cases(*args)), 2)
+        with patch("blood_anything.translate_cases.LIMIT", size - 1), self.assertRaises(Problem):
+            cases(*args)
+
+    def test_reject_invalid_specs_counts_and_bounds(self):
+        for spec in ({}, {"f": {}}, {"f": {"params": ["object"]}}, {"f": {"params": [{}]}},
+                     {"f": {"params": ["bool"] * 257}}):
+            with self.subTest(spec=spec), self.assertRaises(Problem):
+                cases(spec, 8, 0, -1, 1)
+        for options in (dict(count=0), dict(count=True), dict(count=10001), dict(seed=1.5),
+                        dict(low=22), dict(high=2**53), dict(low=False)):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                sample(["i32"], **options)

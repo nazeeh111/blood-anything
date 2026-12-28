@@ -202,10 +202,18 @@ def application(out, target):
     return [str(out / "app")]
 
 
-def targets(root, config, *, compiler="blood"):
+def targets(root, config, *, compiler="blood", shared=None):
     if config["kind"] == "command":
         return {"command": (config["command"], {}, None)}, None, None
-    out, abi = build(root, config, compiler=compiler)
+    if shared is None:
+        out, abi = build(root, config, compiler=compiler)
+    else:
+        out, abi = shared
+        require(config["kind"] == "library" and out.is_relative_to(root)
+                and abi["entry"] == config["entry"]
+                and abi["sources"] == blood_sources(within(root, config["dir"]))
+                and abi["compiler"] == compiler_info(compiler, root)[1], "shared package changed")
+        check_build(out, abi)
     if config["kind"] == "app":
         return {name: (application(out, name), {}, None)
                 for name in config.get("targets", ["native"])}, out, abi

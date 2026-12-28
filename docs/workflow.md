@@ -30,7 +30,11 @@ request is profiled unless the plan supplies a separate `workload`. Without eith
 blood-anything go -- python3 app.py
 ```
 
-The first run executes the workload once. It writes private state under `.blood-anything/`.
+The first run executes the workload once. For supported source files the CLI also
+writes a static translation of a measured module to `.blood-anything/draft/port/`.
+Review `draft/translation.json` for functions it skipped. This draft is separate from
+the configured application plan. No automatic switch or extra execution takes place.
+Use `--profile-only` to skip draft generation. It writes private state under `.blood-anything/`.
 Open `TASK.md` and `profile.json` for the ranked choices, inventory, imports, local dependencies,
 call graph, cost assumptions and limitations. Source files are never patched by this command.
 Use `--plain` if instrumentation changes the program's behavior. With a JSONL corpus
@@ -81,8 +85,9 @@ inferred source set before treating either as complete. Long I/O waits can look 
 
 ## 2. Choose a migration boundary
 
-A tracked `blood-anything.json` in the project root takes precedence over the generated
-`.blood-anything/plan.json`. Keep one workload per default plan. To compare alternate ports,
+Keep either a tracked `blood-anything.json` or the generated `.blood-anything/plan.json` as
+the default. If both exist, choose one explicitly with `--plan`. A missing explicit plan
+blocks execution. To compare alternate ports,
 use `--plan other.json` on record, verify, bench, audit and run. Paths are relative to the
 manifest's directory. The generated private plan uses the original project root.
 Choose JSON Lines when a CLI can accept one isolated request per process. Otherwise keep

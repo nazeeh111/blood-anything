@@ -1,0 +1,137 @@
+{
+  "compiler": {
+    "sha256": "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6",
+    "version": "blood 0.0.25 (store vintage #e480e909)"
+  },
+  "emitted": 11,
+  "exports": 10,
+  "files": {
+    "algorithms.rs": {
+      "generated": "73f2b0e773ef6b5a929bee90e7123e8adea24ad74820c5796545d926754e0694",
+      "original": "96eceae54ef4fadef5210f0980429c8e2e1a5d3a9d6a190efcb78f6f51fcae0b"
+    },
+    "calendar.py": {
+      "generated": "91dd0a4ec5f33c50c7258ba96e139b28b164051e403538b15d48947cad8f6959",
+      "original": "071c962f9000d42c565b92bae4063e1b7f615ae2db4f574e7c682c41f99c5146"
+    },
+    "imageproc.rs": {
+      "generated": "17805401590067444172ed258ff08bf084ef146245a071db253ad219853c2a47",
+      "original": "d2b4cb1aeb6898164e4f7399f8f01f16ec04a370998a03c5810ca9de5623778c"
+    },
+    "paeth-predictor.cjs": {
+      "generated": "490754cf9cd4bbd640d95ae641496168647abd8986e46dd43df60e941b59dd46",
+      "original": "48555b909af708593dade8e8df75d18ecdffdb6577e362eac01eae357ef1e0e9"
+    },
+    "ryu.rs": {
+      "generated": "1367c405e6c1ae1ede3a6ce793f44b7713ae6686305f01460b632b32d66102a9",
+      "original": "7609a782606654e495e4087abda35621feab0f01663508a7db608f1c1149d43f"
+    }
+  },
+  "inputs": 1685,
+  "results": {
+    "div10": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "4333e5a22d87de22bd07d92fb187af21dc3d9317d951dccb3321f8d26a45a7af",
+      "outputs_sha256": "0547fe0051c56dc13910960c025253dab3812e8a7c68eb71f921fabaeb7330e4",
+      "source": "ryu.rs"
+    },
+    "div100": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "7c23781bc015a2aad046ff35e71bc019ac42548896a4a8efa3c2efbeb215edc1",
+      "outputs_sha256": "7451c3fc72faec6c20fa9d695bf402e22d23bb3faeb01cc05153177e18148665",
+      "source": "ryu.rs"
+    },
+    "div5": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "72f9eed259900ae1feb8ca578a5174de8e1cd02dc12789bbec375fee0d87d576",
+      "outputs_sha256": "50eb72ef46de8bf6880c1acc3281029f8138494e364ecf23991fb6c4f8667d92",
+      "source": "ryu.rs"
+    },
+    "dynamic_lucas_number": {
+      "calls": {
+        "native": 46,
+        "wasm": 46
+      },
+      "count": 46,
+      "inputs_sha256": "9283c5b84fb763e95a1ddae286418fe94e12abaedb32ae43a8a35e24f99c3b4a",
+      "outputs_sha256": "d6d7571459303f1f88beedebbec6e78c23ad507bd63dfd98cafa7146c03b7440",
+      "source": "algorithms.rs"
+    },
+    "isleap": {
+      "calls": {
+        "native": 400,
+        "wasm": 400
+      },
+      "count": 400,
+      "inputs_sha256": "f15660a18041677020c9bbe7d0d055cf281ba96c1a24c2898f317011f1c4ec69",
+      "outputs_sha256": "e6a10482919956ed9a74c7433b2d981865b91900b36707e670725c9370634968",
+      "source": "calendar.py"
+    },
+    "leapdays": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "2da142308c7dc779b125eda20a60df4c432bb04a2791f9cff20cac77d36da128",
+      "outputs_sha256": "39e1897b06f6e39ce575b1881665f67a74f5823f5862255c5fdaf195ce8dd5c7",
+      "source": "calendar.py"
+    },
+    "number_of_haar_features": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "5516ccee1953a4788bb8c8c05d88b7dd26dd8e2944800843cf83b25a8c576466",
+      "outputs_sha256": "7ed44eeeee0ac5c9377c748682807da3b79cf49c909316881d52aa8e5f8ad07f",
+      "source": "imageproc.rs"
+    },
+    "paethPredictor": {
+      "calls": {
+        "native": 343,
+        "wasm": 343
+      },
+      "count": 343,
+      "inputs_sha256": "109f5dd3ce08b9a8f4d2423e8b6efdf62980a2402ccd9270995e3c532706499d",
+      "outputs_sha256": "5cac2fa1b52c437d70b656940883169610749ea79b19140216748b0478230518",
+      "source": "paeth-predictor.cjs"
+    },
+    "signum": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "5d8d70f75c7b7c33c84d3651347dd3961e10ef3246d28acb2a2c8087cf9fe31e",
+      "outputs_sha256": "ba61f8e44590a6e22c2ade39d3d2944ef69f255e96bb7056cb9e10dbe2f6afba",
+      "source": "algorithms.rs"
+    },
+    "square_pyramidal_number": {
+      "calls": {
+        "native": 128,
+        "wasm": 128
+      },
+      "count": 128,
+      "inputs_sha256": "01f6fbec55806f9f426f2a551ebd18c438d7a05cd25da3eb969bd251e29379cc",
+      "outputs_sha256": "f3092ba6acad81ba02fa49318ce05aff801274aeda506fcad37d65c4a114aa0f",
+      "source": "algorithms.rs"
+    }
+  },
+  "targets": [
+    "native",
+    "wasm"
+  ]
+}

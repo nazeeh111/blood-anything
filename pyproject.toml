@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "blood-anything-cli"
 version = "0.1.0"
-description = "Profile a workload, port a slice to Blood and replay it across native and WebAssembly."
+description = "Translate functions and source trees to Blood. Verify behavior and speed on native and WebAssembly."
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"

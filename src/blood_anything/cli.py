@@ -20,7 +20,7 @@ def compiler_path(value):
 
 def parser():
     p = argparse.ArgumentParser(prog="blood-anything", allow_abbrev=False,
-        description="Find the boundary. Port to Blood. Check what the caller sees.",
+        description="Translate code to Blood. Check it against the original. Measure the result.",
         epilog="Start here: blood-anything go -- python3 workload.py")
     p.add_argument("-V", "--version", action="version", version=f"blood-anything {__version__}")
     sub = p.add_subparsers(dest="action", required=True, metavar="COMMAND")
@@ -30,7 +30,7 @@ def parser():
         cmd.add_argument("--json", action="store_true", help="emit machine-readable evidence")
         return cmd
 
-    for name, desc in [("go","profile a workload and prepare a migration. Re-run to test the port"),
+    for name, desc in [("go","profile a workload and draft Blood. Re-run to test a configured port"),
                        ("profile","measure a workload without creating a migration"),
                        ("compare","compare two commands separated by ::: without a compiler")]:
         a = command(name, desc)
@@ -43,7 +43,7 @@ def parser():
             a.add_argument("--boundary-us", default=1.0, type=float, help="modeled time per crossing (1 µs)")
             a.add_argument("--plain", action="store_true", help="disable runtime profiler")
         if name == "go":
-            a.add_argument("--profile-only", action="store_true", help="do not run a configured port")
+            a.add_argument("--profile-only", action="store_true", help="skip source translation and configured ports")
         if name == "compare":
             a.add_argument("--allow", action="append", type=int, help="allowed application exit, repeatable")
             a.add_argument("--budget", type=int, default=40, help="maximum shrink probes")
@@ -57,7 +57,7 @@ def parser():
                        ("audit","check the last local evidence against sources and artifacts"),
                        ("run","run one stdin request through original, shadow or port")]:
         a = command(name, desc)
-        a.add_argument("--plan", type=Path, help="manifest path (defaults to blood-anything.json)")
+        a.add_argument("--plan", type=Path, help="use this exact manifest (required when both default plans exist)")
         if name == "record":
             a.add_argument("--refresh", action="store_true", help="archive and replace the previous baseline")
         if name in ("verify", "bench"):
@@ -72,6 +72,22 @@ def parser():
         if name == "run":
             a.add_argument("--mode", choices=["original", "shadow", "blood"], default="original")
             a.add_argument("--target", help="verified target, defaults to native when available")
+    a = command("translate", "translate a file, directory or Cargo workspace into editable Blood")
+    a.add_argument("source", type=Path)
+    a.add_argument("destination", type=Path, nargs="?", help="fresh output directory (default blood-port)")
+    a.add_argument("--out", type=Path, help="output directory instead of a positional destination")
+    a.add_argument("--function", "-f", action="append", default=[], help="select a function with its helpers, repeatable")
+    a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp"])
+    a.add_argument("--check", action="store_true", help="typecheck generated Blood")
+    a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
+    a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
+    a.add_argument("--target", choices=["native","wasm","both"], default="native")
+    a.add_argument("--cases", type=Path, help="supply JSONL batches for one module")
+    a.add_argument("--count", type=int, default=32, help="up to this many inputs per function")
+    a.add_argument("--seed", type=int, default=42)
+    a.add_argument("--min", type=int, default=-16, help="inclusive sampling bound")
+    a.add_argument("--max", type=int, default=16, help="inclusive sampling bound")
+    a.add_argument("--compiler", type=compiler_path, default="blood")
     a = command("lift", "port one bounded integer expression and verify it with the real compiler")
     a.add_argument("source", help="Python or a single-function JS, TS, C, C++, Go or Rust source")
     a.add_argument("function", help="function name")
@@ -102,7 +118,12 @@ def _profile_text(report):
              "", recommendations(report), "", *report["notes"]]
     if report.get("plan") and not report.get("evidence"):
         lines.append(f"\nPlan  {report['plan']}   ·   Agent task  {STATE}/TASK.md")
-        lines.append("Review the plan. Add a Blood port, then rerun this command or use blood-anything verify.")
+        if report.get("draft", {}).get("emitted"):
+            from shlex import quote
+            source = quote(report["draft"]["source"])
+            lines.append(f"To run trusted code  blood-anything translate {source} --out checked --verify")
+        else:
+            lines.append("Review the plan. Add a Blood port, then rerun this command or use blood-anything verify.")
     if report.get("evidence"):
         lines.append(_verdict(report["evidence"]))
     return "\n".join(lines)
@@ -147,6 +168,14 @@ def dispatch(a):
         report, _ = profile(cmd, root, first, session.protocol, plain=a.plain,
                             timeout=a.timeout or 60, kernel=a.kernel, boundary_us=a.boundary_us)
         return report, _profile_text(report)
+    if a.action == "translate":
+        from .translate import translate, describe
+        require(not (a.out and a.destination), "provide only one destination")
+        out = a.out or a.destination or Path("blood-port")
+        data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
+                         check=a.check, verify=a.verify, target=a.target, inputs=a.cases, count=a.count,
+                         seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
+        return data, describe(data, out)
     if a.action == "lift":
         from .lift import lift
         manifest = lift(root, a.source, a.function, a.out, a.min, a.max, a.target)
@@ -186,7 +215,8 @@ def dispatch(a):
         if incident:
             from .core import save
             save(session.work / "shadow.json", incident)
-            print("shadow differed, see " + str(session.work / "shadow.json"), file=sys.stderr)
+            print("shadow differed, port disabled until verification. See " + str(session.work / "shadow.json"),
+                  file=sys.stderr)
         sys.stdout.buffer.write(wire(result["stdout"]) + b"\n" if session.protocol == "json" else un64(result["stdout"]))
         sys.stderr.buffer.write(un64(result["stderr"]))
         raise SystemExit(result["exit"])
@@ -216,6 +246,9 @@ def main(argv=None):
     try:
         result, message = dispatch(args)
         print(wire(result).decode() if args.json else message)
+        if args.action == "translate" and (not result["emitted"] or result["missing"]
+                or (args.strict and result["partial"])):
+            return 2
         return 0
     except Failure as exc:
         data = exc.report
