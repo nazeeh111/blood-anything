@@ -164,7 +164,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--go-stdlib", action="store_true", help="use Go 1.26.12 standard library sources")
     parser.add_argument("--out", type=Path, required=True, help="new directory for this run")
+    parser.add_argument("--cache", type=Path, help="reuse verified upstream sources between runs")
     args = parser.parse_args()
+    if args.cache and args.go_stdlib:
+        parser.error("--go-stdlib uses the installed Go toolchain instead of a cache")
     folder = args.out.resolve()
     folder.mkdir(parents=True)
     fixture = "go-stdlib.json" if args.go_stdlib else "translated.json"
@@ -174,7 +177,22 @@ if __name__ == "__main__":
         current = run(folder, folder / "inputs", go_inputs())
     else:
         from upstream_functions import prepare
-        prepare(folder / "inputs")
-        current = run(folder, folder / "inputs")
+        source = folder / "inputs"
+        if args.cache:
+            # A user's cache may have unrelated files. Run only checked, named copies.
+            inputs_cache = args.cache.resolve()
+            prepare(inputs_cache)
+            source.mkdir()
+            for name, row in saved["files"].items():
+                if Path(name).name != name or name in ("", ".", ".."):
+                    raise SystemExit("invalid source name")
+                data = (inputs_cache / name).read_bytes()
+                if sha256(data).hexdigest() != row["original"]:
+                    raise SystemExit(f"cached source changed: {name}")
+                with (source / name).open("xb") as f:
+                    f.write(data)
+        else:
+            prepare(source)
+        current = run(folder, source)
     compare(saved, current)
     print(f"Matched {len(current['files'])} source pairs and {current['inputs']} inputs per target")

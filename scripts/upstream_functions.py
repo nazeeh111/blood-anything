@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from http.client import HTTPSConnection
+from http.client import HTTPSConnection, IncompleteRead
 import json
 from pathlib import Path
+from time import sleep
 
 MANIFEST = Path(__file__).with_name("translation-inputs.json")
 
@@ -18,17 +19,24 @@ def _check(data: bytes, expected: str, name: str) -> None:
 
 def _fetch(entry: dict, part: dict) -> bytes:
     path = f"/{entry['repository']}/{entry['commit']}/{part['path']}"
-    connection = HTTPSConnection("raw.githubusercontent.com", timeout=30)
-    try:
-        connection.request("GET", path)
-        with connection.getresponse() as response:
-            if response.status != 200:
-                raise OSError(f"HTTP {response.status} fetching {path}")
-            data = response.read(1024 * 1024 + 1)
-    finally:
-        connection.close()
-    _check(data, part["sha256"], path)
-    return data
+    for attempt in range(4):
+        connection = HTTPSConnection("raw.githubusercontent.com", timeout=30)
+        try:
+            connection.request("GET", path)
+            with connection.getresponse() as response:
+                if response.status in {408, 429, 500, 502, 503, 504}:
+                    raise ConnectionError(f"HTTP {response.status} fetching {path}")
+                if response.status != 200:
+                    raise OSError(f"HTTP {response.status} fetching {path}")
+                data = response.read(1024 * 1024 + 1)
+            _check(data, part["sha256"], path)
+            return data
+        except (ConnectionError, TimeoutError, IncompleteRead):
+            if attempt == 3:
+                raise
+        finally:
+            connection.close()
+        sleep(2 ** attempt)
 
 
 def _source(name: str, entry: dict) -> bytes:

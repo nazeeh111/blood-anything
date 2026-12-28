@@ -45,6 +45,10 @@ and the number of calls per function against the saved results.
 python3 scripts/verify_translations.py --out translated-examples
 ```
 
+For repeat runs add `--cache .blood-anything/inputs`. The script rechecks each
+cached source and uses only named files. With a complete cache it needs no network.
+Transient source requests get up to three retries. A wrong digest stops the run.
+
 The Rust inputs contain selected functions extracted by line range. The Python and JavaScript
 inputs are complete files. The results cover the listed functions and cases only. This
 check measures neither project-wide coverage nor speed. [Sources and licenses](../THIRD_PARTY.md#translation-inputs)
