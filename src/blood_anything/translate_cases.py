@@ -6,11 +6,9 @@ import math
 import random
 
 from .core import LIMIT, Problem, require, wire
+from .runtime.call import BOUNDS as _INTS, SAFE as _SAFE, arguments
 
 
-_SAFE = 2**53 - 1
-_INTS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
-         "i64": (-_SAFE, _SAFE), "u64": (0, _SAFE)}
 _TEXT_KINDS = {"str", "utf8", "utf16"}
 _BYTES = (b"", b"\xff", b"\0", b"\0\x7f\x80\xff\0", b"\xff" * 32, bytes(range(256)))
 # Paired probes distinguish Python code points from UTF-8 bytes, UTF-16 units
@@ -25,8 +23,6 @@ _TEXT, _OTHER_TEXT = zip(
 
 def input_hints(batches, *, defer_width=False) -> dict[str, list[str]]:
     """Infer parameter kinds across every row for each dynamically typed export."""
-    from .runtime.call import arguments
-
     if batches is None:
         return {}
     require(isinstance(batches, (tuple, list)) and batches, "expected nonempty JSONL call batches")
@@ -167,8 +163,6 @@ def cases(functions: dict[str, dict], count: int, seed: int, low: int, high: int
 
 def valid_batch(value, domain):
     """Apply the same argument validation as the actual translation adapter."""
-    from .runtime.call import arguments
-
     if (not isinstance(value, dict) or set(value) != {"function", "inputs"} or
             not isinstance(value["function"], str) or not isinstance(value["inputs"], list)
             or not value["inputs"]):

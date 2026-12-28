@@ -1,7 +1,6 @@
 """Freeze the original, test both implementations, and preserve reproducible failures."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
 import os
@@ -14,8 +13,8 @@ from . import __version__
 from .bench import audit_timings, measure
 from .build import blood_sources, check_build, targets
 from .cases import generate, shrink, valid
-from .core import (STATE, Problem, argv, difference, digest, executable, file_hash, key, language_files,
-                   load, mkdir, open_seal, parse, require, save, seal, state, wire, within)
+from .core import (STATE, Failure, Problem, argv, difference, digest, executable, file_hash, key, language_files,
+                   load, mkdir, open_seal, parse, require, seal, state, wire, within)
 from .process import observe, payload
 
 PLAN = "blood-anything.json"
@@ -47,11 +46,6 @@ def _identity(cmd, root):
             require(not path.name.startswith(".env"), "do not use credential files as arguments")
             files[item] = file_hash(path)
     return {"argv": cmd, "executable": file_hash(executable(cmd, root)), "arguments": files}
-
-
-@dataclass
-class Failure(Exception):
-    report: dict
 
 
 def session_root(path):
@@ -87,7 +81,7 @@ class Session:
         self.plan = config
         self.original = argv(config.get("original"))
         self.protocol = config.get("protocol", "stdio")
-        require(self.protocol in ("stdio", "json"), "protocol must be stdio or json")
+        require(self.protocol in ("stdio", "json", "argv"), "protocol must be stdio, json or argv")
         self.timeout = config.get("timeout", 30)
         require(type(self.timeout) in (float, int) and 0 < self.timeout <= 3600, "invalid timeout")
         self.allowed = config.get("allowed", [0])
@@ -110,10 +104,14 @@ class Session:
         p = self.port
         require(isinstance(p, dict), "expected a port object")
         kind = p.get("kind")
-        permit = {"command": {"command"}, "app": {"dir", "entry", "targets"},
+        permit = {"command": {"command"}, "app": {"dir", "entry", "targets", "node_args"},
                   "library": {"dir", "entry", "adapters", "node", "calls"}}
         require(kind in permit and not (set(p) - {"kind", "sources"} - permit[kind]),
                 "invalid port configuration, use command, app or library")
+        if "node_args" in p:
+            require(self.protocol == "argv" and len(self.original) == 2
+                    and Path(self.original[0]).name == "node" and _arrays(p["node_args"])
+                    and all(t in ("i32", "utf16") for t in p["node_args"]), "invalid Node command")
         require(_arrays(p.get("sources", [])), "port.sources must list file names")
         if kind == "command":
             argv(p.get("command"))
@@ -135,7 +133,7 @@ class Session:
         return self._cases()
 
     def _cases(self):
-        values = self.plan.get("cases", [""] if self.protocol == "stdio" else None)
+        values = self.plan.get("cases", {"stdio": [""], "argv": [[]]}.get(self.protocol))
         if isinstance(values, str):
             path = within(self.root, values)
             require(not path.name.startswith(".env"), "invalid input file")
@@ -143,6 +141,15 @@ class Session:
                       enumerate(path.read_bytes().splitlines(), 1) if line.strip()]
         require(isinstance(values, list) and 0 < len(values) <= 10000,
                 "expected 1..10000 cases or a JSONL input file")
+        if self.protocol == "argv":
+            # Reject a malformed corpus before recording the first command.
+            for value in values:
+                payload(value, self.protocol)
+            if self.port and "node_args" in self.port:
+                from .translate_js_app import check_args
+                check_args(self.port["node_args"], values)
+            if "workload" in self.plan:
+                payload(self.plan["workload"], self.protocol)
         if "workload" in self.plan and key(self.plan["workload"]) not in {key(v) for v in values}:
             values = [*values, self.plan["workload"]]
         return values
@@ -169,7 +176,13 @@ class Session:
         return [(b["label"], b["input"]) for b in sizes]
 
     def inputs(self):
-        return {"version": 1, "original": _identity(self.original, self.root),
+        original = _identity(self.original, self.root)
+        if self.port and "node_args" in self.port:
+            from .translate_links import js_dependencies
+            entry = (self.root / self.original[1]).absolute()
+            linked = js_dependencies(entry.parent, entry, [])
+            original["imports"] = {path.relative_to(entry.parent).as_posix(): sha for path, sha in linked.items()}
+        return {"version": 1, "original": original,
                 "sources": language_files(self.root, self.sources), "protocol": self.protocol,
                 "cases": key(self._cases()), "scratch": self.scratch, "allowed": self.allowed}
 
@@ -193,6 +206,9 @@ class Session:
         return expected
 
     def execute(self, runner, value, *, detail=False):
+        if self.port and "node_args" in self.port:
+            from .translate_js_app import check_args
+            check_args(self.port["node_args"], [value])
         cmd, extra, witness = runner or (self.original, {}, None)
         if detail:
             extra = {**extra, "BA_DETAIL": "1"}
@@ -331,7 +347,7 @@ class Session:
             small, count = shrink(value, reproduce, domain=domain, budget=budget, binary=binary)
 
         def size(item):
-            return len(wire(item)) if self.protocol == "json" else len(payload(item, "stdio"))
+            return len(wire(item)) if self.protocol == "json" else len(payload(item, self.protocol))
 
         left = self.stable(None, small, "reduced original")
         right = self.stable(runner, small, "reduced port")

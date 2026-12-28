@@ -143,6 +143,60 @@ class TranslateCLI(unittest.TestCase):
         self.assertIn("missing", failure["reason"])
         self.assertTrue((self.root / "draft/port.mjs").is_file())
 
+    def test_node_app_tracks_imports_and_argument_contract(self):
+        (self.root / "main.mjs").write_text(
+            'import {fee} from "./price.mjs";\n'
+            'const id = process.argv[2] ?? "";\nconsole.log(fee(id, id.startsWith("A")));\n')
+        helper = self.root / "price.mjs"
+        helper.write_text("export function fee(id, active) { return active ? id.length : 0; }\n")
+        report = self.cli("translate", "--app", "main.mjs", "draft", "--strict")
+        self.assertEqual(report["node_args"], ["utf16"])
+        self.assertEqual(report["emitted"], 2)
+        self.assertEqual(report["exports"], 0)
+        emitted = (self.root / "draft/port" / report["files"][1]["output"]).read_text()
+        self.assertIn("v_active: bool", emitted)
+        self.assertIn("v_id: [u8]", emitted)
+        self.assertEqual(self.cli("status", "draft")["status"], "emitted")
+        (self.root / "package.json").write_text('{"type":"module"}')
+        self.assertEqual(self.cli("status", "draft")["status"], "stale")
+        helper.write_text("throw Error('unexpected execution');\n")
+        self.assertIn("stale", self.cli("verify", "draft", status=2)["reason"])
+
+    def test_go_keeps_exact_argument_vector_and_does_not_duplicate_it(self):
+        (self.root / "main.mjs").write_text(
+            'const x = process.argv[2] ?? ""; console.log(x.length);')
+        args = ["--", "node", "main.mjs", "a b", "😀", "--help", ""]
+        result = self.cli("go", *args)
+        plan = json.loads((self.root / result["plan"]).read_bytes())
+        self.assertEqual(plan["protocol"], "argv")
+        self.assertEqual(plan["cases"], [args[3:]])
+        self.assertEqual(plan["original"], args[1:3])
+        self.assertEqual(plan["port"]["node_args"], ["utf16"])
+        self.assertIn("differs", self.cli("go", *args[:-1], status=2)["reason"])
+        raw = subprocess.check_output([CLI, "run", "--mode", "original"],
+                                      input=b'["x y"]', cwd=self.root, timeout=60)
+        self.assertEqual(raw, b"3\n")
+
+    def test_js_app_must_link_even_unused_imports_and_respect_side_effects(self):
+        entry = self.root / "main.mjs"
+        entry.write_text("import {missing} from './fees.mjs'; console.log(42);")
+        helper = self.root / "fees.mjs"
+        helper.write_text("export function sum(a, b) { return a+b; }\n")
+        report = self.cli("translate", "--app", "main.mjs", "draft", status=2)
+        self.assertIn("unresolved import", report["reason"])
+        helper.write_text("console.error('do not omit me');\nexport function missing() { return 7; }")
+        self.cli("translate", "--app", "main.mjs", "draft", status=2)
+        self.assertFalse((self.root / "draft").exists())
+
+    def test_specialized_helper_result_and_rejected_command_leave_no_stray_files(self):
+        entry = self.root / "main.mjs"
+        entry.write_text("function flag(x){return x;} console.log(flag(2 < 3))")
+        self.cli("translate", "--app", entry, "accepted")
+        self.assertIn("let answer: bool", (self.root / "accepted/port/port.blood").read_text())
+        entry.write_text("console.log(5 / 2)")
+        self.cli("translate", "--app", entry, "rejected", status=2)
+        self.assertFalse((self.root / "rejected").exists())
+
     def test_same_name_in_different_modules(self):
         for filename in ("a.py", "b.py"):
             (self.root / filename).write_text("def sum2(a, b): return a+b\n")

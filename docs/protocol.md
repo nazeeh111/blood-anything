@@ -35,6 +35,19 @@ cycles and language-specific values explicitly, for example `{"u64":"18446744073
 When text spelling itself is observable, use stdio. Repeated requests must agree even across separate rows in a corpus. No field is silently ignored, trimmed or
 compared with an approximate tolerance.
 
+## Command arguments
+
+Use `"protocol": "argv"` in a plan for a command that consumes positional
+arguments. For example, `"cases": [[], ["two words", "😀", "-7"]]` starts
+one process with no additional arguments and another with three. Each string
+is one argument, passed directly without shell interpolation. NUL is invalid.
+stdin stays empty. Exit status and both output streams are compared exactly.
+
+Use `run` with one JSON array on stdin. Empty stdin means `[]`. The native and
+WASI launchers for [generated Node commands](translation.md#translate-a-node-command)
+take the arguments directly. The reported input size counts the compact JSON
+array in UTF-8.
+
 ## Commands and plans
 
 ```json

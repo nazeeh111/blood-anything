@@ -76,15 +76,25 @@ def _draft_choice(report, root, cmd):
 
 
 def _entry_script(root, cmd, files):
-    """A complete integer stdin command can be replayed through the workload plan."""
-    if len(cmd) != 2 or Path(cmd[0]).name not in {"python", "python3"} or not cmd[1].endswith(".py"):
+    """Identify a whole supported command without executing its entry point."""
+    if len(cmd) < 2 or cmd[1].startswith("-"):
+        return
+    exe = Path(cmd[0]).name
+    node = exe == "node" and cmd[1].endswith((".mjs", ".mts", ".js", ".ts"))
+    if not node and not (len(cmd) == 2 and exe in {"python", "python3"} and cmd[1].endswith(".py")):
         return
     path = (root / cmd[1]).resolve()
     if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
         return
-    from .translate_app import parse_app
     try:
-        parse_app(path.read_text(encoding="utf-8-sig"))
+        source = path.read_text(encoding="utf-8-sig")
+        if node:
+            from .translate_js_app import parse_command, check_args
+            command = parse_command(source, path.name)
+            check_args(command.params, [cmd[2:]])
+        else:
+            from .translate_app import parse_app
+            parse_app(source)
         return path.relative_to(root).as_posix()
     except (Problem, OSError, ValueError, RecursionError):
         return
@@ -124,6 +134,8 @@ def draft_hot_module(report, root, work, cmd):
         report["notes"].append(f"Could not use {STATE}/draft: {exc}")
         return
 
+    if "node_args" in result:
+        draft["node_args"] = result["node_args"]
     report["draft"] = draft
     if draft["emitted"]:
         if not kept:
@@ -192,7 +204,12 @@ def go(args, cmd):
     existing = path.is_file()
     if existing:
         plan = load(path)
-        require(isinstance(plan, dict) and cmd == plan.get("original"),
+        require(isinstance(plan, dict), "invalid workload plan")
+        original = plan.get("original")
+        if plan.get("protocol") == "argv":
+            session = Session(root, plan)
+            original = [*session.original, *plan.get("workload", session.cases[0])]
+        require(cmd == original,
                 f"workload differs from {path.relative_to(root)}. Run profile for a one-off analysis.")
         if args.cases is not None:
             require(plan.get("protocol") == "json" and plan.get("cases") == args.cases,
@@ -217,7 +234,7 @@ def go(args, cmd):
                 "stale plan or inputs, review before record --refresh")
     if session.latest.exists():
         session.invalidate("replaying the original workload")
-    report, answer = profile(cmd, root, value, session.protocol, timeout=args.timeout or session.timeout,
+    report, answer = profile(session.original, root, value, session.protocol, timeout=args.timeout or session.timeout,
                              plain=args.plain, kernel=args.kernel, boundary_us=args.boundary_us,
                              target=plan.get("min_speedup", 1.1), excluded=excluded,
                              allowed=session.allowed, scratch=session.scratch)
@@ -232,7 +249,11 @@ def go(args, cmd):
             draft_hot_module(report, root, work, cmd)
             draft = report.get("draft", {})
             if (draft.get("kind") == "app" and not draft["kept"] and not (root / "blood").exists()
-                    and plan["protocol"] == "stdio"):
+                    and plan["protocol"] == "stdio" and not ("node_args" in draft and args.stdin)):
+                if "node_args" in draft:
+                    value = cmd[2:]
+                    plan.update(protocol="argv", original=cmd[:2], cases=[value])
+                    plan["port"]["node_args"] = draft["node_args"]
                 plan["port"]["dir"] = f"{STATE}/draft/port"
         save(path, plan, new=True)
     session = Session(root)
@@ -326,7 +347,10 @@ def install_skill(agent, root, *, check=False):
 
 
 def run(session, mode, target, raw):
-    value = parse(raw) if session.protocol == "json" else {"base64": b64(raw)}
+    if session.protocol == "argv":
+        value = parse(raw) if raw else []
+    else:
+        value = parse(raw) if session.protocol == "json" else {"base64": b64(raw)}
     if mode == "original":
         return session.execute(None, value)[0], None
     require(session.port["kind"] == "library" or not session.scratch,

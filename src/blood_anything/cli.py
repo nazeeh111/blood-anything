@@ -7,11 +7,7 @@ import shutil
 import sys
 
 from . import __version__
-from .build import build, compiler_info
-from .command import compare, go, install_skill, recommendations, run
-from .core import (LIMIT, STATE, Problem, b64, load, open_seal, require, state, un64, wire)
-from .profile import profile
-from .session import Failure, Session
+from .core import (LIMIT, STATE, Failure, Problem, b64, require, un64, wire)
 
 
 def compiler_path(value):
@@ -114,9 +110,9 @@ def parser(machine=None):
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
-    a.add_argument("--app", action="store_true", help="translate a Python command that reads integer lines and prints an integer")
+    a.add_argument("--app", action="store_true", help="translate a Python stdin command or a JS/TS command with positional arguments")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
-    a.add_argument("--cases", type=Path, help="infer signatures from JSONL batches. Add --verify to replay them. Apps take stdin strings with --verify")
+    a.add_argument("--cases", type=Path, help="infer signatures from JSONL batches. Add --verify to replay them. Use --app --verify for Python stdin strings or Node argument arrays")
     a.add_argument("--count", type=int, default=32, help="up to this many inputs per function")
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--min", type=int, default=-16, help="inclusive sampling bound")
@@ -149,6 +145,8 @@ def parser(machine=None):
 
 
 def _profile_text(report):
+    from .command import recommendations
+
     assumptions = report["assumptions"]
     intro = f"{report['method']} · {report['profile_ms']:.1f} ms · {len(report['inventory']['files'])} source files"
     lines = [intro, f"Assuming {assumptions['kernel_speedup']:g}× kernel and {assumptions['boundary_us']:g} µs per crossing",
@@ -195,7 +193,44 @@ def _verdict(data):
     return "\n".join(lines)
 
 
+def _translate(a):
+    from .translate import _batches, describe, translate
+    if a.source == Path("-"):
+        from .snippet import MAX_SOURCE_BYTES, snippet
+        require(a.language and len(a.language) == 1, "use exactly one --language with stdin")
+        require(not (a.out or a.destination or a.check or a.verify),
+                "stdin is a static preview. To verify trusted code, translate a file or directory.")
+        source = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
+        require(len(source) <= MAX_SOURCE_BYTES, "source exceeds 64 KiB, translate a file")
+        data = snippet(source.decode("utf-8-sig"), a.language[0], functions=a.function,
+                       app=a.app, examples=_batches(a.cases))
+        message = data["code"].get("port.blood", "").rstrip()
+        if not message:
+            issues = [f.get("reason") for r in data["files"] for f in r["functions"] if f.get("reason")]
+            message = "Blocked · " + (issues or [data["files"][0].get("error", "no matching function")])[0]
+        elif data.get("partial") and not (a.agent or a.json):
+            print("Partial translation. Use --agent to inspect skipped bodies.", file=sys.stderr)
+        return data, message
+    require(not (a.out and a.destination), "provide only one destination")
+    out = a.out or a.destination or Path("blood-port")
+    data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
+                     check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
+                     seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
+    message = describe(data, out)
+    if a.cases and data["emitted"] and not a.verify:
+        message += "\nInferred argument types only. Use --cases again to replay these calls."
+    return data, message
+
+
 def dispatch(a):
+    if a.action == "translate":
+        return _translate(a)
+
+    from .build import build, compiler_info
+    from .command import compare, go, install_skill, run
+    from .profile import profile
+    from .session import Session
+
     root = Path.cwd()
     if a.action == "status":
         from .status import inspect_status
@@ -230,29 +265,6 @@ def dispatch(a):
         report, _ = profile(cmd, root, first, session.protocol, plain=a.plain,
                             timeout=a.timeout or 60, kernel=a.kernel, boundary_us=a.boundary_us)
         return report, _profile_text(report)
-    if a.action == "translate":
-        from .translate import translate, describe
-        if a.source == Path("-"):
-            from .snippet import MAX_SOURCE_BYTES, snippet
-            require(a.language and len(a.language) == 1, "use exactly one --language with stdin")
-            require(not (a.out or a.destination or a.cases or a.check or a.verify),
-                    "stdin is a static preview. To verify trusted code, translate a file or directory.")
-            source = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
-            require(len(source) <= MAX_SOURCE_BYTES, "source exceeds 64 KiB, translate a file")
-            data = snippet(source.decode("utf-8-sig"), a.language[0], functions=a.function, app=a.app)
-            message = data["code"].get("port.blood", "").rstrip()
-            if not message:
-                issues = [f.get("reason") for r in data["files"] for f in r["functions"] if f.get("reason")]
-                message = "Blocked · " + (issues or [data["files"][0].get("error", "no matching function")])[0]
-            elif data.get("partial") and not (a.agent or a.json):
-                print("Partial translation. Use --agent to inspect skipped bodies.", file=sys.stderr)
-            return data, message
-        require(not (a.out and a.destination), "provide only one destination")
-        out = a.out or a.destination or Path("blood-port")
-        data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
-                         check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
-                         seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
-        return data, describe(data, out)
     if a.action == "lift":
         from .lift import lift
         manifest = lift(root, a.source, a.function, a.out, a.min, a.max, a.target)

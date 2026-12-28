@@ -1,5 +1,4 @@
 """Run one batch against the recorded source, its compiled oracle, or Blood."""
-import ctypes as c
 from decimal import Decimal
 import hashlib
 import importlib.util
@@ -12,9 +11,9 @@ import sys
 from threading import RLock
 
 HERE = Path(__file__).resolve().parent
-TYPES = dict(i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
-             f64=c.c_double, bool=c.c_bool, bytes=c.POINTER(c.c_uint8))
 SAFE = 2**53 - 1
+BOUNDS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
+          "i64": (-SAFE, SAFE), "u64": (0, SAFE)}
 ENCODINGS = {"str": "utf-32-le", "utf16": "utf-16-le", "utf8": "utf-8"}
 
 
@@ -32,8 +31,9 @@ def scalar(kind, value):
     elif kind == "f64":
         if type(value) in (int, float) and abs(value) <= SAFE:
             return float(value)
-    elif kind in ("i32", "u32", "i64", "u64"):
-        if type(value) is int and abs(value) <= SAFE and TYPES[kind](value).value == value:
+    elif kind in BOUNDS:
+        low, high = BOUNDS[kind]
+        if type(value) is int and low <= value <= high:
             return value
     raise ValueError(f"expected a lossless JSON {kind}")
 
@@ -139,16 +139,19 @@ def module(path, data, imports=None):
 
 
 def oracle(library, fn):
+    import ctypes as c
+    types = dict(i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
+                 f64=c.c_double, bool=c.c_bool, bytes=c.POINTER(c.c_uint8))
     target = library["oracle_" + fn["symbol"]]
     signature = []
     for kind in fn["params"]:
         if kind in ENCODINGS:
             kind = "bytes"
-        signature.append(TYPES[kind])
+        signature.append(types[kind])
         if kind == "bytes":
             signature.append(c.c_size_t)
     target.argtypes = signature
-    target.restype = TYPES[fn["result"]]
+    target.restype = types[fn["result"]]
 
     def call(*args):
         flat, buffers = [], []
@@ -186,6 +189,7 @@ def bind(mode, spec, name, fn):
     if spec["language"] == "python":
         return getattr(module(path, data, imports), fn.get("origin") or name)
     if spec["language"] in ("c", "cpp", "go", "rust"):
+        import ctypes as c
         library, _ = checked(spec, "library")
         return oracle(c.CDLL(str(library)), fn)
     raise ValueError("unsupported original language")

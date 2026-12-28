@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import tomllib
 
-from .core import Problem, require
-from .profile import IGNORE
+from .core import IGNORE, Problem, require
 
 
 _LANGUAGES = {
@@ -44,6 +42,8 @@ def _walk(root, exclude):
 
 def _cargo(manifest, exclude):
     """Match workspace patterns against in-tree manifests, never glob user paths."""
+    import tomllib
+
     root = manifest.parent
     with manifest.open("rb") as stream:
         config = tomllib.load(stream)

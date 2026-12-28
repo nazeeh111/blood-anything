@@ -123,6 +123,11 @@ def _translation(root, folder):
             source = _path(base, rec["path"], inside=True)
             if file_hash(source) != rec["sha256"]:
                 return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
+        if "node_args" in data:
+            from .translate_links import js_dependencies
+            deps = js_dependencies(base, base / files[0]["path"], files)
+            require({p.relative_to(base).as_posix(): h for p, h in deps.items()} == data["dependencies"],
+                    "original imports changed")
         actual = blood_sources(port)
         result["edited"] = actual != data["sources"]
         selected = [r for r in files if "plan" in r]
@@ -130,7 +135,8 @@ def _translation(root, folder):
             require(data["status"] in {"checked", "emitted", "blocked", "incomplete"},
                     "missing verification plans")
             return dict(result, status="edited" if result["edited"] else data["status"])
-        expected = [r for r in files if app or any(f.get("exported") for f in r["functions"])]
+        expected = files[:1] if app else [
+            r for r in files if any(f.get("exported") for f in r["functions"])]
         require(selected == expected and len({r["plan"] for r in selected}) == len(selected),
                 "missing or duplicate caller plan")
         checks = [_plan(root, _path(folder, rec["plan"], inside=True), record=rec, sources=actual)

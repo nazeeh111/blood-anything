@@ -44,6 +44,23 @@ class Client(unittest.TestCase):
         self.assertEqual(result["status"], "blocked")
         self.assertFalse(list(self.cwd.iterdir()))
 
+    def test_reviewed_examples_survive_the_handoff_without_leaking_their_values(self):
+        js = 'export function size(s, enabled) { return enabled ? s.length : 0; }\n'
+        (self.cwd / "main.mjs").write_text(js)
+        inputs = self.cwd / "--inputs"
+        inputs.write_text('{"function":"size","inputs":[["private-text",true]]}\n')
+        result = self.invoke("translate", "main.mjs", "./--draft", "--cases", "./--inputs",
+                             "--target", "both", "--agent")
+        self.assertEqual(result["next"], dict(runs_code=True, argv=[
+            "blood-anything", "verify", "--target", "both", "--cases", "./--inputs", "./--draft", "--agent"]))
+        self.assertNotIn("private-text", json.dumps(result))
+        self.assertNotIn("private-text", (self.cwd / result["report"]).read_text())
+        source = self.invoke("translate", "-", "--language", "javascript", "--cases", "./--inputs",
+                             "--agent", data=js.encode())
+        self.assertEqual(source["code"]["port.blood"], (self.cwd / result["edit"][0]).read_text().replace(
+            "main.mjs:1", "snippet.mjs:1"))
+        self.assertNotIn("private-text", json.dumps(source))
+
     def test_compact_partial_translation_and_resume_with_spaces(self):
         name = "port with spaces"
         code = SOURCE + "".join(f"def skip{i}(v): return v.upper()\n" for i in range(300))

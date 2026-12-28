@@ -2,26 +2,30 @@
 require "bigdecimal"
 require "digest/sha2"
 require "json"
-require "forwardable"
 
 module RubyCaller
-  # Some JSON extensions insert directly into Hash subclasses, bypassing []=.
-  # A distinct object receives every decoded key, including escaped repeats.
-  class UniqueObject
-    extend Forwardable
-    def_delegators :@fields, :keys, :key?, :[], :fetch
+  module_function
 
-    def initialize
-      @fields = {}
-    end
-
-    def []=(key, value)
-      raise "duplicate JSON key" if @fields.key?(key)
-      @fields[key] = value
+  def key_count(value)
+    case value
+    when Hash
+      value.size + value.values.sum { |child| key_count(child) }
+    when Array
+      value.sum { |child| key_count(child) }
+    else 0
     end
   end
 
-  module_function
+  def decode(raw)
+    # Some JSON extensions collapse keys before calling the object builder.
+    # Count member names in the valid wire text and in the decoded tree. Match
+    # whole quoted tokens so a colon inside a string cannot introduce a name.
+    value = JSON.parse(raw, decimal_class: BigDecimal)
+    keys = 0
+    raw.scan(/"(?:[^"\\]++|\\.)*+"\s*(:?)/) { |colon| keys += 1 if colon.first == ":" }
+    raise "duplicate JSON key" unless keys == key_count(value)
+    value
+  end
 
   def scalar(kind, value, input: false)
     case kind
@@ -62,15 +66,15 @@ module RubyCaller
   end
 
   def run
-    spec = JSON.parse(File.binread(File.join(__dir__, "spec.json")), object_class: UniqueObject)
+    spec = decode(File.binread(File.join(__dir__, "spec.json")))
     unless ARGV[0] == "original" && ARGV.length <= 2 && spec["language"] == "ruby"
       raise "expected original Ruby mode"
     end
     # The JSON parser drops the sign of integer -0. Only scalar argument
     # positions admit numbers and the supported function names contain no '-'.
     raw = STDIN.read.gsub(/(?<=[\[,])\s*-0(?=\s*[\],])/, "-0.0")
-    request = JSON.parse(raw, decimal_class: BigDecimal, object_class: UniqueObject)
-    unless request.is_a?(UniqueObject) && request.keys.sort == %w[function inputs] &&
+    request = decode(raw)
+    unless request.is_a?(Hash) && request.keys.sort == %w[function inputs] &&
            request["function"].is_a?(String) && spec["functions"].key?(request["function"]) &&
            request["inputs"].is_a?(Array) && !request["inputs"].empty?
       raise "expected a known function and a nonempty inputs array"

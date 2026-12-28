@@ -14,10 +14,20 @@ from pathlib import Path
 LIMIT = 16 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
 STATE = ".blood-anything"
+IGNORE = {"node_modules", "vendor", "target", "dist", "build", "out", "coverage",
+          "__pycache__", "venv", "env", "site-packages"}
 
 
 class Problem(Exception):
     """A configuration or execution error. Never a successful comparison."""
+
+
+class Failure(Exception):
+    """A verified behavioral discrepancy, distinct from setup errors."""
+
+    def __init__(self, report):
+        super().__init__(report)
+        self.report = report
 
 
 def require(condition, message):
@@ -176,6 +186,15 @@ def language_files(root, names):
         require(path.is_file() and not path.name.startswith(".env"), f"invalid source {name}")
         paths[name] = file_hash(path)
     return paths
+
+
+def blood_sources(folder):
+    require(folder.is_dir() and (folder / "package.blood").is_file(),
+            f"expected package.blood in {folder}")
+    files = [p.relative_to(folder).as_posix() for p in folder.rglob("*")
+             if not any(q.startswith(".") for q in p.relative_to(folder).parts)
+             and p.is_file() and p.suffix in {".blood", ".c", ".cpp", ".h", ".lock"}]
+    return language_files(folder, sorted(files))
 
 
 def first_diff(a, b, path=()):

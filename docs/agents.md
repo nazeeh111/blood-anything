@@ -124,7 +124,8 @@ batches. Keep private inputs out of model prompts.
 
 The language names are `python`, `javascript`, `typescript`, `rust`, `go`, `c`
 `cpp` and `ruby`. Optional `functions` selects names. Optional `app` selects a Python
-integer command. Read `structuredContent.code` and check `partial`, `missing`
+integer command or a self-contained JS/TS command with positional arguments.
+Use the CLI for local imports. Read `structuredContent.code` and check `partial`, `missing`
 and `files` before using a translation. The limits are 64 KiB of UTF-8 source,
 256 KiB per encoded report and 512 KiB per incoming message.
 

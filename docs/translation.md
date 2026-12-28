@@ -54,6 +54,53 @@ print a zero-argument call, or read one integer line per argument, as in
 `print(cost(int(input()), int(input())))`. If you assign input variables, pass
 each one exactly once in order. Stay within signed 32-bit arithmetic.
 
+## Translate a Node command
+
+The following JavaScript command calls a TypeScript function. Save the two
+files in an empty directory with Node 24 and the Blood toolchain on PATH.
+
+```js
+// ticket.mjs
+import { price } from "./rules.mts"
+const id = process.argv[2] ?? ""
+const n = Number(process.argv[3] ?? 0)
+console.log(price(id, n))
+```
+
+```ts
+// rules.mts
+export function price(id: string, n: number): number {
+  return id.startsWith("X-") ? 0 : n + id.length
+}
+```
+
+```sh
+blood-anything go -- node ticket.mjs '𝄞' -7
+printf '%s\n' '[]' '["X-","22"]' '["𝄞","-7"]' '["a\nb","2"]' > args.jsonl
+blood-anything verify .blood-anything/draft --target both --cases args.jsonl
+printf '["é🚆","-1"]' | blood-anything run --plan .blood-anything/draft/blood-anything.json --mode blood --target wasm
+```
+
+Expect `2`. JavaScript counts three UTF-16 units in `é🚆`. To generate the
+package before running any project code, use
+`blood-anything translate ticket.mjs tickets --app`. Either route generates
+one package with a file for each translated module.
+
+Use explicit, relative named imports in the entry directory or its children.
+Keep modules free of side effects. Read positional arguments in order with an
+empty string or zero default. You can also use
+`const [user = "", code = ""] = process.argv.slice(2)`. Number arguments
+accept signed decimal integers in the i32 range. Print one integer or boolean
+with `console.log` or `process.stdout.write(String(value) + "\n")`.
+
+Each JSONL test is a complete argument array. The native command accepts those
+arguments directly. Blood 0.0.25 does not read the WASI argument table in this
+program. The generated Node launcher accepts the same arguments and passes an
+array on stdin to the Wasm module. Run `node wasi.mjs arg1 arg2` in the build
+directory or supply JSON to the raw Wasm module. Both paths use the same Blood
+source. Reproduce the integration checks with
+[`python3 scripts/check_programs.py`](../scripts/check_programs.py).
+
 ## Select files and functions
 
 ```sh

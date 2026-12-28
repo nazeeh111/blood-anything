@@ -10,7 +10,7 @@ import re
 import tempfile
 from urllib.parse import unquote, urlparse
 
-from .core import digest, load, require
+from .core import IGNORE, digest, load, require
 from .process import observe
 
 LANGS = {".py": "Python", ".c": "C", ".cpp": "C++", ".cc": "C++", ".cxx": "C++",
@@ -19,8 +19,6 @@ LANGS = {".py": "Python", ".c": "C", ".cpp": "C++", ".cc": "C++", ".cxx": "C++",
          ".rb": "Ruby", ".java": "Java", ".swift": "Swift", ".blood": "Blood",
          ".h": "C/C++", ".hpp": "C++", ".cs": "C#", ".kt": "Kotlin",
          ".php": "PHP", ".lua": "Lua", ".zig": "Zig", ".sh": "Shell"}
-IGNORE = {"node_modules", "vendor", "target", "dist", "build", "out", "coverage",
-          "__pycache__", "venv", "env", "site-packages"}
 IMPORT = re.compile(r'''(?:from\s+|require\(\s*|import\s*(?:\(\s*)?|#include\s*)["'<]([^"'>]+)|^\s*(?:use|mod)\s+([\w:]+)''', re.M)
 RISK = re.compile(r"\b(?:fetch|fs|socket|connect|open|readFile|random|time|Date|exec|unsafe|global|eval|async|threading|os\.|sys\.)\b")
 

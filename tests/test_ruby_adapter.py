@@ -20,7 +20,7 @@ class RubyAdapter(unittest.TestCase):
         self.root = Path(folder.name)
         self.caller = self.root / "caller"
         self.caller.mkdir()
-        self.source = self.root / "cost #1.rb"
+        self.source = self.root / 'cost "price": #1.rb'
         shutil.copyfile(ADAPTER, self.caller / "call.rb")
 
     def spec(self, source, params=(), result="i32", origin=""):

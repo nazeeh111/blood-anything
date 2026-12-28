@@ -109,6 +109,40 @@ def execute(root, name, files, entry, flags, *dependencies):
     print("PASS", name, report["emitted"], "bodies", report["targets"], flush=True)
 
 
+def js_command(root):
+    """Exercise CLI arguments, missing defaults and a changed imported helper."""
+    source = root / "ticket.mjs"
+    source.write_text("""import { price } from './rules.mts'
+const id = process.argv[2] ?? ''
+const n = Number(process.argv[3] ?? 0)
+console.log(price(id, n))
+""")
+    (root / "rules.mts").write_text("""export function price(id: string, n: number): number {
+    return id.startsWith("X-") ? 0 : n + id.length
+}
+""")
+    rows = [[], ["X-", "22"], ["𝄞", "-7"], ["a\nb", "2"], ["a" * 4097, "3"]]
+    cases = root / "args.jsonl"
+    cases.write_text("".join(json.dumps(values) + "\n" for values in rows))
+    env = {**os.environ, "BLOOD_DB": str(root / "store")}
+    first = run_json(root, env, "go", "--", "node", source.name, "𝄞", "-7")
+    if first["draft"]["kind"] != "app":
+        raise ValueError("go missed the Node command")
+    draft = root / first["draft"]["directory"]
+    report = run_json(root, env, "verify", draft, "--target", "both", "--cases", cases)
+    if (report["verified_samples"] != len(rows) or report["targets"] != ["native", "wasm"]
+            or run_json(root, env, "status", draft)["status"] != "sampled"):
+        raise ValueError("incomplete Node command verification")
+    bundle = draft / report["directory"]
+    for command in ([bundle / "app"], ["node", "--disable-warning=ExperimentalWarning", bundle / "wasi.mjs"]):
+        result = subprocess.run([*command, "é🚆", "-1"], env=env, capture_output=True, check=True, timeout=120)
+        if result.stdout != b"2\n" or result.stderr:
+            raise ValueError("wrong Unicode or integer handling at the application boundary")
+    plan = draft / "blood-anything.json"
+    check_dependencies(root, plan, ["rules.mts"], env)
+    print("PASS Node argument arrays, UTF-16, imported TypeScript and stale dependency detection", flush=True)
+
+
 def workload(root):
     project = root / "boundary"
     project.mkdir()
@@ -231,6 +265,7 @@ if __name__ == "__main__":
     # A Blood store belongs to one workspace. Keep one open at a time, including its replays.
     for trial, *args in [
         (workload,),
+        (js_command,),
         (repair,),
         (multiple,),
         (execute, "two-lines", {"cost.py": two}, "cost.py", ["--app"]),

@@ -112,6 +112,16 @@ def effects(folder):
 
 def payload(value, protocol):
     from .core import un64
+    if protocol == "argv":
+        # Keep argument boundaries (including empty words) in the evidence.
+        require(isinstance(value, list) and all(isinstance(s, str) and "\0" not in s for s in value),
+                "argv input must be an array of strings without NUL")
+        try:
+            data = wire(value)
+        except UnicodeEncodeError as exc:
+            raise Problem("argv input must contain valid Unicode") from exc
+        require(len(data) <= LIMIT, "argv input exceeds byte limit")
+        return data
     if protocol == "json":
         return wire(value) + b"\n"
     if isinstance(value, str):
@@ -125,6 +135,10 @@ def observe(cmd, root, value, protocol, *, timeout=30, extra=None, witness=None,
             scratch=False, allowed=(0,)):
     start = perf_counter_ns()
     data = payload(value, protocol)
+    stdin = data
+    if protocol == "argv":
+        cmd = [*argv(cmd), *value]
+        stdin = b""
     encode = perf_counter_ns() - start
     with TemporaryDirectory(prefix="blood-anything-") as temp:
         folder = Path(temp) / "effects"
@@ -137,7 +151,7 @@ def observe(cmd, root, value, protocol, *, timeout=30, extra=None, witness=None,
         if witness:
             env["BA_WITNESS"] = str(receipt)
         out, err, code, duration, rss, cpu = spawn(
-            cmd, folder if scratch else root, data, env=env, timeout=timeout)
+            cmd, folder if scratch else root, stdin, env=env, timeout=timeout)
         require(code in allowed, f"{cmd[0]} exited {code}: {err[:450].decode(errors='replace')}")
         calls = None
         if witness:

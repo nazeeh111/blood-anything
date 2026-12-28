@@ -83,7 +83,7 @@ Expect `[6,7,0]`. Shadow mode returns Python’s answer and reports differences.
 
 ## Which languages work?
 
-Pass a file, directory or `Cargo.toml`. Select a function and its helpers with `-f NAME`. The [report](docs/translation.md) explains why functions were skipped. Add `--strict` to fail on partial output.
+Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/translation.md#translate-a-python-command) or a [Node command with JS/TS imports](docs/translation.md#translate-a-node-command). Select a function and its helpers with `-f NAME`. The [report](docs/translation.md) explains why functions were skipped. Add `--strict` to fail on partial output.
 
 | Start with | What to try |
 | --- | --- |
@@ -92,7 +92,7 @@ Pass a file, directory or `Cargo.toml`. Select a function and its helpers with `
 | Rust, Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Ruby | Top-level methods with scalar arguments, guards and implicit returns |
-| Any executable | Compare stdin, stdout, errors and declared file effects |
+| Any executable | Compare arguments or stdin, stdout, errors and declared file effects |
 
 Two tests cover all eight languages. Replay [608 calls across 19 exports](scripts/translations.py) or [164 calls covering Unicode, booleans and Ruby arithmetic](scripts/check_text.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
 

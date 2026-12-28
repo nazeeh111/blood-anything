@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-from .core import (ROOT, atomic, executable, file_hash, language_files,
+from .core import (ROOT, atomic, blood_sources, executable, file_hash,
                    load, mkdir, require, save, state, within)
 from .process import checked
 from .bindings import typed
@@ -117,15 +117,6 @@ def _node_addon(out, exports):
              "-o", "addon.node"], out)
 
 
-def blood_sources(folder):
-    require(folder.is_dir() and (folder / "package.blood").is_file(),
-            f"expected package.blood in {folder}")
-    files = [p.relative_to(folder).as_posix() for p in folder.rglob("*")
-             if not any(q.startswith(".") for q in p.relative_to(folder).parts)
-             and p.is_file() and p.suffix in {".blood", ".c", ".cpp", ".h", ".lock"}]
-    return language_files(folder, sorted(files))
-
-
 def build(root, config, *, compiler="blood", destination=None):
     kind = config.get("kind")
     require(kind in ("app", "library"), "port.kind must be app or library")
@@ -167,7 +158,13 @@ def build(root, config, *, compiler="blood", destination=None):
             checked([*cmd, "--target", "wasm32-wasip1", "-o", str(out / "app.wasm")],
                     folder, timeout=900, env=wasm_env)
             abi["wasm"] = {"file": "app.wasm", "sha256": file_hash(out / "app.wasm")}
-            shutil.copyfile(ROOT / "runtime" / "wasi.mjs", out / "wasi.mjs")
+            launcher = (ROOT / "runtime" / "wasi.mjs").read_text()
+            if config.get("node_args"):
+                marker = "const argvAsStdin = false;"
+                require(launcher.count(marker) == 1, "missing WASI argument transport")
+                launcher = launcher.replace(marker, "const argvAsStdin = true;")
+                abi["wasm"]["stdin"] = "argv-json"
+            (out / "wasi.mjs").write_text(launcher)
     else:
         lib = f"libport.{EXT}"
         header = out / "port.h"

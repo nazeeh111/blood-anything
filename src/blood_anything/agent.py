@@ -128,6 +128,12 @@ def response(args, data, code):
     elif name == "translate" or name == "verify" and args.draft:
         out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
         report.update(_translation(data, None if "code" in data else out))
+        if name == "translate" and not args.verify and "next" in report:
+            # Preserve the requested check without copying any input rows.
+            options = ["--target", args.target] if args.target != "native" else []
+            if args.cases:
+                options += ["--cases", path_argument(args.cases)]
+            report["next"] = _command("verify", *options, out, runs=True)
     elif name in {"go", "profile"}:
         report["status"] = "profiled"
         report["method"] = data["method"]
