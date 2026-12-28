@@ -11,6 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import audit_comparison as suite
 
 
+class PublishedRepeat(unittest.TestCase):
+    def test_repeat_reconstructs_exact_files_and_rejects_drift(self):
+        data = json.loads((suite.EVIDENCE / "comparison.json").read_text())
+        repeat, _, pairs = suite.replay_timings(data)
+        self.assertEqual((len(repeat), pairs), (4, 40))
+        data["repeat"]["hosts"]["Linux"]["draft_ns"][suite.TOOLS[0]][0] += 1
+        with self.assertRaisesRegex(ValueError, "reconstruct"):
+            suite.replay_timings(data)
+
+
 class ComparisonAudit(unittest.TestCase):
     def setUp(self):
         def task(name, group):

@@ -115,6 +115,27 @@ def audit(data, peer=None, cache=None):
     return summaries
 
 
+def replay_timings(data):
+    """Restore the second native.json from identical task rows and new timing data."""
+    other = data["repeat"]
+    check(type(other["run"]) is int and other["run"] > 0 and other["run"] != data["run"],
+          "expected two distinct workflow runs")
+    check(set(other["hosts"]) == set(COMPILERS), "missing repeat host")
+    repeated = []
+    wins = pairs = 0
+    for first in data["hosts"]:
+        sample = other["hosts"][first["system"]]
+        host = {**first, "revision": other["revision"], "draft_ns": sample["draft_ns"]}
+        raw = json.dumps(host, sort_keys=True, indent=2) + "\n"
+        check(sha(raw.encode()) == sample["sha256"], "repeat does not reconstruct the published host file")
+        repeated.append(host)
+        for item in (first, host):
+            for left, right in zip(*(item["draft_ns"][key] for key in TOOLS), strict=True):
+                wins += int(left < right)
+                pairs += 1
+    return audit({"run": other["run"], "hosts": repeated}), wins, pairs
+
+
 def unique(pairs):
     result = dict(pairs)
     check(len(result) == len(pairs), "duplicate field")
@@ -165,10 +186,17 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, help="directory of prepared upstream files")
     args = parser.parse_args()
     try:
-        results = audit(json.loads(args.path.read_bytes(), object_pairs_hook=unique), args.peer, args.cache)
+        data = json.loads(args.path.read_bytes(), object_pairs_hook=unique)
+        results = audit(data, args.peer, args.cache)
+        repeat = replay_timings(data) if "repeat" in data else None
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError) as exc:
         parser.error(f"invalid comparison evidence ({exc})")
     print("Each group lists CLI verifications / native matches including diagnostics / tasks.")
     for (system, tool), stats in results.items():
         groups = "  ".join(f"{g} {a}/{b}/{n}" for g, (a, b, n) in stats["groups"].items())
         print(f"{system:6} {tool:10}  {groups}  median Python draft {stats['median_ms']:.2f} ms")
+    if repeat:
+        again, wins, pairs = repeat
+        for (system, tool), stats in again.items():
+            print(f"Repeat {system:6} {tool:10}  median Python draft {stats['median_ms']:.2f} ms")
+        print(f"Same task results on repeat. {TOOLS[0]} had lower draft latency in {wins}/{pairs} pairs.")

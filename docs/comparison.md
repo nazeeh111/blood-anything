@@ -57,6 +57,14 @@ translation. It says nothing about the speed of the generated application.
 | Linux x64 | **132.04** (128.35–138.02) | 153.58 (151.56–160.63) |
 | macOS arm64 | **93.54** (88.79–96.59) | 105.54 (102.60–126.60) |
 
+The [repeat on 9e97ece](https://github.com/nazeeh111/blood-anything/actions/runs/52403447553)
+produced identical task outcomes and generated-source hashes. Draft medians
+were **98.94 vs. 113.42 ms** on Linux and **160.22 vs. 182.27 ms** on macOS.
+This CLI finished first in **39/40 pairs** across both runs. The
+[raw file](../evidence/comparison.json) stores each repeat's new timings, revision
+and SHA-256. The audit reconstructs both complete repeat reports using the
+unchanged task rows and checks those digests.
+
 The [earlier run](https://github.com/nazeeh111/blood-anything/actions/runs/52375210486)
 verified nine tasks here, and vincentkoc drafted the Python example faster.
 We deferred imports during static translation, then added Node commands,

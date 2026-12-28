@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 from blood_anything import __version__
 from lifts import SOURCES
-from audit_comparison import TOOLS, audit, unique
+from audit_comparison import TOOLS, audit, replay_timings, unique
 
 
 def check(test, message):
@@ -86,6 +86,11 @@ if __name__=="__main__":
     comparison = (ROOT/"docs/comparison.md").read_text()
     challenge = json.loads((ROOT/"evidence/comparison.json").read_bytes(), object_pairs_hook=unique)
     results = audit(challenge)
+    repeated, wins, pairs = replay_timings(challenge)
+    check(f"{wins}/{pairs}" in comparison and f"actions/runs/{challenge['repeat']['run']}" in comparison,
+          "draft comparison repeat drifted")
+    for stats in repeated.values():
+        check(f"{stats['median_ms']:.2f}" in comparison, "repeat median missing")
     check(f"actions/runs/{challenge['run']}" in comparison, "wrong native comparison link")
     for host in challenge["hosts"]:
         check(host["revision"] in comparison and host["peer"] in comparison, "comparison revisions drifted")
