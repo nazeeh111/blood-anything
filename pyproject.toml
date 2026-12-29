@@ -5,12 +5,12 @@ build-backend = "uv_build"
 [project]
 name = "blood-anything-cli"
 version = "0.1.0"
-description = "Translate functions and source trees to Blood. Verify behavior and speed on native and WebAssembly."
+description = "Blood transpiler and migration CLI. Profile code, translate to Blood and verify native and WebAssembly builds. Includes an MCP server."
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["blood", "migration", "differential-testing", "profiling", "wasm"]
+keywords = ["blood", "transpiler", "code-migration", "differential-testing", "profiling", "webassembly", "mcp"]
 
 [project.urls]
 Repository = "https://github.com/nazeeh111/blood-anything"

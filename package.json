@@ -1,11 +1,14 @@
 {
   "name": "@nazeeh111/blood-anything",
   "version": "0.1.0",
-  "description": "Translate Python, JavaScript, TypeScript, Rust, Go, C, C++ and Ruby to Blood. Verify native and Wasm results from the CLI or use MCP for static translation.",
+  "description": "Blood transpiler and migration CLI for Python, JavaScript, TypeScript, Rust, Go, C, C++, Ruby and Bash. Check native and WebAssembly builds. Includes MCP.",
   "keywords": [
     "blood",
     "blood-lang",
-    "migration",
+    "transpiler",
+    "code-migration",
+    "mcp-server",
+    "webassembly",
     "wasm",
     "differential-testing",
     "benchmark",

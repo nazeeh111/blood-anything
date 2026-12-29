@@ -153,7 +153,9 @@ dependency and build directories. Repeat `--language` to filter files.
   `crate::prices::discount(n)` or use `use crate::prices::discount as rebate;`.
   Pass `Cargo.toml` for the root package and in-tree workspace `members`, subject
   to `exclude`. Discovery skips crate-root `build.rs`. Verification uses
-  `rustc` directly. Cargo dependencies and default features require separate work.
+  `rustc` directly for [selected in-tree path dependencies](rust.md#translate-a-cargo-workspace),
+  including renamed imports. Registry dependencies, build scripts and features
+  require separate work. Use a single Rust file for [records and methods](rust.md).
 
 During verification the CLI fingerprints local Python siblings, explicit Node
 dependencies (including side-effect imports), in-tree package manifests, Rust
@@ -392,7 +394,8 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 | JavaScript | Named exports, booleans, numbers, strings and byte loops | Async functions, dynamic property calls |
 | TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `string[]` filters, `Uint8Array` | Union parameters, generic functions |
 | Go | `int` uses `i64`, `string`, `[]byte`, byte range loops | Maps, multiple return values |
-| Rust | Fixed-width numbers, `&str`, `&[u8]` iterators, [scalar matches](languages.md#rust-to-blood) | Generic functions, mutable slices |
+| Rust | [Structs, enums, methods](rust.md), fixed-width numbers, `&str`, `&[u8]`, wrapping operations, local dependencies | General generics, mutable slices, build scripts |
+| Bash | [Declared integer functions](languages.md#bash-to-blood), local assignments, comparisons, ternaries | Pipelines, dynamic calls, file I/O |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |
 | Ruby | Top-level methods with explicit parameters, guards and implicit returns | Classes, blocks, dynamic dispatch |
 | C++ | Free functions, fixed-width scalars, guarded reads from const byte slices | Overloads, default arguments |
@@ -405,7 +408,9 @@ Go and Rust also support counting Unicode scalars with `len([]rune(s))`,
 cross-language checks on native and Wasm.
 
 Python text supports length, iteration, indexing, `enumerate`, character
-comparisons and `ord`. Local integer lists support indexing, assignment,
+comparisons and `ord`. Supported substring tests include containment,
+`startswith`, `endswith`, `find` and `count` with one search argument.
+[Replay the Unicode search cases](../scripts/check_search.py). Local integer lists support indexing, assignment,
 `append` and simple construction with literals, repetition and `list(range(n))`.
 Keep lists local. An inner loop can transfer a fresh row to an outer list,
 but sharing a mutable list across names or callers is unsupported.

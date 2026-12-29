@@ -1,0 +1,100 @@
+# Translate Rust to Blood
+
+Use `translate` with a standalone Rust file to port concrete data types and
+methods. Use `Cargo.toml` for a workspace of scalar functions. Both paths
+write editable Blood with source locations, and verification runs Rust as the
+reference. Drafting reads source without running Cargo or the compiler.
+
+## Check a method that changes state
+
+Save as `meter.rs`.
+
+```rust
+pub struct Meter {
+    pub units: i64,
+    pub visits: u64,
+}
+
+impl Meter {
+    pub fn record(&mut self, change: i64) {
+        self.units += change;
+        self.visits += 1;
+    }
+
+    pub fn mean(&self) -> Option<i64> {
+        if self.visits == 0 { None } else { Some(self.units / self.visits as i64) }
+    }
+}
+```
+
+```sh
+blood-anything translate meter.rs draft --strict
+cat draft/port/port.blood
+blood-anything verify draft --target both
+blood-anything status draft --agent
+```
+
+Install [Blood, Clang, Node and the Wasm tools](install.md#compile-ports)
+and `rustc` for verification. Select `--target native` to omit Wasm.
+The two implementations receive the same typed calls. `record` returns
+nothing, so the check includes **every field after the call**. The result
+of `mean` distinguishes `None` from `Some(0)`.
+
+To specify the receiver and arguments yourself, supply a new draft with
+one batch per selected operation. A record uses a JSON object with all fields.
+An enum accepts a variant name or its discriminant. Byte and integer slices
+use arrays. Use `Owner__method` for associated functions.
+
+```sh
+cat > calls.jsonl <<'JSONL'
+{"function":"Meter__record","inputs":[[{"units":10,"visits":4},-7]]}
+{"function":"Meter__mean","inputs":[[{"units":0,"visits":0}],[{"units":-7,"visits":2}]]}
+JSONL
+blood-anything translate meter.rs tested --verify --cases calls.jsonl
+```
+
+In a `module` draft, `types.blood` contains declarations, `port.blood` holds
+the editable operations, and `wire.blood` handles calls. Each line starts
+with a numeric operation ID from `translation.json`. Arguments follow in
+declaration order. Slices start with a length and floats travel as IEEE bit
+patterns. The observers preserve full-width integers. One process can handle
+many calls. The reported sample count checks one response per operation
+invocation. Module operations use this command interface, separate from
+the scalar library's C exports.
+
+Try a [replay of nested data and mutations](../scripts/check_migration.py)
+with `python3 scripts/check_migration.py module`. Only execute trusted sources.
+
+## Translate a Cargo workspace
+
+```sh
+blood-anything translate Cargo.toml draft -f total --strict
+blood-anything verify draft
+blood-anything sync draft --out updated
+```
+
+The [three-crate example](../tests/test_cargo_oracle.py) follows a renamed
+dependency to a helper that imports its own path dependency. Selecting `total`
+brings in all three bodies. Only `total` is exposed to callers. Verification
+builds local Rust libraries in dependency order with `rustc --extern`.
+Manifests and source hashes protect the replay. After a source change, `sync`
+reports affected callers and can write a new, unverified draft while preserving
+nonconflicting edits. If nothing changed, the original draft remains current.
+
+## What translates automatically?
+
+- Standalone modules support concrete records, nested value fields, fieldless
+  enums, inherent methods, shared and mutable receivers, selected slices,
+  matches, and selected `Option` and `Result` returns.
+- Scalar functions support fixed-width numbers, byte iterators, supported
+  `filter`, `map` and `sum` chains, and explicit wrapping addition,
+  subtraction and multiplication. Checked Rust builds enable overflow checks.
+- Workspace imports cover supported local modules and selected in-tree Cargo
+  path dependencies. See [selection rules](translation.md#select-files-and-functions).
+- Generic types, broad trait dispatch, procedural macros, arbitrary borrowed
+  graphs, registry resolution and build scripts need separate work. Select
+  specific functions with `-f` and inspect every refusal.
+
+Generated probes exercise a bounded set of values. They cannot establish
+equivalence over a Rust API or guarantee identical panic behavior. Include your
+own boundary cases and the source project's tests before switching callers.

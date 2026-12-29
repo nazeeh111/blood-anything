@@ -1,8 +1,17 @@
 # Blood Anything
 
-> Translate supported functions into editable Blood. Verify native and WebAssembly builds locally without an AI subscription.
+> Blood Anything is an open-source Blood transpiler and migration CLI. Translate supported functions from Python, JavaScript, TypeScript, Rust, Go, C, C++, Ruby and Bash. Check behavior on native and WebAssembly targets. No AI subscription required.
+
+The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh111/blood-anything).
 
 ## Start
+
+- [Accelerate a command](docs/accelerate.md) — `go --accelerate` tests trusted Python and Node workloads. Switch only on a measured win. [Try multiple input sizes](docs/accelerate.md#try-several-input-sizes).
+- [Rust to Blood](docs/rust.md) — Concrete types, mutable methods, bounded iterators and local Cargo path dependencies.
+- [Persistent translator](docs/agents.md#persistent-translator) — Send inline source over JSON Lines to `blood-anything serve`.
+- [Proof and replay](docs/agents.md#first-port) — Separate supported integer proofs, sampled behavior and mutation tests.
+- [Continuous updates](docs/agents.md#resume-after-a-change) — Inspect affected functions and preserve edits in a sibling draft.
+- [Verified exports](docs/accelerate.md#export-the-verified-build) — Copy and check the exact native or Wasm build.
 
 - [Agent workflow](docs/agents.md#machine-contract) — Resume with `blood-anything status --agent`. Use `--agent` for concise JSON and `--json` for full evidence.
 - [MCP](docs/agents.md#optional-mcp-server) — Translate inline source without running it or altering the project.
@@ -15,7 +24,7 @@
 - [README](README.md) — Install, run a first port and check the tested scope.
 - [Try Pixelmatch](docs/launch.md) — Inspect the wrong image, reduce it and apply the repair offline.
 - [Install](docs/install.md) — Local wheel, npm tarball, compiler and Wasm linker.
-- [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust, Go and Ruby to Blood.
+- [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust, Go, Ruby and Bash to Blood.
 - [Workflow](docs/workflow.md) — Profile a workload, choose a boundary and replay the change.
 - [Agent skill](src/blood_anything/skills/blood-anything/SKILL.md) — Portable task instructions for Codex, Claude Code and OpenCode.
 - [Protocol](docs/protocol.md) — Executable, byte, structured-input and file effect contracts.

@@ -1,49 +1,11 @@
 #!/usr/bin/env python3
-"""Render the public cover from the actual, count-preserving Pixelmatch counterexample."""
+"""Render charts from the published performance samples."""
 import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = json.loads((ROOT / "evidence/pixelmatch.json").read_text())["broken"]
 DARK = "#121214"
 WHITE = "#f6f5f3"
-
-
-def render(social=False):
-    height = 640 if social else 420
-    offset = (height - 420) // 2
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="{height}" viewBox="0 0 1280 {height}" role="img" aria-labelledby="title description">',
-           '<title id="title">Blood Anything · Same count. Wrong image.</title>',
-           '<desc id="description">A Pixelmatch port reports 38, identical to JavaScript, but paints 38 pixels blue instead of red. Both images come from the recorded run.</desc>',
-           f'<rect width="1280" height="{height}" fill="{DARK}"/>',
-           f'<g transform="translate(0 {offset})">']
-    def text(x, y, value, size, color=WHITE, weight=400, mono=False, spacing=0):
-        font = "Menlo,Consolas,monospace" if mono else "Helvetica Neue,Arial,sans-serif"
-        out.append(f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" font-weight="{weight}" fill="{color}" letter-spacing="{spacing}">{value}</text>')
-    logo = (ROOT / "docs/assets/drop.svg").read_text().strip()
-    out.append(logo.replace('width="256" height="208"', 'x="42" y="32" width="56" height="46"'))
-    text(110,65,"Blood Anything",25,weight=700,spacing=-.7)
-    text(44,172,"Same count.",74,weight=700,spacing=-3)
-    text(44,248,"Wrong image.",74,weight=700,spacing=-3)
-    text(48,314,"Migrate to Blood. Check every byte.",24,"#c2c3c8")
-    text(48,371,"$ blood-anything go -- node app.mjs",18,"#ff8896",mono=True)
-    for i, (field, display) in enumerate([("expected","JavaScript"), ("actual","Blood · mutant")]):
-        obj = DATA[field]["stdout"]
-        pixels = bytes(obj["mutations"]["output"])
-        x, y = 588 + i * 338, 90
-        text(x,65,display,22,weight=600,spacing=-.4)
-        out.append(f'<rect x="{x}" y="{y}" width="304" height="228" fill="#dadadd"/>')
-        for j in range(obj["height"]):
-            for k in range(obj["width"]):
-                begin = (j * obj["width"] + k) * 4
-                color = pixels[begin:begin+3].hex()
-                out.append(f'<rect x="{x+k*19}" y="{y+j*19}" width="18" height="18" fill="#{color}"/>')
-        text(x,359,"return " + str(obj["return"]),18,mono=True)
-        first = int(DATA["difference"]["path"].split("/")[-1])
-        text(x,389,f"output[{first}] = " + str(pixels[first]),16,"#b7b8bf",mono=True)
-    out.append('</g></svg>')
-    dest = ROOT / "docs" / "assets" / ("social.svg" if social else "cover.svg")
-    dest.write_text("\n".join(out) + "\n")
 
 
 def crossover():
@@ -130,7 +92,5 @@ def hosted():
 
 
 if __name__ == "__main__":
-    render()
-    render(True)
     crossover()
     hosted()

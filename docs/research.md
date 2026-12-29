@@ -1,4 +1,20 @@
-# What the toolkit builds on
+# Choosing a Blood transpiler
+
+For a migration decision, start with the artifact you need.
+
+| Goal | Where to start |
+| --- | --- |
+| Speed up an existing Python workload and keep a way back | [Profile and measure a guarded launcher](accelerate.md) |
+| Translate Rust methods or selected Cargo dependencies | [Rust examples and limits](rust.md) |
+| Check automatic translation against the same inputs | [12-task native comparison](comparison.md) |
+| Compare native and Wasm with the original application | [Two-host timings and full replays](evidence.md) |
+| Port a language outside the translation subsets | [Executable comparison protocol](protocol.md) |
+
+There is no score that combines general Rust coverage, translation speed,
+application speed and effort without choosing weights. Treat them separately.
+A compiling draft can still change a result, and a correct port can be slower.
+
+## What this project builds on
 
 The initial search covered public repositories on 27 December 2026. The [follow-up comparison](comparison.md) tested
 vincentkoc v0.3.0 on 28 December. Several projects share this name. Links point to the specific implementations inspected, so a later release can
@@ -17,10 +33,11 @@ change and unpublished projects are outside this review.
 | Tool and inspected source | What it already does well | Consequence for this design |
 | --- | --- | --- |
 | [Erkam Yaman, Rust Anything 6.4.1](https://github.com/erkamyaman/rust-anything/blob/74abd121e58e00079c569653574eeb024c1bb345/src/go.rs) | Resumable workload-to-port loop, source-specific harnesses, profile advice, batching, separate diff and gate. Its [boundary probes](https://github.com/erkamyaman/rust-anything/blob/74abd121e58e00079c569653574eeb024c1bb345/src/boundaries.rs) use program constants and small domains. | Keep the simple go entry point. Quantify groups and their cut edges, time the full caller and leave activation explicit. Rust Anything has broader app, HTTP and language tooling. |
+| [cinderflaer, rust2blood](https://github.com/cinderflaer/rust2blood/tree/362834160a326b07b8e6e0236941572eba807b42) | Native Rust-to-Blood translation, workspace migration and static library verification. | [Replay its medium module](../scripts/bench_rust_peer.py) with explicit checks for mutable receiver state and all 256 byte values. |
 | [agnogad 0.5.0](https://github.com/agnogad/blood-anything/blob/ea3887bbee8c8342ff17d6399bbb588093d5ecdb/src/profile.rs) | Dependency-free Rust CLI with byte and JSON harnesses, staleness checks, mutation challenges, wrappers and a profiler. | A universal worker is useful. A language count alone says little about what is automatically ported. Test profiler behavior against real runtime versions. |
 | [vincentkoc 0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b) | Automatic Rust variants, arrays, floats and application entry points, with a native replay harness. | [The native comparison](comparison.md) covers all four, gives each tool the same additional calls and reports a C observer failure separately. |
 | [vincentkoc 0.2.0](https://github.com/vincentkoc/blood-anything/tree/995bc2434b66e46fcbb37a1480413ab3d8cadb34/cli) | A substantially larger source translation surface, application composition, native delivery and [paired measurements](https://github.com/vincentkoc/blood-anything/blob/995bc2434b66e46fcbb37a1480413ab3d8cadb34/cli/paired.mjs). | Limit automatic conversion to a small reviewable subset, expose the same port on native and Wasm, and make the raw decision independently auditable. |
-| [cmdr-chara, Tetanus](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/skills/blood-anything/scripts/translate.py) | Rust source translation and a [nightly rustc path](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/README.md#translate-your-code) for type-checked, macro-expanded crates. | Our [translator](translation.md) reads supported functions from eight languages, including Rust, without invoking Cargo. It can compare the same port with the original on native and Wasm. |
+| [cmdr-chara, Tetanus](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/skills/blood-anything/scripts/translate.py) | Rust source translation and a [nightly rustc path](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/README.md#translate-your-code) for type-checked, macro-expanded crates. | Our [translator](translation.md) reads supported functions from nine languages, including Rust, without invoking Cargo. It can compare the same port with the original on native and Wasm. |
 | [QromaDigital 0.1.7](https://github.com/QromaDigital/blood-anything/blob/91061f5bd798266a7f0ef8e25e7a88c96988fb97/src/blood.rs) | Rust Anything fork with extensive recording infrastructure, generated Rust glue and Blood dispatch. | Keep the compiler-produced header as the ABI authority. Python and Node consumers avoid a Rust toolchain dependency. |
 | [0xCydral 0.3.0](https://github.com/0xCydral/blood-anything/blob/1d273e1a86c9efce6262492b0d7cbd6e50791410/src/blood.rs) | Explicit compiler identity and a real generated C bridge, plus checks for new software and ports. | Fingerprint actual compiler binaries in the report and replay the same inputs across releases. |
 | [srsjony 0.1.0](https://github.com/srsjony/blood-anything/tree/0508cc87247a5aeb51a9fd17877d1964eeec5ad7/src) | Focused deterministic scalar ports, fresh cases, candidate contracts and mutation tests. | Preserve a bounded domain and add observable byte mutation, declared effects and a portable one-pixel regression. Runtime assertions are not general proofs. |

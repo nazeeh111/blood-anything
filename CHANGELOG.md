@@ -2,6 +2,11 @@
 
 ## 0.1.0
 
+- Time reversible workload launchers and keep the original for cases without a clear win.
+- Translate concrete Rust data modules, local Cargo path dependencies, Python text searches and Bash arithmetic.
+- Add a persistent inline translator, bounded polynomial proofs, mutation checks and edit-preserving sync.
+- Export verified binaries and libraries with a digest and inspect the detached files offline.
+
 - Test Blood 0.0.26 and retain 0.0.25 for reproducing published benchmarks.
 - Keep agent verification choices across sessions and check source hashes before replaying a saved plan.
 - Replay the full failing challenge as well as its reduction. Reject exhausted samples before running a workload.
@@ -12,7 +17,7 @@
 - Return compact agent results and inspect a migration without executing it. Preview source from stdin or the local MCP tool.
 - Install and check Codex, Claude Code and OpenCode skills together. Test additional unseen argument rows after a repair.
 
-- Translate files, directories and Cargo workspace sources to editable Blood across eight languages.
+- Translate files, directories and Cargo workspace sources to editable Blood across nine languages.
 - Infer parameters from examples before running code. Preserve JavaScript UTF-16, Go and Rust UTF-8, and Python code point semantics.
 - Replay a shared native and Wasm build through generated callers and report unsupported functions.
 - Draft a measured function and its helpers on the first `go` run. Check the edited draft with `verify DIRECTORY`.

@@ -21,6 +21,13 @@ into a local cache. Test fixtures and dependency packages are excluded from dist
 
 ## Translation inputs
 
+The optional [Rust comparison](scripts/bench_rust_peer.py) uses Cinder's
+[medium_module.rs](https://github.com/cinderflaer/rust2blood/blob/362834160a326b07b8e6e0236941572eba807b42/benches/medium_module.rs)
+from [rust2blood](https://github.com/cinderflaer/rust2blood/tree/362834160a326b07b8e6e0236941572eba807b42)
+under its [MIT license](https://github.com/cinderflaer/rust2blood/blob/362834160a326b07b8e6e0236941572eba807b42/LICENSE).
+The benchmark reads the pinned Git objects locally. It does not redistribute
+the fixture or peer executable.
+
 The [replay](docs/evidence.md#automatic-translation-of-upstream-functions) fetches these sources
 on demand. The [manifest](scripts/translation-inputs.json) pins commits, hashes and Rust line
 ranges. The Rust selections follow [cmdr-chara’s external benchmark](https://github.com/cmdr-chara/blood-anything/blob/c70a38330ad91433c527a973975352e99c4ad9f1/benchmarks/external.py).

@@ -1,4 +1,4 @@
-# Port a function to Blood in eight languages
+# Port a function to Blood in nine languages
 
 For loops, helper calls and multi-file inputs, start with
 [`translate`](translation.md). To try it without a compiler, save one of the
@@ -124,6 +124,9 @@ pub fn discount(n: i32) -> i32 {
 Give each arm a single expression. End with `_` or cover both boolean values.
 Guards and destructuring patterns need a manual port.
 
+For records, enums, mutable methods or Cargo path dependencies, see the
+[Rust migration guide](rust.md).
+
 ## Ruby to Blood
 
 Use `translate` for top-level methods with explicit parentheses, integer
@@ -167,6 +170,28 @@ printf '[4,3]' | blood-anything run --mode original --plan calc.json
 Each command that sends `[4,3]` should print **9**. The last one explicitly switches back. Sending `[5,3]` must be blocked. To change the domain, start a new lift in a different output directory and inspect the new bounds.
 
 Read `calc/port/port.blood` for the generated function and `calc/port/port_tests.blood` for tests captured from the original. After editing, run `blood-anything verify --plan calc.json`. Keep the source file and its generated plan together.
+
+## Bash to Blood
+
+Save a declaration-only script as `bill.sh`. A `.sh` file must have a Bash
+shebang. A `.bash` file can omit it. Verification uses a clean Bash subprocess.
+
+```bash
+#!/usr/bin/env bash
+calculate() {
+    local n="$1" rate="$2"
+    printf '%d\n' "$((n * rate - 3))"
+}
+```
+
+```sh
+blood-anything translate bill.sh draft --verify --target both --strict
+```
+
+Use integer arguments, local variables and a single decimal result from
+`printf` or `echo`. Supported arithmetic wraps at signed 64 bits. Pipelines,
+external commands and scripts with top-level work need a separate adapter.
+See [the Bash tests](../tests/test_translate_bash.py).
 
 ## What about larger functions?
 

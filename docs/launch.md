@@ -11,4 +11,4 @@ The demo uses a real Pixelmatch 8 oracle and two Blood WebAssembly modules. The 
 
 ## Sharing the experiment
 
-The [social preview](assets/social.png) and [cover](assets/cover.svg) render both observed buffers. Run [the artwork script](../scripts/art.py) to rebuild the SVGs directly from the evidence. See [credits](../THIRD_PARTY.md) for licenses and the [project comparison](research.md) to distinguish similarly named tools.
+Share [the repository](https://github.com/nazeeh111/blood-anything) or download the [1280 × 640 preview](assets/social.png). To rebuild the card, run `resvg docs/assets/social.svg docs/assets/social.png`. The [performance charts](../scripts/art.py) use the published samples. See [credits](../THIRD_PARTY.md) for licenses.

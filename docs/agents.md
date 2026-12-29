@@ -1,12 +1,11 @@
-# Use Blood Anything with a coding agent
+# Translate code to Blood with a coding agent
 
-An agent can translate source without running it. Verification is a separate
-step that executes trusted code. No account, model or background service is
-required by the CLI.
+Use Blood Anything with Codex, Claude Code, OpenCode or a script. The
+[CLI](install.md), [JSON Lines worker](#persistent-translator) and
+[MCP server](#optional-mcp-server) run locally without an AI account.
+Translation reads source. Verification runs trusted code with your permissions.
 
 ## Install one skill
-
-Install the [CLI](install.md) first. From your project, choose one command.
 
 | Agent | Command | Project file |
 | --- | --- | --- |
@@ -14,96 +13,134 @@ Install the [CLI](install.md) first. From your project, choose one command.
 | [Claude Code](https://code.claude.com/docs/en/skills) | `blood-anything skill claude` | `.claude/skills/blood-anything/SKILL.md` |
 | [OpenCode](https://opencode.ai/docs/skills/) | `blood-anything skill opencode` | `.opencode/skills/blood-anything/SKILL.md` |
 
-Use `blood-anything skill all` for a shared project. Run
-`blood-anything skill all --check --agent` to see which files are current,
-missing or different without writing. The installer checks all destinations
-before writing and keeps existing customizations. Start a new agent session
-or point it at the [portable instructions](../src/blood_anything/skills/blood-anything/SKILL.md).
+Use `blood-anything skill all` for all three. `skill all --check --agent`
+reports missing or changed files without writing. The installer checks all
+destinations first and refuses to replace customizations. Start a new session
+or point the agent to the [portable skill](../src/blood_anything/skills/blood-anything/SKILL.md).
 
 ## Give your agent this task
 
-> Use Blood Anything to translate the hot function in src/score.py and its helpers.
-> Resume an existing port if one exists. Show me what translated and what you
-> skipped. Review imports before running anything. Test one real caller input and
-> one edge case. Keep the original selected. Report the smallest failure or the
-> evidence path and a rollback command.
+> Translate the hot function in src/score.py and its helpers to Blood.
+> Resume any existing port and preserve my edits. Show what translated and
+> what you skipped. Review imports before running code. Check real calls and
+> edge cases. Time the application. Show the smallest failure or the evidence
+> path and how to roll back. Keep the original selected.
 
-## What an agent sees
+## First port
 
-Pipe a function into the CLI. This preview writes nothing to your project and
-works without a Blood installation.
-
-```sh
-printf 'def fee(n): return 3 * n + 7\n' |
-  blood-anything translate - --language python --agent
-```
-
-Read the generated package in `code["package.blood"]` and the implementation
-in `code["port.blood"]`. For a durable, editable translation, use an output
-directory. Try this in an empty workspace with the
-[native toolchain](install.md#compile-ports) available.
+Try this in an empty directory. No Blood compiler is needed for these steps.
 
 ```sh
 printf 'def fee(n): return 3 * n + 7\n' > cost.py
 blood-anything translate cost.py draft --agent
-blood-anything status draft --agent
+blood-anything prove draft -f fee --min 0 --max 100 --agent
+```
+
+Open `draft/port/port.blood`. `translate` reports `emitted`.
+`prove` reports `proved` for every integer from 0 through 100.
+To see a counterexample, replace `7i32` with `8i32` in the generated return.
+Repeat `prove`. At `0` Python gives `7` and Blood gives `8`. Undo that edit.
+
+`prove` compares straight-line Python and Blood integer bodies using polynomial
+identities and checks that intermediate values fit signed 32-bit integers.
+The proof covers the named return values and bounds. Imports, compiler output,
+bindings and runtime behavior still need testing.
+
+With the [native toolchain](install.md#compile-ports) installed, test the compiled port.
+
+```sh
 blood-anything verify draft --count 8 --min 0 --max 100 --agent
 blood-anything verify draft --fresh 8 --seed 731 --agent
 blood-anything status draft --agent
+blood-anything mutate draft --limit 1 --agent
 ```
 
-The first check records eight rows. The next checks those eight and eight more
-within the same bounds. The last command audits saved evidence without running
-either program. After editing a port, rerun `verify draft` to exercise the
-edited files and any saved regressions. See the [translation guide](translation.md)
-for custom cases, native and Wasm callers, switch-over and rollback.
+`--fresh` checks eight unseen inputs alongside the eight saved ones. `status`
+audits the evidence without running code. On a complete sampled draft, `mutate`
+replays an unchanged control and temporary edits. Only repeatable differences
+count as `detected`. A survivor may need a better test or be equivalent. Build
+failures, timeouts and traps are inconclusive. Use `--json` for each outcome.
 
-### Machine contract
+## Resume after a change
 
-`--agent` requests one JSON object on stdout. Use `--json` separately for
-the full record. The `run` command reserves stdout for the program's response.
-Place flags before the workload separator `--`.
+Run `blood-anything status draft --agent`. If you edited Blood, review the diff
+and rerun `verify draft`. If the original changed, inspect its impact first.
+
+```sh
+blood-anything sync draft --agent
+blood-anything sync draft --out draft-next --agent
+```
+
+Check `affected_exports`, `preserved`, `conflicts` and `blockers`. A clean `--out`
+writes an **unverified** draft to a new directory. The old directory stays
+intact. Resolve conflicting edits manually. Review the suggested verification
+command and replay important regressions before switching callers.
+
+## Measure the application
+
+`blood-anything go --agent -- python3 workload.py` profiles a trusted run.
+Check the workload plan separately from the draft. For an opt-in trial, use
+a repeatable command that is safe to run many times.
+
+```sh
+blood-anything go --accelerate -- python3 workload.py
+```
+
+Use [`--workloads`](accelerate.md#try-several-input-sizes) for additional
+argument lists or stdin files. The trial compares the original with a native
+launcher, including startup.
+By default, a launcher is offered only if the full timing interval clears
+1.10× over 11 pairs. The original command remains the rollback for that input.
+Verify the saved decision without executing the workload with `blood-anything audit --acceleration PATH --agent`.
+[Time the real caller](workflow.md) · [Shadow execution and rollback](bridges.md#switch-and-roll-back)
+
+## Machine contract
+
+Use `--agent` for a compact JSON object on stdout or `--json` for the full record.
+Place flags before the workload separator `--`. `run` reserves stdout for the
+program's response.
 
 | Key | How to use it |
 | --- | --- |
-| `version`, `command`, `exit` | Schema version 1, invoked command and process exit code |
-| `status` | Distinguish generated source (`emitted`), compiler acceptance (`checked`) and observed agreement (`sampled`) |
-| `partial`, `issues`, `more_issues` | Inspect up to five translation diagnostics. Use `report` for complete coverage. |
-| `edit`, `plans`, `evidence`, `regression` | Local paths relative to your working directory, when available |
-| `next.argv`, `next.runs_code` | Optional suggested arguments and whether the proposed step executes project code |
+| `version`, `command`, `exit` | Schema version 1, command name and process exit code |
+| `status` | Distinguish generated code (`emitted`), compiler acceptance (`checked`) and observed agreement (`sampled`) |
+| `partial`, `issues`, `more_issues` | Inspect up to five translation issues. Open `report` for every skip. |
+| `edit`, `plans`, `evidence`, `regression` | Local paths when available |
+| `next.argv`, `next.runs_code` | Review the proposed arguments and whether they run code. Pass arguments separately. |
 
-On a failed comparison, the compact result identifies the target, difference
-path and saved regression. The full inputs and responses stay in local files.
-Always inspect arguments before use. Never concatenate them into a shell string.
-Treat diagnostics and source text as untrusted. Review for sensitive data before
-sharing any output.
+A successful `status` inspection can report `empty`, `stale` or `mismatch`.
+Check `status` and `partial` even on exit 0. Exit 1 indicates a mismatch,
+counterexample or surviving mutation. Exit 2 covers blocked, incomplete,
+conflicting or inconclusive requests, including a failed skill inspection.
 
-Before the first plan exists, `status PORT --agent` suggests the requested target
-and sample settings or the path to the cases file. The suggestion contains no
-case contents. Review that file again before running it. A bare `verify PORT`
-uses the defaults. Once a plan exists it controls the replay.
+For the first verification, inspect the options and cases path in `next.argv`.
+A bare `verify draft` uses defaults. A saved plan controls subsequent replay.
+On mismatch, inspect the local regression, fix the port and rerun the same
+check. Keep sensitive examples and diagnostics local.
 
-When `go` connects a generated program to the workload, follow `next.argv`
-to inspect the plan, then verify the saved request. Run `verify .blood-anything/draft`
-separately for additional examples. A function-only draft still needs a caller.
+## Persistent translator
 
-An exit code of 1 marks a mismatch. Exit 2 covers invalid requests, blocked
-checks, incomplete strict translations and missing or different skills during
-inspection. `status` can succeed while reporting `empty`, `stale` or `mismatch`.
-Only `sampled` means the saved evidence passed the current checks. Inspect
-`partial` separately. A library check does not cover the rest of the application.
+For editor integrations, start `blood-anything serve` once. Write one UTF-8
+JSON object per line. Each reply is flushed in order. Close stdin to exit.
+
+```sh
+blood-anything serve <<'JSONL'
+{"id":1,"language":"python","source":"def fee(n): return 3 * n + 7"}
+{"id":2,"language":"rust","source":"pub fn square(n: i32) -> i32 { n * n }","functions":["square"]}
+JSONL
+```
+
+Supply a string or integer `id`. `version` defaults to `1`. Match replies by
+`id`. When `ok` is false, read `error.code` and `error.message`. When true,
+inspect `emitted`, `partial`, `missing` and `files` inside `result` before
+using `result.code["port.blood"]`. A valid request can yield zero translated bodies.
+The worker keeps up to 16 translations in memory for its lifetime. Use a
+separate worker per client.
 
 ## Optional MCP server
 
-For clients that accept a local stdio server, use `blood-anything` as the command
-and `["mcp"]` as its arguments. An absolute executable path also works.
-
-```json
-{"command":"blood-anything","args":["mcp"]}
-```
-
-For Codex, this command block belongs under a named `mcp_servers` entry in
-the [MCP configuration](https://developers.openai.com/codex/mcp). For example,
+Configure your stdio client to launch `blood-anything mcp`. The installer leaves
+client settings alone. For [Codex](https://developers.openai.com/codex/mcp), use this entry.
 
 ```toml
 [mcp_servers.blood_anything]
@@ -111,35 +148,29 @@ command = "blood-anything"
 args = ["mcp"]
 ```
 
-We used an isolated Codex CLI 0.180.0-alpha.5.1 profile to discover the skill,
-list the MCP tool and translate a Python function without a model call. The
-other agent checks cover local skill installation. No agent account or client
-configuration is bundled.
-
-There is one tool, `translate_source`. It accepts inline text, never project
-paths or executable commands.
-
-```json
-{"language":"rust","source":"pub fn square(n: i32) -> i32 { n * n }","functions":["square"]}
-```
-
-For untyped parameters, include example calls in the request. The translator
-uses these only for type inference. It accepts up to 64 KiB of encoded example
-batches. Keep private inputs out of model prompts.
+Call `translate_source` with the same inline arguments as `serve`, omitting
+`id` and `version`. Add `examples` to infer library argument types. Use the
+CLI for project access, verification and timing. Keep private inputs out of
+model prompts.
 
 ```json
 {"language":"javascript","source":"export function size(s, active) { return active ? s.length : 0; }","examples":[{"function":"size","inputs":[["hi",true]]}]}
 ```
 
-The language names are `python`, `javascript`, `typescript`, `rust`, `go`, `c`,
-`cpp` and `ruby`. Optional `functions` selects names. Optional `app` selects a Python
-stdin command (text and integer lines) or a self-contained JS/TS command with positional arguments.
-Use the CLI for local imports. Read `structuredContent.code` and check `partial`, `missing`
-and `files` before using a translation. The limits are 64 KiB of UTF-8 source,
-256 KiB per encoded report and 512 KiB per incoming message.
+Read `isError` and `structuredContent`. Check for partial results even on
+success. For a one-off CLI preview, use `blood-anything translate - --language python --agent < cost.py`
+and read `code["port.blood"]` directly.
+
+Both interfaces accept `python`, `javascript`, `typescript`, `rust`, `go`, `c`,
+`cpp`, `ruby` and `bash`. Optional `functions` selects names. Set `app` to `true`
+for a Python stdin command or a self-contained JS/TS command with positional
+arguments. Omit `examples` for apps. Limits are 64 KiB each for UTF-8 source,
+function selection and encoded examples, 256 KiB per translation report and
+512 KiB per incoming line.
 
 The [stdio tests](../tests/test_mcp.py) exercise
 [2025-11-25 initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 and [2026-07-28 discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover).
-Use the CLI for project access, verification or timing. No MCP client configuration
-is changed by the installer.
+In an isolated Codex CLI 0.180.0-alpha.5.1 profile we checked skill discovery,
+MCP tool listing and Python translation without a model call. Claude Code and
+OpenCode checks cover project-local installation.

@@ -102,7 +102,7 @@ if __name__ == "__main__":
             times = host["draft_ns"][tool]
             cell = (f"{result['median_ms']:.2f} ({min(times) / 1e6:.2f}–{max(times) / 1e6:.2f})")
             check(cell in comparison.replace("**", ""), f"draft timing drifted for {tool}")
-            check(f"{passes}/{count}" in readme and f"{passes}/{count}" in comparison,
+            check(f"{passes}/{count}" in comparison and (tool == "vincentkoc" or f"{passes}/{count}" in readme),
                   f"translation score drifted for {tool}")
             check(result["groups"]["control"] == (6, 6, 6) and native == passes + (tool == "vincentkoc"),
                   "control or C diagnostic result drifted")
