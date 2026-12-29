@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from http.client import HTTPException
+import os
 import re
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -58,7 +59,12 @@ def _read(url, limit):
     if url.startswith(_API):
         headers["Accept"] = "application/vnd.github+json"
     try:
-        with build_opener(_Redirect()).open(Request(url, headers=headers), timeout=20) as response:
+        request = Request(url, headers=headers)
+        # Hosted runners share anonymous API quotas. Use only the explicitly
+        # supplied read token on the API request, never on asset redirects.
+        if url == _API + "/latest" and (token := os.getenv("BA_RELEASE_TOKEN")):
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        with build_opener(_Redirect()).open(request, timeout=20) as response:
             require(response.status == 200, "unexpected HTTP status for Blood release")
             data = response.read(limit + 1)
     except (OSError, HTTPException, ValueError) as exc:

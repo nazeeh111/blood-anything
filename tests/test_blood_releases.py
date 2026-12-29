@@ -37,6 +37,20 @@ def discover(doc, manifest, **options):
 
 
 class Releases(unittest.TestCase):
+    def test_explicit_ci_auth_stays_on_the_release_api(self):
+        with patch.dict("os.environ", {"BA_RELEASE_TOKEN": "test-only-value"}), \
+             patch.object(releases, "build_opener") as factory:
+            opener = factory.return_value
+            response = opener.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"body"
+            releases._read(releases._API + "/latest", 10)
+            req = opener.open.call_args.args[0]
+            self.assertEqual(req.get_header("Authorization"), "Bearer test-only-value")
+            self.assertNotIn("Authorization", req.headers)
+            releases._read(releases.url_for("0.0.26", "macos-arm64"), 10)
+            self.assertIsNone(opener.open.call_args.args[0].get_header("Authorization"))
+
     def test_exact_pin_and_optional_previous_acceptance(self):
         record = discover(*metadata(releases.DEFAULT))
         self.assertEqual(record["sha256"], releases.BLOOD[releases.DEFAULT])

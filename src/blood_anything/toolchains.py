@@ -123,7 +123,8 @@ def _download(target, release, path):
     args = ["curl", "-q", "--fail", "--location", "--silent", "--show-error", "--proto", "=https",
             "--proto-redir", "=https", "--max-filesize", str(512 * 1024**2), "--retry", "2",
             "--connect-timeout", "20", "--max-time", "600", "--output", str(path), url_for(version, target)]
-    result = subprocess.run(args, capture_output=True)
+    result = subprocess.run(args, capture_output=True,
+                            env={k: v for k, v in os.environ.items() if k != "BA_RELEASE_TOKEN"})
     require(result.returncode == 0, f"download failed for Blood {version} (curl {result.returncode})")
     require(file_hash(path) == release["sha256"][target], f"Blood {version} archive checksum mismatch")
     return path

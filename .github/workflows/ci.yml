@@ -57,6 +57,7 @@ jobs:
       - name: Test the latest official release without changing the pinned toolchain
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.measurements != true)
         env:
+          BA_RELEASE_TOKEN: ${{ github.token }}
           BA_TOOLCHAIN_HOME: ${{ runner.temp }}/release-check
           BA_TOOLCHAIN_CACHE: ${{ runner.temp }}/archives
         run: |
