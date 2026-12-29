@@ -1,0 +1,444 @@
+"""Time the complete guarded launcher. A pass never rewrites the original."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from shlex import join, quote
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from .bench import audit_timings, crossovers, measure
+from .command import go
+from .core import (STATE, Failure, argv as command_line, atomic, blood_sources, digest,
+                   executable, file_hash, key, load, open_seal, require, seal, within)
+from .process import payload
+from .session import PLAN, Session, plan_path
+from .translate import _draft_sources, verify_draft
+from .workloads import read_workloads, trial_session
+
+
+def _preflight(root, command, stdin):
+    """Inspect accepted script shapes before even the first trusted profile run."""
+    if len(command) < 2 or command[1].startswith("-"):
+        return False
+    if Path(command[0]).name == "node" and command[1].endswith((".js", ".mjs", ".ts", ".mts")):
+        from .translate import _render
+        from .translate_js_app import check_args
+        require(stdin is None, "Node argument workloads cannot also read stdin")
+        entry = within(root, os.path.relpath(root / command[1], root))
+        require(entry.is_file() and entry.resolve() == entry and not entry.name.startswith(".env"),
+                "expected a local JavaScript or TypeScript command")
+        _, report, _ = _render(entry, [entry], entry.parent, (), True, None, None)
+        check_args(report["node_args"], [command[2:]])
+        return True
+    if command[1].endswith(".py"):
+        from .hot_patch import preflight_python_workload
+        preflight_python_workload(root, command)
+        return True
+    return False
+
+
+def _generated(root):
+    """Decline custom plans before profiling, replaying, or updating their evidence."""
+    path = plan_path(root)
+    require(path == root / STATE / "plan.json" and not path.is_symlink(),
+            "automatic acceleration needs a generated plan. Use bench for a custom plan.")
+    session = Session(root, read_only=True)
+    port = session.port or {}
+    require(set(session.plan) <= {"version", "original", "protocol", "cases", "port", "sources", "timeout"}
+            and session.protocol in ("stdio", "argv") and len(session.cases) == 1
+            and port.get("kind") == "app" and port.get("entry") == "main"
+            and port.get("dir") in ("blood", f"{STATE}/draft/port")
+            and set(port) <= {"kind", "entry", "dir", "node_args"},
+            "automatic acceleration needs a generated single-workload plan. Use bench for a custom plan.")
+    first = session.work / "first.json"
+    require(first.is_file() and not first.is_symlink(), "missing first response. Review the saved workload.")
+    record = open_seal(first)
+    require(record["identity"] == session.inputs() and key(record["input"]) == key(session.cases[0]),
+            "missing or stale first response. Review the saved workload before replay.")
+    if session.baseline.exists():
+        session._recording()
+    return session
+
+
+def _check_draft(draft):
+    path = draft / "translation.json"
+    require(not draft.is_symlink() and path.is_file() and not path.is_symlink()
+            and not (draft / PLAN).is_symlink(), "expected a translation without symlinks")
+    report = load(path)
+    require(isinstance(report, dict) and report.get("version") == 1, "invalid translation report")
+    if report.get("emitted"):
+        require(not (draft / "port").is_symlink() and
+                blood_sources(draft / "port") == report.get("sources"),
+                "kept edited Blood. Use verify and bench after reviewing your edits.")
+        _draft_sources(draft, report)
+    return report
+
+
+def _workload(base, command, draft, *, read_only=False):
+    if base.port["dir"] == f"{STATE}/draft/port":
+        return base
+    # A profile-only plan predates the draft. Give it a separate integration
+    # session and preserve its original plan, first response and recordings.
+    report = load(draft / "translation.json")
+    trial = dict(base.plan)
+    if report.get("kind") == "app":
+        port = dict(kind="app", dir=f"{STATE}/draft/port", entry="main")
+        if "node_args" in report:
+            port["node_args"] = report["node_args"]
+            trial.update(protocol="argv", original=command[:2], cases=[command[2:]])
+    else:
+        from .hot_patch import library_port
+        port = library_port(base.root, command, draft)
+    return Session(base.root, {**trial, "port": port}, tag="integration", read_only=read_only)
+
+
+def _tracked(session, draft, data):
+    root = session.root
+    work = root / STATE
+    out = within(root, data["directory"])
+    files = {work / name for name in ("first.json", "plan.json")}
+    files.update({draft.path, draft.latest, draft.baseline, draft.root / "translation.json",
+                  session.latest, session.baseline, out / "abi.json"})
+    files.update(out / name for name in data["build"]["artifacts"])
+    files.update(root / name for name in session.sources + session.port.get("sources", []))
+    files.update(root / session.port["dir"] / name for name in data["build"]["sources"])
+    files.update(root / name for name in data["original"]["original"]["arguments"])
+    files.update(root / name for info in data["port"]["adapters"].values() for name in info["arguments"])
+    for current in (draft, session):
+        files.update(current.regressions().glob("ba-*.json"))
+    absent = set()
+    if "node_args" in session.port:
+        from .translate_links import js_dependencies
+        entry = (root / session.original[1]).absolute()
+        files.update(js_dependencies(root, entry, [], absent=absent))
+    elif session.original[1].endswith(".py"):
+        from .hot_patch import python_import_absences
+        absent.update(python_import_absences(root, session.original, tracked=files))
+    return files, absent
+
+
+def _guard(root, command, files, absent, stdin, target, env):
+    """A single SHA-256 process for watched files, with no shell evaluation of inputs."""
+    runtime = executable(command, root)
+    info = runtime.stat()
+    # Session.audit hashes the original interpreter. Check its file identity at
+    # launch so a new Node installation invalidates the result without reading
+    # the entire (often 100+ MB) interpreter on every invocation.
+    stat = (["/usr/bin/stat", "-Lf", "%d:%i:%z:%m:%c"] if sys.platform == "darwin" else
+            ["/usr/bin/stat", "-Lc", "%d:%i:%s:%Y:%Z"])
+    identity = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{int(info.st_mtime)}:{int(info.st_ctime)}"
+    scanner = (["/usr/bin/sha256sum", "-b"] if Path("/usr/bin/sha256sum").is_file()
+               else ["/usr/bin/openssl", "dgst", "-sha256", "-r"])
+    require(all(Path(exe).is_file() for exe in (scanner[0], stat[0], "/usr/bin/cmp")),
+            "the launcher needs stat, cmp and sha256sum or openssl in /usr/bin")
+    source = "/dev/null" if stdin is None else str(root / stdin)
+    paths = sorted(files | ({Path(source)} if stdin is not None else set()))
+    require(all(p.is_file() and not p.is_symlink() and not any(c in str(p) for c in '\n\r\\')
+                for p in paths), "expected regular files with single-line paths for the launcher")
+    names = [os.path.relpath(p, root) if p.is_relative_to(root) else str(p) for p in paths]
+    names = ["./" + x if x.startswith("-") else x for x in names]
+    expected = "\n".join(f"{file_hash(p)} *{name}" for p, name in zip(paths, names))
+    lines = [
+        "#!/bin/sh", "set -eu",
+        "stale() { echo 'Blood Anything: stale integration. Recheck or run the original.' >&2; exit 125; }",
+        "input() { echo 'Blood Anything: unmeasured input. Run the original.' >&2; exit 125; }",
+        f'[ "$(pwd -P)" = {quote(str(root))} ] || stale',
+        f'[ "$#" -eq {len(command) - 2} ] || input',
+    ]
+    lines.extend(f'[ "${{{n}}}" = {quote(arg)} ] || input' for n, arg in enumerate(command[2:], 1))
+    # Pin interpreter startup without saving a copy of environment values.
+    watched = ("LANG", "LC_ALL", "LC_CTYPE", "TZ") + (
+        ("NODE_PATH", "NODE_OPTIONS", "NODE_NO_WARNINGS") if Path(command[0]).name == "node" else
+        ("PYTHONIOENCODING", "PYTHONUTF8", "PYTHONHOME", "PYTHONPATH", "PYTHONWARNINGS",
+         "PYTHONOPTIMIZE", "PYTHONHASHSEED", "PYTHONSAFEPATH", "PYTHONNOUSERSITE"))
+    values = b"".join(os.fsencode(os.environ.get(k, "")) + b"\0" for k in watched)
+    variables = " ".join('"$' + "{" + k + "-}" + '"' for k in watched)
+    lines += [f"""stamp=$(printf '%s\\0' {variables} | {join(scanner)}) || stale""",
+              f'[ "${{stamp%% *}}" = {quote(digest(values))} ] || stale',
+              'if [ -n "${BA_WITNESS-}" ]; then',
+              '    [ ! -e "$BA_WITNESS" ] && [ ! -L "$BA_WITNESS" ] || stale',
+              'fi']
+    if "/" not in command[0]:
+        lines.append(f'[ "$(command -v {quote(command[0])})" = {quote(str(runtime))} ] || stale')
+    lines.append(f'[ "$({join([*stat, str(runtime)])})" = {quote(identity)} ] || stale')
+    for name in sorted(absent):
+        path = quote(str(name))
+        lines.append(f'[ ! -e {path} ] && [ ! -L {path} ] || stale')
+    lines += [f'set -- {join(names)}',
+              'for watched do',
+              '    [ -f "$watched" ] && [ ! -L "$watched" ] || stale',
+              'done',
+              f'actual=$({join(scanner)} "$@") || stale',
+              f'[ "$actual" = {quote(expected)} ] || stale']
+    if stdin is None:
+        lines.append('[ -t 0 ] || /usr/bin/cmp -s - /dev/null || input')
+    else:
+        lines.append(f'[ ! -t 0 ] && /usr/bin/cmp -s - {quote(source)} || input')
+    lines.extend(f'export {k}={quote(v)}' for k, v in env.items())
+    lines.append(f'exec {join(target)} < {quote(source)}')
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _candidate(session, command, stdin, data, row, files, absent):
+    out = within(session.root, data["directory"])
+    calls, witness, env = None, None, {}
+    if session.port["kind"] == "library":
+        calls = row["results"]["native"]["metrics"]["bridge"]["calls"]
+        witness = data["build"]["native"]["sha256"]
+        target = session.port["adapters"]["native"]
+        if session.protocol == "argv":
+            target = [*target, *command[2:]]
+        env = dict(BA_TARGET="native", BA_MODE="blood", BA_BUILD=str(out), BA_EXPECT_CALLS=str(calls),
+                   PYTHONDONTWRITEBYTECODE="1")
+    else:
+        target = [str(out / "app"), *command[2:]]
+    script = _guard(session.root, command, files, absent, stdin, target, env)
+    return script, witness, calls
+
+
+def _check_timings(session, data, stats, threshold, witness, calls):
+    expected = {key(row["input"]): key(row["expected"]) for row in data["observations"]}
+
+    def receipt(_name, metrics, _value):
+        if witness:
+            required = calls[key(_value)] if isinstance(calls, dict) else calls
+            bridge = metrics.get("bridge")
+            require(isinstance(bridge, dict) and bridge.get("id") == witness
+                    and type(bridge.get("calls")) is int and bridge["calls"] == required
+                    and type(bridge.get("traps")) is int and bridge["traps"] == 0,
+                    "integration missed a verified Blood call")
+
+    audit_timings(stats, session.sizes(), expected, ["native"], threshold, receipt)
+    return stats["results"]["native"]["buckets"][0]
+
+
+def _input_path(root, name):
+    path = root / name
+    require(not any(p.startswith(".env") for p in path.parts)
+            and not any(p.startswith(".env") for p in path.resolve().parts)
+            and not path.is_symlink() and path.is_file(), "expected a regular stdin file")
+    return path
+
+
+def _profile_input(base, stdin):
+    if base.protocol == "argv":
+        require(stdin is None, "Node argument workloads cannot also read stdin")
+        return [*base.original, *base.cases[0]]
+    data = payload(base.cases[0], "stdio")
+    require((_input_path(base.root, stdin).read_bytes() if stdin is not None else b"") == data,
+            "pass --stdin with the same bytes as the saved workload")
+    return base.original
+
+
+def _present(root, path, evidence, record, bucket, *, suffix=""):
+    command = record["command"]
+    prepared = bucket["decision"] == "migrate"
+    name = str(path.relative_to(root))
+    launcher = f"{STATE}/run-{record['evidence'][:12]}{suffix}" if prepared else None
+    reason = ("The full interval clears the target." if prepared else
+              "The timing interval does not clear the target." if bucket["interval"] else
+              "Too few pairs for a confidence interval. Use --pairs 11.")
+    return dict(status="prepared" if prepared else "kept", reason=reason, draft=f"{STATE}/draft",
+                target="native", plan=f"{STATE}/plan.json", evidence=str(evidence.relative_to(root)),
+                samples=record["samples"], benchmark=name, pairs=bucket["pairs"], threshold=record["threshold"],
+                speedup=bucket["speedup"], interval=bucket["interval"], original=bucket["original"],
+                candidate=bucket["candidate"], launcher=launcher, rollback=command, stdin=record["stdin"],
+                launch=[launcher, *command[2:]] if prepared else None,
+                kind=record["kind"], calls=record["calls"])
+
+
+def _summarize(root, path, evidence, record, tasks):
+    buckets = record["benchmark"]["results"]["native"]["buckets"]
+    rows = []
+    for index, (task, bucket, calls) in enumerate(zip(tasks, buckets, record["calls"], strict=True)):
+        info = dict(record, command=task.command, stdin=task.stdin, calls=calls)
+        row = _present(root, path, evidence, info, bucket, suffix=f"-{index+1}" if len(tasks) > 1 else "")
+        rows.append(dict(row, label=task.label))
+    if len(rows) == 1:
+        return rows[0]
+    wins = sum(row["status"] == "prepared" for row in rows)
+    header = {k: rows[0][k] for k in ("target", "plan", "evidence", "samples", "benchmark", "draft",
+                                     "pairs", "threshold", "kind")}
+    return dict(header, status="prepared" if wins else "kept", workloads=rows, prepared=wins,
+                reason=f"{wins}/{len(rows)} workloads cleared the target. Only those have launchers.")
+
+
+def _candidates(session, draft, data, tasks):
+    observed = {key(row["input"]): row for row in data["observations"] if row["source"] == "recorded"}
+    files, absent = _tracked(session, draft, data)
+    for task, (_, value) in zip(tasks, session.sizes(), strict=True):
+        yield _candidate(session, task.command, task.stdin, data, observed[key(value)], files, absent)
+
+
+def _confirm(session, data, record, candidates):
+    threshold = record["threshold"]
+    require(type(threshold) in (int, float) and 1 <= threshold <= 1000, "invalid speed threshold")
+    require(record["calls"] == [c for _, _, c in candidates]
+            and record["guard"] == [digest(s) for s, _, _ in candidates], "the launcher inputs have changed")
+    calls = {key(v): count for (_, v), count in zip(session.sizes(), record["calls"], strict=True)}
+    _check_timings(session, data, record["benchmark"], threshold, candidates[0][1], calls)
+
+
+def audit_acceleration(path):
+    """Recheck the integration, including its paired timings, without replaying the workload."""
+    path = Path(path).absolute()
+    require(path.parent.name == STATE and not path.parent.is_symlink() and not path.is_symlink()
+            and path.name.startswith("acceleration-") and path.suffix == ".json",
+            "expected a local acceleration report")
+    root = path.parent.parent.resolve()
+    path = root / STATE / path.name
+    record = open_seal(path)
+    base = _generated(root)
+    command = _profile_input(base, record["stdin"])
+    require(record["version"] == 1 and record["command"] == command, "changed workload")
+    manifest = root / record["workloads"] if record["workloads"] else None
+    tasks, files = read_workloads(root, manifest, command, record["stdin"])
+    translation = _check_draft(base.work / "draft")
+    draft = Session.from_path(base.work / "draft" / PLAN, read_only=True)
+    tested = draft.audit()
+    session = trial_session(_workload(base, command, draft.root, read_only=True), tasks, files, read_only=True)
+    data = session.audit()
+    require(record["kind"] == session.port["kind"] and record["evidence"] == key(data)
+            and record["draft_evidence"] == key(tested) and tested["build"] == data["build"]
+            and record["samples"] == translation["verified_samples"], "stale acceleration report")
+    base.check_first(base.cases[0], data["observations"][0]["expected"])
+    candidates = list(_candidates(session, draft, data, tasks))
+    _confirm(session, data, record, candidates)
+    report = _summarize(root, path, session.latest, record, tasks)
+    for row, (script, _, _) in zip(report.get("workloads", [report]), candidates, strict=True):
+        if row["launcher"]:
+            launcher = root / row["launcher"]
+            require(launcher.is_file() and not launcher.is_symlink() and os.access(launcher, os.X_OK)
+                    and file_hash(launcher) == digest(script), "launcher missing or changed")
+    return report
+
+
+def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, threshold):
+    root = session.root
+    candidates = list(_candidates(session, draft, data, tasks))
+    path = base.work / f"acceleration-{key(data)[:12]}.json"
+    expected = {key(r["input"]): r["expected"] for r in data["observations"]}
+    with TemporaryDirectory(prefix=".accelerate-", dir=base.work) as stage:
+        executables, buckets = [], []
+        for index, (task, size, candidate) in enumerate(zip(tasks, session.sizes(), candidates, strict=True)):
+            script, witness, _ = candidate
+            temp = Path(stage) / f"run-{index}"
+            atomic(temp, script, new=True)
+            temp.chmod(0o700)
+            executables.append(temp)
+            runner = [str(temp)] if session.protocol == "argv" else [str(temp), *task.command[2:]]
+            stats = measure([size], {"native": (runner, {}, witness)}, session.execute,
+                            expected, pairs=pairs, threshold=threshold)
+            buckets.extend(stats["results"]["native"]["buckets"])
+        stats["results"]["native"] = dict(buckets=buckets, first_winning_intervals=crossovers(buckets))
+        record = dict(version=1, command=tasks[0].command, stdin=tasks[0].stdin,
+                      workloads=os.path.relpath(workloads, root) if workloads else None,
+                      kind=session.port["kind"], samples=samples, evidence=key(data), draft_evidence=key(tested),
+                      calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
+                      threshold=threshold, benchmark=stats)
+        _confirm(session, data, record, candidates)
+        require(session.audit() == data and draft.audit() == tested and
+                [file_hash(p) for p in executables] == record["guard"], "evidence changed during timing")
+        summary = _summarize(root, path, session.latest, record, tasks)
+        seal(path, record, new=True)
+        for row, temp in zip(summary.get("workloads", [summary]), executables, strict=True):
+            if row["launcher"]:
+                # Use the exact executable we timed. Never replace an earlier integration.
+                os.link(temp, root / row["launcher"])
+        return audit_acceleration(path)
+
+
+def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain=False,
+               kernel=4.0, boundary_us=1.0, workloads=None):
+    """Profile a trusted command and prepare an opt-in launcher only for a measured gain."""
+    command = command_line(argv)
+    require(type(pairs) is int and 1 <= pairs <= 200, "pairs must be 1..200")
+    require(type(threshold) in (int, float) and 1 <= threshold <= 1000, "invalid speed threshold")
+    root = Path.cwd()
+    work = root / STATE
+    draft_path = work / "draft"
+    require(not any(p.is_symlink() for p in (work, draft_path, plan_path(root))),
+            "refusing a symlinked state directory, plan or draft")
+    if stdin is not None:
+        stdin = os.path.relpath(_input_path(root, stdin), root)
+    if plan_path(root).exists():
+        base = _generated(root)
+        require(command == _profile_input(base, stdin), "workload changed. Review the saved plan first.")
+        if draft_path.exists():
+            _check_draft(draft_path)
+    else:
+        require(not any((work / name).exists() for name in ("draft", "first.json", "recording.json", "latest.json")),
+                "existing work without its plan. Review the saved evidence before proceeding.")
+    if not _preflight(root, command, stdin):
+        return dict(status="kept", reason="Use go without --accelerate to profile this command.",
+                    launcher=None, rollback=command, stdin=stdin, launch=None)
+    tasks, files = read_workloads(root, workloads, command, stdin)
+    args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
+                           boundary_us=boundary_us, plain=plain, profile_only=False,
+                           pairs=0, defer_verify=True)
+    report = go(args, command)
+    draft = report.get("draft", {})
+    if not draft.get("emitted") or (draft["kind"] != "app" and not draft["exports"]):
+        return dict(status="kept", reason="No callable translation for this workload.",
+                    plan=report["plan"], draft=draft.get("directory"), launcher=None,
+                    rollback=command, stdin=stdin, launch=None)
+    base = _generated(root)
+    require(command == _profile_input(base, stdin), "workload changed during profiling")
+    _check_draft(draft_path)
+    if draft["kind"] == "library":
+        from .hot_patch import preflight
+        preflight(root, command, draft_path)
+    else:
+        require(draft["kind"] == "app" and (root / command[1]).resolve() == (root / draft["source"]).resolve(),
+                "this application is not wired to the profiled workload. Review the generated plan.")
+    try:
+        translation = verify_draft(draft_path, target="native")
+    except Failure as exc:
+        regression = str(draft_path.relative_to(root) / exc.report["regression"])
+        raise Failure({**exc.report, "regression": regression}) from exc
+    prepared = Session.from_path(draft_path / PLAN, read_only=True)
+    tested = prepared.audit()
+    session = trial_session(_workload(base, command, draft_path), tasks, files)
+    shared = (within(draft_path, tested["directory"]), tested["build"])
+    data = session.verify(shared=shared)
+    try:
+        base.check_first(base.cases[0], data["observations"][0]["expected"])
+        return _time(base, session, prepared, tasks, workloads, data, tested, translation["verified_samples"],
+                     pairs, threshold)
+    except BaseException:
+        session.invalidate("acceleration incomplete. Recheck before switching.")
+        raise
+
+
+def describe_acceleration(result):
+    if "workloads" in result:
+        lines = [result["reason"], f"Matched {result['samples']} draft inputs. Sampled agreement only.",
+                 f"{result['pairs']} pairs per workload with launcher overhead · target {result['threshold']:g}×"]
+        for row in result["workloads"]:
+            bounds = row["interval"]
+            interval = f"[{bounds[0]:.2f}, {bounds[1]:.2f}]" if bounds else "too few pairs"
+            decision = "run" if row["launcher"] else "keep original"
+            lines.append(f"{row['label']}  {row['speedup']:.2f}× {interval} · {decision}")
+            if row["launcher"]:
+                suffix = f" < {quote(row['stdin'])}" if row.get("stdin") else ""
+                lines += ["  Run       " + join(row["launch"]) + suffix,
+                          "  Rollback  " + join(row["rollback"]) + suffix]
+        lines.append(f"Raw measurements  {result['benchmark']}")
+        return "\n".join(lines)
+    lines = ["Prepared a native launcher." if result["launcher"] else "Keep the original."]
+    if result.get("benchmark"):
+        bounds = result["interval"]
+        interval = f"[{bounds[0]:.2f}, {bounds[1]:.2f}]" if bounds else "unavailable"
+        lines += [f"Matched {result['samples']} draft inputs and the profiled workload. Sampled agreement only.",
+                  f"{result['speedup']:.2f}× with launcher overhead · {result['pairs']} pairs · "
+                  f"median interval {interval} · target {result['threshold']:g}×",
+                  f"Raw measurements  {result['benchmark']}"]
+    lines.append(result["reason"])
+    if result["launcher"]:
+        suffix = f" < {quote(result['stdin'])}" if result.get("stdin") else ""
+        lines.extend(["Only this tested workload is enabled. Source files are unchanged.",
+                      "Run       " + join(result["launch"]) + suffix,
+                      "Rollback  " + join(result["rollback"]) + suffix])
+    return "\n".join(lines)

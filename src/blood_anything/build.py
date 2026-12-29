@@ -54,9 +54,13 @@ def read_abi(header):
     return exports
 
 
-def compiler_info(compiler="blood", cwd=None):
+def _compiler_env(db):
+    return {**os.environ, "BLOOD_DB": str(db)} if db is not None else None
+
+
+def compiler_info(compiler="blood", cwd=None, *, db=None):
     path = executable([compiler], cwd or Path.cwd())
-    version = checked([str(path), "--version"], cwd or Path.cwd(), timeout=15)
+    version = checked([str(path), "--version"], cwd or Path.cwd(), timeout=15, env=_compiler_env(db))
     require(re.match(r"blood \d+\.\d+\.\d+", version), "expected the anomalyco Blood compiler")
     return path, dict(version=version, sha256=file_hash(path))
 
@@ -117,7 +121,7 @@ def _node_addon(out, exports):
              "-o", "addon.node"], out)
 
 
-def build(root, config, *, compiler="blood", destination=None):
+def build(root, config, *, compiler="blood", destination=None, db=None):
     kind = config.get("kind")
     require(kind in ("app", "library"), "port.kind must be app or library")
     folder = within(root, config["dir"])
@@ -131,7 +135,8 @@ def build(root, config, *, compiler="blood", destination=None):
     if kind == "app":
         require(targets in (["native"], ["native", "wasm"]), "app targets must be native or native and wasm")
     before = blood_sources(folder)
-    exe, tool = compiler_info(compiler, root)
+    exe, tool = compiler_info(compiler, root, db=db)
+    env = _compiler_env(db)
     if destination is None:
         builds = mkdir(state(root) / "builds")
         out = Path(tempfile.mkdtemp(prefix="port-", dir=builds))
@@ -141,18 +146,18 @@ def build(root, config, *, compiler="blood", destination=None):
         mkdir(out)
     warnings = []
     for command in ("check", "lint"):
-        result = checked([str(exe), command], folder)
+        result = checked([str(exe), command], folder, env=env)
         if result and not result.startswith("ok:"):
             warnings.append(result[:800])
     cmd = [str(exe), "build", entry, "--release"]
     # Older Apple Clang versions build native binaries but lack a wasm32 backend.
-    wasm_env = os.environ.copy()
+    wasm_env = (env or os.environ).copy()
     if compiler_for_wasm := wasm_env.get("BA_WASM_CC"):
         wasm_env["BLOOD_CC"] = compiler_for_wasm
     abi = {"version": 1, "compiler": tool, "sources": before, "entry": entry,
            "machine": platform.machine(), "os": sys.platform, "diagnostics": warnings}
     if kind == "app":
-        checked([*cmd, "-o", str(out / "app")], folder)
+        checked([*cmd, "-o", str(out / "app")], folder, env=env)
         abi["native"] = {"file": "app", "sha256": file_hash(out / "app")}
         if "wasm" in targets:
             checked([*cmd, "--target", "wasm32-wasip1", "-o", str(out / "app.wasm")],
@@ -168,7 +173,7 @@ def build(root, config, *, compiler="blood", destination=None):
     else:
         lib = f"libport.{EXT}"
         header = out / "port.h"
-        checked([*cmd, "--emit", "cdylib", "--emit-header", str(header), "-o", str(out / lib)], folder)
+        checked([*cmd, "--emit", "cdylib", "--emit-header", str(header), "-o", str(out / lib)], folder, env=env)
         exports = abi["exports"] = read_abi(header.read_text())
         if "wasm" in targets:
             checked([*cmd, "--target", "wasm32-unknown-unknown", "--emit", "cdylib",
@@ -199,17 +204,23 @@ def application(out, target):
     return [str(out / "app")]
 
 
-def targets(root, config, *, compiler="blood", shared=None):
+def targets(root, config, *, compiler="blood", shared=None, db=None):
     if config["kind"] == "command":
         return {"command": (config["command"], {}, None)}, None, None
     if shared is None:
-        out, abi = build(root, config, compiler=compiler)
+        out, abi = build(root, config, compiler=compiler, db=db)
     else:
         out, abi = shared
-        require(config["kind"] == "library" and out.is_relative_to(root)
+        app = config["kind"] == "app"
+        requested = config.get("targets", ["native"]) if app else config["adapters"]
+        require(config["kind"] in ("app", "library") and out.is_relative_to(root)
+                and app == ("exports" not in abi)
+                and all(name in abi for name in requested)
+                and (not app or "wasm" not in requested or
+                     bool(config.get("node_args")) == (abi["wasm"].get("stdin") == "argv-json"))
                 and abi["entry"] == config["entry"]
                 and abi["sources"] == blood_sources(within(root, config["dir"]))
-                and abi["compiler"] == compiler_info(compiler, root)[1], "shared package changed")
+                and abi["compiler"] == compiler_info(compiler, root, db=db)[1], "shared package changed")
         check_build(out, abi)
     if config["kind"] == "app":
         return {name: (application(out, name), {}, None)

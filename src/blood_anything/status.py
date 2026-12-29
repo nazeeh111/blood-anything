@@ -55,6 +55,7 @@ def _plan(root, path, *, record=None, sources=None):
                     reason="Plan is missing, changed or invalid.")
 
     try:
+        session.check_js_library()
         if latest.is_file():
             result["evidence"] = os.path.relpath(latest, root)
             current = open_seal(latest)
@@ -72,16 +73,21 @@ def _plan(root, path, *, record=None, sources=None):
             data = session.audit()
             rows = data["observations"]
             batched = session.port.get("calls") == "inputs"
+            count = sum(len(row["input"]["inputs"]) for row in rows) if batched else data.get("rust_calls", len(rows))
             if record is not None:
                 require(data["build"]["sources"] == sources and port == path.parent / "port",
                         "verified a different package")
                 names = {fn["name"] for fn in record["functions"] if fn.get("exported")}
-                if names:
+                if record.get("protocol") == "rust-lines-v1":
+                    from .rust_project import coverage, check_oracle
+                    require(session.port["kind"] == "app" and session.protocol == "stdio", "expected Rust module")
+                    check_oracle(path.parent, record)
+                    count = coverage(record, rows)
+                elif names:
                     require(batched and names == {row["input"]["function"] for row in rows
                                                    if row["expected"]["exit"] == 0}, "export coverage")
                 else:
                     require(session.port["kind"] == "app", "expected an application")
-            count = sum(len(row["input"]["inputs"]) for row in rows) if batched else len(rows)
             return dict(result, status="sampled", targets=data["targets"], verified_samples=count)
         if baseline.is_file():
             session._recording()
@@ -133,7 +139,7 @@ def _translation(root, folder):
         exports = sum(bool(fn.get("exported")) for fn in rows)
         unreadable = sum("error" in r for r in files)
         result.update(emitted=emitted, blocked=blocked, exports=exports, unreadable=unreadable,
-                      kind="app" if app else "library", partial=bool(blocked or unreadable or data.get("missing")))
+                      kind=data.get("kind", "library"), partial=bool(blocked or unreadable or data.get("missing")))
         require((emitted, blocked, exports) == (data["emitted"], data["blocked"], data["exports"]),
                 "translation counts changed")
         if result["partial"]:
@@ -154,11 +160,11 @@ def _translation(root, folder):
             source = _path(base, rec["path"], inside=True)
             if file_hash(source) != rec["sha256"]:
                 return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
-        if "node_args" in data:
-            from .translate_links import js_dependencies
-            deps = js_dependencies(base, base / files[0]["path"], files)
-            require({p.relative_to(base).as_posix(): h for p, h in deps.items()} == data["dependencies"],
-                    "original imports changed")
+        from .translate_links import check_js_draft
+        check_js_draft(base, data)
+        if "generator" in data:
+            from .sync import check_cargo_inputs
+            check_cargo_inputs(base, data)
         actual = blood_sources(port)
         result["edited"] = actual != data["sources"]
         selected = [r for r in files if "plan" in r]

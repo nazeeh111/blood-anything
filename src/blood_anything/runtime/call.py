@@ -12,7 +12,7 @@ from threading import RLock
 
 HERE = Path(__file__).resolve().parent
 SAFE = 2**53 - 1
-BOUNDS = {"i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
+BOUNDS = {"u8": (0, 255), "i32": (-2**31, 2**31 - 1), "u32": (0, 2**32 - 1),
           "i64": (-SAFE, SAFE), "u64": (0, SAFE)}
 ENCODINGS = {"str": "utf-32-le", "utf16": "utf-16-le", "utf8": "utf-8"}
 
@@ -144,7 +144,7 @@ def module(path, data, imports=None):
 
 def oracle(library, fn):
     import ctypes as c
-    types = dict(i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
+    types = dict(u8=c.c_uint8, i32=c.c_int32, u32=c.c_uint32, i64=c.c_int64, u64=c.c_uint64,
                  f64=c.c_double, bool=c.c_bool, bytes=c.POINTER(c.c_uint8))
     target = library["oracle_" + fn["symbol"]]
     signature = []
@@ -195,7 +195,17 @@ def bind(mode, spec, name, fn):
         if hashlib.sha256(file.read_bytes()).hexdigest() != sha:
             raise ValueError(f"original dependency {file.name} changed, translate again")
     if spec["language"] == "python":
-        return getattr(module(path, data, imports), fn.get("origin") or name)
+        original = getattr(module(path, data, imports), fn.get("origin") or name)
+        if fn["result"] != "f64":
+            return original
+
+        def checked_float(*args):
+            value = original(*args)
+            if type(value) is not float:
+                raise TypeError("Python returned a non-float for an f64 result")
+            return value
+
+        return checked_float
     if spec["language"] in ("c", "cpp", "go", "rust"):
         import ctypes as c
         library, _ = checked(spec, "library")
@@ -222,6 +232,28 @@ def invoke(fn, call, args):
     raise ValueError("invalid tagged result")
 
 
+def bash_results(spec, name, fn, batches):
+    """Run the exact checked declarations once for the entire integer batch."""
+    import subprocess
+
+    _, data = checked(spec, "source")
+    if (not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", name) or fn.get("origin", name) != name
+            or fn["result"] != "i64" or any(t != "i64" for t in fn["params"])):
+        raise ValueError("expected a named Bash integer function")
+    # Rows have already passed scalar validation. Never interpolate input strings
+    # or use per-user startup files, exported functions, BASH_ENV or SHELLOPTS.
+    lines = [f"declare -F {name} >/dev/null || exit 1"]
+    lines.extend(" ".join([name, *map(str, row)]) + " || exit 1" for row in batches)
+    script = data + b"\n" + ("\n".join(lines) + "\n").encode("ascii")
+    proc = subprocess.run(["bash", "--noprofile", "--norc"], input=script, capture_output=True,
+                          env={"LC_ALL": "C", "PATH": os.environ.get("PATH", os.defpath)})
+    answers = proc.stdout.splitlines(keepends=True)
+    if (proc.returncode or proc.stderr or len(answers) != len(batches)
+            or not all(re.fullmatch(rb"(?:0|-?[1-9][0-9]{0,18})\n", s) for s in answers)):
+        raise ValueError("Bash must print exactly one decimal integer and exit successfully per call")
+    return [result("i64", int(s)) for s in answers]
+
+
 def main():
     sys.dont_write_bytecode = True
     spec = json.loads((HERE / "spec.json").read_bytes())
@@ -239,8 +271,12 @@ def main():
     if "utf8" in fn["params"] and spec["language"] not in ("go", "rust"):
         raise ValueError("UTF-8 inputs require a Go or Rust source")
     batches = [arguments(fn["params"], row) for row in rows]
-    call = bind(sys.argv[1], spec, name, fn)
-    print(json.dumps([invoke(fn, call, args) for args in batches], allow_nan=False))
+    if sys.argv[1] == "original" and spec["language"] == "bash":
+        values = bash_results(spec, name, fn, batches)
+    else:
+        call = bind(sys.argv[1], spec, name, fn)
+        values = [invoke(fn, call, args) for args in batches]
+    print(json.dumps(values, allow_nan=False))
 
 
 if __name__ == "__main__":

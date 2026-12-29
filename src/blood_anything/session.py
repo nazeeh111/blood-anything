@@ -104,10 +104,15 @@ class Session:
         p = self.port
         require(isinstance(p, dict), "expected a port object")
         kind = p.get("kind")
-        permit = {"command": {"command"}, "app": {"dir", "entry", "targets", "node_args"},
+        permit = {"command": {"command"}, "app": {"dir", "entry", "targets", "node_args", "operations"},
                   "library": {"dir", "entry", "adapters", "node", "calls"}}
         require(kind in permit and not (set(p) - {"kind", "sources"} - permit[kind]),
                 "invalid port configuration, use command, app or library")
+        if "operations" in p:
+            names = p["operations"]
+            require(self.protocol == "stdio" and _arrays(names) and names
+                    and len(names) == len(set(names)) and all(s.isidentifier() for s in names),
+                    "expected distinct Rust operations on a stdio command")
         if "node_args" in p:
             require(self.protocol == "argv" and len(self.original) == 2
                     and Path(self.original[0]).name == "node" and _arrays(p["node_args"])
@@ -175,7 +180,13 @@ class Session:
         require(len({b["label"] for b in sizes}) == len(sizes), "benchmark labels must be distinct")
         return [(b["label"], b["input"]) for b in sizes]
 
+    def check_js_library(self):
+        if self.port and self.port["kind"] == "library" and self.original[0] == "node":
+            from .translate_links import check_js_plan
+            check_js_plan(self.root, self.original, self.sources)
+
     def inputs(self):
+        self.check_js_library()
         original = _identity(self.original, self.root)
         if self.port and "node_args" in self.port:
             from .translate_links import js_dependencies
@@ -405,6 +416,7 @@ class Session:
         fresh, seed = self._fresh_options(fresh, seed)
         saved = self._saved()
         extras = self._generate(saved, fresh, seed)
+        self.check_js_library()
         self.invalidate("verification started")
         new = not self.baseline.exists()
         baseline = self.record() if new else self._recording()
@@ -445,6 +457,9 @@ class Session:
             evidence["observations"].append(row)
         require(any(row["expected"]["exit"] == 0 for row in evidence["observations"]),
                 "all inputs exited with errors, include a successful observation")
+        if "operations" in self.port:
+            from .rust_project import count_calls
+            evidence["rust_calls"] = count_calls(self.port["operations"], evidence["observations"])
         if pairs:
             known = {key(row["input"]): row["expected"] for row in evidence["observations"]}
             evidence["benchmark"] = measure(self.sizes(), runners, self.execute, known, pairs=pairs,
@@ -490,6 +505,11 @@ class Session:
                     "observed calls differ from the plan")
 
         rows = data["observations"]
+        if "operations" in self.port:
+            from .rust_project import count_calls
+            require(data["rust_calls"] == count_calls(self.port["operations"], rows), "Rust coverage changed")
+        else:
+            require("rust_calls" not in data, "unexpected Rust coverage")
         extras = self._generate(saved, data["fresh"], data["seed"])
         corpus = self._corpus(baseline, saved, extras, "benchmark" in data)
         require(len(rows) == len(corpus), "observation set changed")

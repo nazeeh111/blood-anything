@@ -51,16 +51,72 @@ def recommendations(report):
     return "\n".join(lines)
 
 
-def _draft_choice(report, root, cmd):
+def _draft_choice(report, root, cmd, selection=None):
+    """Check measured entry points in rank order, without running or writing them."""
+    from .translate import _closure, _lower_modules
+
     files, nodes = report["inventory"]["files"], report["nodes"]
+    if selection is None:
+        selection = {}
+    children = {}
+    for edge in report["edges"]:
+        if edge["caller"] != edge["callee"]:
+            children.setdefault(edge["caller"], set()).add(edge["callee"])
+    entries, names = {}, {}
     for choice in report["candidates"]:
         group = set(choice["members"])
-        internal = {e["callee"] for e in report["edges"]
-                    if e["caller"] in group and e["callee"] in group and e["caller"] != e["callee"]}
-        for name in sorted(group - internal or group):
-            node = nodes[name]
+        internal = {child for parent in group for child in children.get(parent, set()) & group}
+        for ident in sorted(group - internal or group):
+            node = nodes[ident]
             if node["file"] in files and node["name"].isidentifier():
-                return node["file"], node["name"]
+                entries[node["file"], node["name"], node.get("line")] = None
+                names.setdefault(node["file"], set()).add(node["name"])
+    if report["candidates"]:
+        # Lower each entry file with its own dependency closure once. A helper
+        # emitted for a blocked caller is not itself a successful entry point.
+        graph = {p: f["local"] for p, f in files.items()}
+        checked, declined = {}, []
+        skipped = 0
+        diagnostic = chosen = None
+        for path, name, line in entries:
+            if path not in checked:
+                paths = [within(root, p) for p in sorted(_closure([path], graph))]
+                # Explicit selection would force an export for an inaccessible
+                # JS helper. Node can replay only the module's original exports.
+                wanted = set() if files[path].get("language") in {"JavaScript", "TypeScript"} else names[path]
+                try:
+                    records, _ = _lower_modules(paths, root, wanted, entry_file=path, track_bodies=False)
+                except Problem as exc:
+                    checked[path] = ({}, str(exc))
+                else:
+                    record = next(rec for rec in records if rec["path"] == path)
+                    checked[path] = ({fn["name"]: fn for fn in record["functions"]}, record.get("error"))
+            rows, error = checked[path]
+            row = rows.get(name)
+            if row is not None and (line is None or row["line"] == line):
+                if row.get("exported"):
+                    chosen = path, name
+                    break
+                if row["status"] == "blocked":
+                    diagnostic = diagnostic or (path, name)
+                error = row.get("reason", "not exported by the original module")
+            skipped += 1
+            if len(declined) < 3:
+                reason = error or "no matching top-level function at the measured line"
+                declined.append(dict(source=path, function=name, reason=reason.partition("\n")[0][:160]))
+        if declined:
+            selection.update(declined=declined, declined_count=skipped)
+            first = declined[0]
+            report["notes"].append(f"Skipped {skipped} measured {'entry' if skipped == 1 else 'entries'}. "
+                                   f"{first['source']}:{first['function']} · {first['reason']}")
+        if chosen:
+            selection["function"] = chosen[1]
+            return chosen
+        # Keep a diagnostic draft for a real refusal. Never substitute an
+        # unmeasured function, even one with the same name on a different line.
+        report["notes"].append("No ranked entry could be translated. Keep the original.")
+        return diagnostic or (None, None)
+
     # Short workloads may have no sampled frames. Report this fallback explicitly.
     for arg in cmd[1:]:
         if arg.startswith("-") or len(arg) >= 1024:
@@ -107,6 +163,7 @@ def draft_hot_module(report, root, work, cmd):
     out = work / "draft"
     files = report["inventory"]["files"]
     kept = out.exists() or out.is_symlink()
+    selection = {}
     try:
         if kept:
             require(not out.is_symlink() and not (out / "translation.json").is_symlink(),
@@ -119,7 +176,7 @@ def draft_hot_module(report, root, work, cmd):
             report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
         else:
             app = _entry_script(root, cmd, files)
-            path, name = (app, None) if app else _draft_choice(report, root, cmd)
+            path, name = (app, None) if app else _draft_choice(report, root, cmd, selection)
             if not path:
                 return
             deps = _closure([path], {p: f["local"] for p, f in files.items()})
@@ -131,7 +188,7 @@ def draft_hot_module(report, root, work, cmd):
                                  entry_file=path if len(selected) > 1 else None)
         draft = dict(source=path, directory=str(out.relative_to(root)), kept=kept,
                      emitted=result["emitted"], blocked=result["blocked"], exports=result["exports"],
-                     kind=result.get("kind", "library"), status=result["status"])
+                     kind=result.get("kind", "library"), status=result["status"], **selection)
     except (Problem, OSError, ValueError, TypeError, IndexError, KeyError, RecursionError) as exc:
         report["notes"].append(f"Could not use {STATE}/draft: {exc}")
         return
@@ -141,7 +198,8 @@ def draft_hot_module(report, root, work, cmd):
     report["draft"] = draft
     if draft["emitted"]:
         if not kept:
-            report["notes"].append(f"Wrote {draft['emitted']} unverified Blood function(s) from {path} "
+            origin = f"{path}:{draft['function']}" if "function" in draft else path
+            report["notes"].append(f"Wrote {draft['emitted']} unverified Blood function(s) from {origin} "
                                    f"to {STATE}/draft/port. Original stays active.")
         if draft["kind"] == "library":
             report["notes"].append("Verification imports source modules. Guard top-level work and output first.")
@@ -278,7 +336,7 @@ def go(args, cmd):
         report["draft"]["workload"] = True
     save(work / "profile.json", report)
     atomic(work / "TASK.md", task(report, report["plan"]).encode())
-    if existing and not args.profile_only and port and (
+    if existing and not args.profile_only and not getattr(args, 'defer_verify', False) and port and (
             port.get("kind") == "command" or
             (within(root, port["dir"]) / "package.blood").is_file()):
         report["evidence"] = session.verify(pairs=args.pairs)

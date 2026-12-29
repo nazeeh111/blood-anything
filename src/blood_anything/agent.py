@@ -83,7 +83,7 @@ def _translation(data, out):
 
 def _evidence(data):
     rows = data["observations"]
-    count = len(rows)
+    count = data.get("rust_calls", len(rows))
     if data.get("batch_key") == "inputs":
         count = sum(len(row["input"]["inputs"]) for row in rows)
     view = dict(status=data["status"], targets=data["targets"], verified_samples=count)
@@ -131,6 +131,40 @@ def response(args, data, code):
                 report["next"] = _command("status", out)
         if name == "verify" and args.draft:
             report["next"] = _command("status", args.draft)
+    elif name == "export" or name == "audit" and getattr(args, "export", None):
+        for field in ("status", "directory", "kind", "target", "platform", "manifest_sha256", "verified_samples"):
+            report[field] = data[field]
+        if name == "export":
+            report["next"] = _command("audit", "--sha256", data["manifest_sha256"], "--export", data["directory"])
+        report["scope_note"] = "Artifact integrity only. The saved verification was sampled."
+    elif name == "sync":
+        for field, value in data.items():
+            if field == "verify":
+                if value:
+                    report["next"] = {"argv": value if "--agent" in value else [*value, "--agent"],
+                                      "runs_code": True}
+            elif isinstance(value, list):
+                report[field] = [_short(item) for item in value[:5]]
+                if len(value) > 5:
+                    report["more_" + field] = len(value) - 5
+            elif field not in report:
+                report[field] = value
+    elif name == "mutate":
+        for field in ("status", "targets", "verified_samples", "control", "available", "tested",
+                      "detected", "survived", "inconclusive"):
+            report[field] = data[field]
+        failed = [row for row in data["mutants"] if row["status"] != "detected"]
+        report["issues"] = [{k: v for k, v in row.items() if k not in ("issues", "witnesses")}
+                            | {"causes": row["issues"][:1]} for row in failed[:5]]
+        report["more_issues"] = max(0, len(failed) - 5)
+    elif name == "prove":
+        report.update(status=data["status"], scope=data["scope"], domain=data["domain"])
+        functions = sorted(data.get("functions", []), key=lambda row: row["status"] != data["status"])
+        report["functions"] = [{k: r[k] for k in ("name", "status", "reason", "counterexample") if k in r}
+                               for r in functions[:5]]
+        report["more_functions"] = max(0, len(functions) - 5)
+        if data.get("reason"):
+            report["reason"] = _short(data["reason"])
     elif name == "status":
         report.update({k: v for k, v in data.items() if k not in report})
         for field in ("plans", "evidence"):
@@ -155,6 +189,22 @@ def response(args, data, code):
     elif name == "translate" or name == "verify" and args.draft:
         out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
         report.update(_translation(data, None if "code" in data else out))
+    elif (name == "go" and getattr(args, "accelerate", False)
+          or name == "audit" and getattr(args, "acceleration", None)):
+        # Keep application arguments, stdin and raw per-run observations local.
+        for field in ("status", "plan", "draft", "kind", "samples", "calls", "pairs", "speedup",
+                      "interval", "threshold", "launcher", "benchmark"):
+            if field in data:
+                report[field] = data[field]
+        if data.get("reason"):
+            report["reason"] = _short(data["reason"].splitlines()[0])
+        if "workloads" in data:
+            report["workloads"] = [{k: row[k] for k in ("label", "status", "speedup", "interval", "launcher")}
+                                   for row in data["workloads"][:8]]
+            report["prepared"] = data["prepared"]
+            report["more_workloads"] = max(0, len(data["workloads"]) - 8)
+        if name == "go" and data.get("benchmark"):
+            report["next"] = _command("audit", "--acceleration", data["benchmark"])
     elif name in {"go", "profile"}:
         report["status"] = "profiled"
         report["method"] = data["method"]

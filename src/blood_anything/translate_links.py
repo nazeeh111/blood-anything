@@ -1,11 +1,12 @@
 """Link explicit source imports using only files selected for translation."""
 from __future__ import annotations
 
+import os
+import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
-import posixpath
 
-from .core import Problem, digest, file_hash, require
+from .core import Problem, digest, file_hash, load, require, within
 from .translate_js import _chunks, _items
 from .translate_rust import _INERT, _NARROW
 from .translate_tokens import ASSIGN, Cursor, lex
@@ -295,7 +296,7 @@ def _local_js(base, path):
     return current
 
 
-def js_dependencies(base: Path, source: Path, records: list[dict]) -> dict[Path, str]:
+def js_dependencies(base: Path, source: Path, records: list[dict], *, absent=None) -> dict[Path, str]:
     """Hash the explicit Node module closure, including the nearest local package scope."""
     base, source = base.absolute(), source.absolute()
     known = {base / record["path"]: record["sha256"] for record in records}
@@ -323,6 +324,8 @@ def js_dependencies(base: Path, source: Path, records: list[dict]) -> dict[Path,
                         require(package not in known or seen[package] == known[package],
                                 f"package.json changed since translation: {package}")
                     break
+                if absent is not None:
+                    absent.add(package)
                 if folder == base:
                     break
             for name in _requests(path, data.decode("utf-8-sig")):
@@ -331,3 +334,48 @@ def js_dependencies(base: Path, source: Path, records: list[dict]) -> dict[Path,
         raise Problem(f"cannot verify dependencies of {path}: {exc}") from exc
     del seen[source]
     return dict(sorted(seen.items()))
+
+
+def check_js_draft(base, report):
+    """A nearer package.json can change resolution without touching a saved file."""
+    files = report["files"]
+    for rec in files:
+        if "node_args" in report:
+            expected = report["dependencies"]
+        elif "plan" in rec and rec.get("language") in {"javascript", "typescript"}:
+            expected = rec.get("dependencies", {})
+        else:
+            continue
+        deps = js_dependencies(base, base / rec["path"], files)
+        require({p.relative_to(base).as_posix(): h for p, h in deps.items()} == expected,
+                "stale draft, original imports changed")
+        if "node_args" in report:
+            break
+
+
+def check_js_plan(root, command, sources):
+    """Validate the generated Node caller before recording, even without a baseline."""
+    if (len(command) < 4 or command[2] != "original" or Path(command[1]).name != "call.mjs"
+            or not Path(command[1]).parent.name.startswith("caller")):
+        return
+    name = str(Path(command[1]).with_name("spec.json"))
+    require(name in sources, "missing tracked Node spec")
+    path = within(root, name)
+    spec = load(path)
+    here = path.parent
+    expected = {spec["source"]: spec["source_sha256"], **spec.get("imports", {})}
+    require({os.path.relpath(here / p, root) for p in expected} == set(command[3:]),
+            "stale Node caller, source or imports differ from the plan")
+    for p, sha in expected.items():
+        file = here / p
+        require(not file.is_symlink() and file.is_file() and file_hash(file) == sha,
+                f"stale Node caller, original or import changed: {file.name}")
+    if "absent_packages" in spec:
+        for name in spec["absent_packages"]:
+            package = here / name
+            require(package.name == "package.json" and not package.is_symlink() and not package.exists(),
+                    "stale Node caller, package.json changed")
+    elif (root / "translation.json").is_file():
+        # Older generated specs did not record missing package scopes.
+        report = load(root / "translation.json")
+        check_js_draft((root / report["source_root"]).resolve(), report)

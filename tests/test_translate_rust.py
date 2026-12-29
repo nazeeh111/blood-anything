@@ -1,8 +1,8 @@
 """Source-to-AST checks for the Rust translation subset."""
-from pathlib import Path
 import ast
 import sys
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -107,8 +107,23 @@ return x_3""")
             fn g(n:i32) -> Option<i32> { Some(n) }
         """, "lib.rs")
         self.assertIn("shadowed Rust variant Some", bad.reason)
-        self.assertBody(scalar, "return n")
+        # A wildcard can introduce user-defined type aliases as well as variants.
+        self.assertIn("may shadow i32", scalar.reason)
         self.assertBody(good, "return __variant_Some(n)")
+
+    def test_forward_and_nested_type_aliases_cannot_change_word_width(self):
+        early, sibling, hidden = parse("""
+            fn one(x:i64)->i64{x.wrapping_add(1)}
+            type i64 = i8;
+            fn other(x:u64)->u64{x}
+            mod nested {
+                use super::custom as u64;
+                pub fn inc(n:u64)->u64{n.wrapping_add(1)}
+            }
+        """, "lib.rs")
+        self.assertIn("shadow i64", early.reason)
+        self.assertFalse(sibling.reason)
+        self.assertIn("shadow u64", hidden.reason)
 
     def test_mutable_counters_and_range_endpoints(self):
         fn = self.one("""pub fn count(mut end: i32) -> i32 {
@@ -533,7 +548,7 @@ return n + 1""")
 
     def test_reject_invalid_bindings_and_unsupported_operations(self):
         for body in ("let n = x; n += 2; n", "if x > 0 { let n = x; } n",
-                     "break; x", "x.wrapping_add(2)", "let value = x; value(x)",
+                     "break; x", "x.checked_add(2)", "let value = x; value(x)",
                      "x as bool", "let n = x; n; x"):
             with self.subTest(body=body):
                 fn, = parse(f"fn bad(x: i32) -> i32 {{ {body} }}", "lib.rs")

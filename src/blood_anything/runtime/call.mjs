@@ -1,6 +1,6 @@
 // Run one batch against the recorded JS/TS module or the chosen Blood bridge.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -33,6 +33,7 @@ function scalar(kind, value) {
   if (kind === "f64" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)
     return value;
   if (Number.isSafeInteger(value) && !Object.is(value, -0)) {
+    if (kind === "u8" && value >= 0 && value <= 255) return value;
     if (kind === "i32" && (value | 0) === value) return value;
     if (kind === "u32" && (value >>> 0) === value) return value;
     if (kind === "i64" || (kind === "u64" && value >= 0)) return value;
@@ -95,6 +96,9 @@ async function bind(name, fn) {
   for (const [file, hash] of Object.entries(spec.imports || {}))
     if (createHash("sha256").update(readFileSync(resolve(here, file))).digest("hex") !== hash)
       throw Error("original import changed, translate again");
+  for (const file of spec.absent_packages ?? [])
+    if (lstatSync(resolve(here, file), {throwIfNoEntry: false}))
+      throw Error("package.json changed, translate again");
   const module = await import(pathToFileURL(source));
   const origin = fn.origin || name;
   if (Object.hasOwn(module, origin)) return module[origin];

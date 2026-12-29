@@ -15,7 +15,7 @@ if (createHash("sha256").update(bytes).digest("hex") !== sha256)
   throw Error("Blood artifact differs from build manifest");
 const path = process.env.BA_WITNESS;
 const receipt = path ? {id: sha256, detail: Boolean(process.env.BA_DETAIL), calls: 0, traps: 0, marshal_ns: 0, invoke_ns: 0} : null;
-if (path) process.on("exit", () => writeFileSync(path, JSON.stringify(receipt)));
+if (path) process.on("exit", () => writeFileSync(path, JSON.stringify(receipt), {flag: "wx", mode: 0o600}));
 function openNative() {
   const addon = "addon.node";
   if (createHash("sha256").update(read(addon)).digest("hex") !== abi.artifacts[addon])

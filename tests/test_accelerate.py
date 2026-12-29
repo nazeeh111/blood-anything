@@ -1,0 +1,161 @@
+"""Exercise the public gate, real launch processes, input pinning, and evidence checks."""
+from contextlib import chdir
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from blood_anything.accelerate import (_check_timings, _guard, _present, accelerate,
+                                       describe_acceleration)
+from blood_anything.bench import measure
+from blood_anything.command import go
+from blood_anything.core import STATE, Problem, key, open_seal, save, seal
+from blood_anything.session import Session
+
+
+class Acceleration(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory(prefix="ba launcher ' "))
+        self.root = Path(folder).resolve()
+        self.enterContext(chdir(self.root))
+        self.script = self.root / "work' load.py"
+        self.script.write_text("def work(): return 123\nprint(work())\n")
+        self.cmd = ["python3", self.script.name]
+        self.launcher = self.root / "run"
+
+    def guard(self, args=(), stdin=None, target=None):
+        cmd = [*self.cmd, *args]
+        source = _guard(self.root, cmd, {self.script}, {self.root / "package.json"},
+                        stdin, target or ["/bin/echo", *args], {})
+        self.launcher.write_bytes(source)
+        self.launcher.chmod(0o700)
+
+    def run_launcher(self, *args, stdin=b"", code=0):
+        run = subprocess.run([self.launcher, *args], input=stdin, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, code, run.stderr)
+        return run
+
+    def test_args_are_literal_and_unmeasured_workloads_fail_closed(self):
+        args = ["", "two words", "$(touch surprise)", "'quoted'", "a\nb", "β"]
+        self.guard(args)
+        self.assertEqual(self.run_launcher(*args).stdout, (" ".join(args) + "\n").encode())
+        self.assertFalse(Path("surprise").exists())
+        self.assertIn(b"unmeasured", self.run_launcher(*args[:-1], code=125).stderr)
+        self.assertIn(b"unmeasured", self.run_launcher(*args, stdin=b"x", code=125).stderr)
+        self.assertIn(b"unmeasured", self.run_launcher("extra", *args[1:], code=125).stderr)
+
+    def test_bytes_are_checked_and_replayed_exactly(self):
+        data = b"\0\xff\n\r"
+        path = Path("input file")
+        path.write_bytes(data)
+        self.guard(stdin=str(path), target=["/bin/cat"])
+        self.assertEqual(self.run_launcher(stdin=data).stdout, data)
+        self.assertIn(b"unmeasured", self.run_launcher(stdin=data[:-1], code=125).stderr)
+        path.write_bytes(b"new input")
+        self.assertIn(b"stale", self.run_launcher(stdin=b"new input", code=125).stderr)
+
+    def test_stale_sources_or_new_package_scopes_block_before_launch(self):
+        self.guard()
+        package = Path("package.json")
+        package.write_text("{}")
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+        package.unlink()
+        moved = self.script.rename("saved.py")
+        self.script.symlink_to(moved)
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+        self.script.unlink()
+        moved.rename(self.script)
+        self.script.write_text("def work(): return 789\nprint(work())\n")
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+        self.assertEqual(subprocess.check_output(self.cmd), b"789\n")
+
+    def test_bad_options_abort_before_running(self):
+        for options in ({"pairs": 0}, {"pairs": True}, {"pairs": 201}, {"threshold": .99},
+                        {"threshold": float("nan")}, {"threshold": True}):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                accelerate(self.cmd, **options)
+        self.assertFalse(Path(STATE).exists())
+
+    def test_custom_plan_does_not_run_or_get_rewritten(self):
+        self.script.write_text("open('unexpected', 'w').close()\n")
+        path = Path("blood-anything.json")
+        save(path, {"version": 1, "original": self.cmd})
+        original = path.read_bytes()
+        with self.assertRaisesRegex(Problem, "generated"):
+            accelerate(self.cmd)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(Path("unexpected").exists())
+        self.assertFalse(Path(STATE).exists())
+
+    def test_original_kept_for_unsupported_workload(self):
+        command = ["/bin/echo", "private-workload-argument"]
+        result = accelerate(command, plain=True)
+        self.assertEqual(result["status"], "kept")
+        self.assertIsNone(result["launcher"])
+        self.assertIn("Keep", describe_acceleration(result))
+        self.assertFalse(list(Path(STATE).glob("run-*")))
+        response = subprocess.check_output([ROOT / "bin/blood-anything", "go", "--accelerate",
+                                            "--agent", "--plain", "--", *command])
+        self.assertEqual(json.loads(response)["status"], "kept")
+        self.assertNotIn(command[1].encode(), response)
+
+    def test_edited_port_and_stale_recording_stop_before_profile(self):
+        args = SimpleNamespace(cases=None, stdin=None, timeout=15, kernel=4, boundary_us=1.0,
+                               plain=True, profile_only=False, pairs=0)
+        go(args, self.cmd)
+        session = Session(self.root)
+        session.record()
+        path = session.work / "draft/port/port.blood"
+        initial = path.read_bytes()
+        profile = (session.work / "profile.json").read_bytes()
+        path.write_bytes(initial + b"// my edit\n")
+        with self.assertRaisesRegex(Problem, "edited"):
+            accelerate(self.cmd, plain=True)
+        self.assertTrue(path.read_bytes().endswith(b"// my edit\n"))
+        path.write_bytes(initial)
+        first = session.work / "first.json"
+        record = open_seal(first)
+        seal(first, {**record, "input": "different"})
+        with self.assertRaisesRegex(Problem, "stale"):
+            accelerate(self.cmd, plain=True)
+        seal(first, record)
+        self.script.write_text("open('unexpected', 'w').close()\n")
+        with self.assertRaisesRegex(Problem, "stale"):
+            accelerate(self.cmd, plain=True)
+        self.assertFalse(Path("unexpected").exists())
+        self.assertEqual((session.work / "profile.json").read_bytes(), profile)
+
+    def test_unchanged_output_required_for_every_real_timing(self):
+        self.guard(target=["/bin/cat"])
+        session = Session(self.root, {"version": 1, "original": ["/bin/cat"], "cases": [""]})
+        expected = session.execute(None, "")[0]
+        data = {"observations": [{"input": "", "expected": expected}]}
+        benchmark = measure(session.sizes(), {"native": ([str(self.launcher)], {}, None)},
+                            session.execute, {key(""): expected}, pairs=1)
+        bucket = _check_timings(session, data, benchmark, 1.1, None, None)
+        self.assertEqual(bucket["decision"], "inconclusive")
+        record = dict(command=self.cmd, evidence=key(data), threshold=1.1, samples=1,
+                      kind="app", calls=None, stdin=None)
+        info = _present(self.root, self.root / "benchmark", session.latest, record, bucket)
+        self.assertEqual(info["status"], "kept")
+        self.assertIsNone(info["launch"])
+        self.assertIn("--pairs 11", describe_acceleration(info))
+        with self.assertRaisesRegex(Problem, "missed"):
+            _check_timings(session, data, benchmark, 1.1, "required-receipt", 1)
+        bucket["raw"][0]["candidate"]["observed"] = "tampered"
+        with self.assertRaisesRegex(Problem, "differ"):
+            _check_timings(session, data, benchmark, 1.1, None, None)
+        self.guard(target=["/bin/echo", "wrong"])
+        with self.assertRaisesRegex(Problem, "warmup"):
+            measure(session.sizes(), {"native": ([str(self.launcher)], {}, None)},
+                    session.execute, {key(""): expected}, pairs=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

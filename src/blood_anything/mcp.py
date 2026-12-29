@@ -5,15 +5,14 @@ import sys
 
 from . import __version__
 from .core import Problem, parse, wire
-from .snippet import LANGUAGES, snippet
+from .engine import read_frame, translate
+from .snippet import LANGUAGES
 
 _MODERN = "2026-07-28"
 _LEGACY = "2025-11-25"
 _PREFIX = "io.modelcontextprotocol/"
 _INFO = {"name": "blood-anything", "version": __version__}
 _CAPABILITIES = {"tools": {}}
-# Allow a 64 KiB source even with JSON's six-byte ASCII character escapes.
-_FRAME = 512 * 1024
 _TOOL = {
     "name": "translate_source",
     "title": "Translate source to Blood",
@@ -60,18 +59,15 @@ def _error(code, message, **data):
 
 
 def _call(args):
-    # Reject additional properties before calling Python. No paths or execution flags.
+    # Modern requests can belong to different clients. Never share a result cache here.
     try:
-        if set(args) - _TOOL["inputSchema"]["properties"].keys() or not {"source", "language"} <= args.keys():
-            raise Problem("Supply source and language. Only functions, app and examples are optional.")
-        if "examples" in args and args["examples"] is None:
-            raise Problem("examples must be a nonempty list of call batches")
-        report = snippet(**args)
+        report, encoded = translate(args)
         failed = not report["emitted"] or bool(report["missing"])
     except Problem as exc:
-        report = {"status": "blocked", "reason": str(exc)}
+        report = {"status": "blocked", "reason": str(exc)[:512]}
+        encoded = wire(report)
         failed = True
-    return {"content": [{"type": "text", "text": wire(report).decode()}],
+    return {"content": [{"type": "text", "text": encoded.decode()}],
             "structuredContent": report, "isError": failed}
 
 
@@ -121,40 +117,38 @@ def _request(method, params, initialized):
     return {"result": result}
 
 
+def _handle(line, initialized):
+    """Keep client payloads scoped to this request, even while waiting for stdin."""
+    if not line:
+        return None, _error(-32600, "Message exceeds 512 KiB. Send a smaller snippet."), initialized
+    try:
+        req = parse(line.decode("utf-8"), "JSON-RPC")
+    except (Problem, UnicodeError):
+        return None, _error(-32700, "Expected one UTF-8 JSON object per line"), initialized
+    if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
+            or not isinstance(req.get("method"), str)
+            or "id" in req and type(req["id"]) not in (int, str)):
+        return None, _error(-32600, "Invalid JSON-RPC request"), initialized
+    if "id" not in req:
+        return None, None, initialized  # Never run a tool or reply to a notification.
+    ident, params = req["id"], req.get("params", {})
+    if not isinstance(params, dict):
+        return ident, _error(-32602, "params must be an object"), initialized
+    try:
+        reply = _request(req["method"], params, initialized)
+    except Exception:  # A parser fault must not disclose local paths or poison the next request.
+        reply = _error(-32603, "Translation failed internally. Reduce the snippet and retry.")
+    return ident, reply, initialized or (req["method"] == "initialize" and "result" in reply)
+
+
 def serve() -> int:
     """Process one bounded JSON-RPC message per line until the client closes stdin."""
     initialized = False
     incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer
-    while line := incoming.readline(_FRAME + 1):
-        ident = None
-        if len(line) > _FRAME:
-            while line and not line.endswith(b"\n"):
-                line = incoming.readline(_FRAME)
-            reply = _error(-32600, "Message exceeds 512 KiB. Send a smaller snippet.")
-        else:
-            try:
-                req = parse(line.decode("utf-8"), "JSON-RPC")
-            except (Problem, UnicodeError):
-                reply = _error(-32700, "Expected one UTF-8 JSON object per line")
-            else:
-                if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
-                        or not isinstance(req.get("method"), str)
-                        or "id" in req and type(req["id"]) not in (int, str)):
-                    reply = _error(-32600, "Invalid JSON-RPC request")
-                elif "id" not in req:
-                    continue  # Never run a tool or reply to a notification.
-                else:
-                    ident, params = req["id"], req.get("params", {})
-                    if not isinstance(params, dict):
-                        reply = _error(-32602, "params must be an object")
-                    else:
-                        try:
-                            reply = _request(req["method"], params, initialized)
-                        except Exception:
-                            # A parser fault must not disclose local paths or poison the next request.
-                            reply = _error(-32603, "Translation failed internally. Reduce the snippet and retry.")
-                        if req["method"] == "initialize" and "result" in reply:
-                            initialized = True
-        outgoing.write(wire({"jsonrpc": "2.0", "id": ident, **reply}) + b"\n")
-        outgoing.flush()
+    while (line := read_frame(incoming)) is not None:
+        ident, reply, initialized = _handle(line, initialized)
+        if reply is not None:
+            outgoing.write(wire({"jsonrpc": "2.0", "id": ident, **reply}) + b"\n")
+            outgoing.flush()
+        del line, ident, reply
     return 0

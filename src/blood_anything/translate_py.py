@@ -13,6 +13,7 @@ import tokenize
 
 from .core import Problem, digest, require
 from .translation import Function
+from .translate_text import text_call
 from .translate_types import resolve_results
 
 
@@ -20,6 +21,8 @@ _TYPES = {"int": "i32", "float": "f64", "bool": "bool", "bytes": "bytes", "str":
           "i32": "i32", "u32": "u32", "i64": "i64", "u64": "u64", "f64": "f64"}
 _BUILTINS = {"abs", "min", "max", "len", "range", "int", "float", "bool"}
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_TEXT_METHODS = {"startswith": "__text_starts", "endswith": "__text_ends",
+                 "find": "__text_find", "count": "__text_count"}
 
 
 def _annotation(node):
@@ -288,13 +291,38 @@ class _Body(ast.NodeTransformer):
             return node
         return self.visit(node)
 
+    def _text(self, node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            require(not any(0xD800 <= ord(c) <= 0xDFFF for c in node.value),
+                    f"line {node.lineno}: string literals require Unicode scalars")
+            return True
+        return isinstance(node, ast.Name) and self.params.get(node.id) == "str"
+
     def visit_Compare(self, node):
+        # Only whole strings use the byte-slice operations. Indexed characters
+        # and loop variables still compare as individual Unicode scalars.
+        if (len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.In, ast.NotIn))
+                and self._text(node.left) and self._text(node.comparators[0])):
+            op, left, right = node.ops[0], node.left, node.comparators[0]
+            if isinstance(op, (ast.In, ast.NotIn)):
+                call = text_call("__text_includes", right, left)
+            else:
+                call = text_call("__text_equal", left, right)
+            return ast.UnaryOp(ast.Not(), call) if isinstance(op, (ast.NotEq, ast.NotIn)) else call
         node.left = self._character_or_value(node.left)
         node.ops = [self.visit(op) for op in node.ops]
         node.comparators = [self._character_or_value(arg) for arg in node.comparators]
         return node
 
     def visit_Call(self, node):
+        match node:
+            case ast.Call(ast.Attribute(data, method), args, keywords) if method in _TEXT_METHODS and self._text(data):
+                require(len(args) == 1 and not keywords and self._text(args[0]),
+                        f"str.{method} expects one str parameter or string literal")
+                return text_call(_TEXT_METHODS[method], data, args[0])
+            case ast.Call(ast.Name("len"), [ast.Call(ast.Attribute(data, "split"), [], [])], []) if self._text(data):
+                self._builtin(node)
+                return text_call("__text_words", data)
         require(isinstance(node.func, ast.Name) and not node.keywords,
                 "use direct helper calls with positional arguments")
         name = node.func.id

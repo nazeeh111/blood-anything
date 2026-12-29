@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 from .bindings import SCALARS
-from .core import Problem, digest, file_hash, mkdir, require
+from .core import LIMIT, Problem, digest, executable, file_hash, key, mkdir, require
 from .process import checked
 from .translate_tokens import lex
 from .translate_tagged import TAGGED
@@ -124,7 +124,8 @@ def _units(source: bytes, language: str, functions: dict[str, dict], *, edition=
         require(symbol not in seen, f"duplicate oracle symbol {symbol}")
         seen.add(symbol)
         require((result in SCALARS or language == "rust" and result in TAGGED.values())
-                and all(t in SCALARS or t in sequences for t in params),
+                and all(t in SCALARS or t in sequences or language == "rust" and t == "u8"
+                        for t in params),
                 f"unsupported native signature for {name!r}")
         if language == "rust":
             wrappers.append(_rust(symbol, origin, params, result, edition))
@@ -188,7 +189,31 @@ def _root(config, directory, files, source):
     return root
 
 
-def crate_sources(base: Path, source: Path, records: list[dict]) -> dict[Path, str] | None:
+class _Workspace(dict):
+    """Keep the exact source map used by callers, plus a transient rustc build order."""
+
+    def __init__(self, base, order):
+        super().__init__()
+        self.order = tuple(order)
+        for crate in self.order:
+            require(crate.root.is_relative_to(base) and crate.manifest == crate.root / "Cargo.toml"
+                    and crate.manifest in crate.files and crate.lib in crate.files,
+                    "missing Cargo package manifest or crate root")
+            for path, sha in crate.files.items():
+                require(path.is_relative_to(base) and self.get(path, sha) == sha,
+                        f"conflicting Rust workspace input {path}")
+                self[path] = sha
+
+    def check_build_scripts(self):
+        # build.rs can appear without changing a single manifest or selected module.
+        for crate in self.order:
+            build = crate.root / "build.rs"
+            if build.exists() or build.is_symlink():
+                config = _config(_rust_snapshot(crate.manifest, self[crate.manifest]))
+                require(config["package"].get("build") is False, "Cargo build scripts are unsupported")
+
+
+def crate_sources(base: Path, source: Path, records: list[dict], *, graph=None) -> dict[Path, str] | None:
     """Select the nearest package from the already-discovered Rust sources only."""
     base, source = base.absolute(), source.absolute()
     manifest = _manifest(source, base)
@@ -207,12 +232,35 @@ def crate_sources(base: Path, source: Path, records: list[dict]) -> dict[Path, s
     root = _root(config, folder, files, source)
     if root not in files or not source.is_relative_to(root.parent):
         return None  # A loose source file, example or separate integration test.
+    lib = config.get("lib", {})
+    build = folder / "build.rs"
+    if (any(config.get(k) for k in ("dependencies", "build-dependencies", "build_dependencies", "target",
+                                   "patch", "replace"))
+            or config.get("package", {}).get("build") or lib.get("proc-macro") or lib.get("proc_macro")
+            or lib.get("crate-type") or build.exists() or build.is_symlink()):
+        if graph is None:
+            from .cargo_graph import cargo_graph
+            graph = cargo_graph(base, records)
+        package = _Workspace(base, graph.order(source))
+        require(package.order and package.order[-1].lib == root and package.get(manifest) == digest(data)
+                and all(package.get(path) == sha for path, sha in files.items()),
+                "Cargo dependency graph changed or does not cover the requested crate")
+        return package
     files[manifest] = digest(data)
     if config.get("package", {}).get("edition") == {"workspace": True} and "workspace" not in config:
         workspace = _manifest(folder, base)
         require(workspace, "inherited Rust edition requires the workspace Cargo.toml")
         files[workspace] = file_hash(workspace)
     return files
+
+
+def _rust_snapshot(path, sha):
+    require(".." not in path.parts and not any(p.lower().startswith(".env") for p in path.parts)
+            and not path.is_symlink() and path.resolve() == path and path.is_file(),
+            f"invalid Rust package input {path}")
+    data = path.read_bytes()
+    require(digest(data) == sha, f"{path} changed since translation")
+    return data
 
 
 def _crate_units(source, hashes, functions):
@@ -225,10 +273,7 @@ def _crate_units(source, hashes, functions):
     for path, sha in hashes.items():
         require(path in manifests or path.suffix == ".rs" and path.is_relative_to(directory),
                 f"unexpected Rust package input {path}")
-        require(".." not in path.parts and not path.is_symlink() and path.resolve() == path,
-                f"invalid Rust package input {path}")
-        snapshots[path] = path.read_bytes()
-        require(digest(snapshots[path]) == sha, f"{path} changed since translation")
+        snapshots[path] = _rust_snapshot(path, sha)
     config = _config(snapshots[manifests[-1]])
     root = _root(config, directory, hashes, source)
     require(root in hashes, f"missing Rust crate root {root}")
@@ -243,6 +288,93 @@ def _crate_units(source, hashes, functions):
     units = {p.relative_to(directory).as_posix(): data for p, data in snapshots.items()
              if p.suffix == ".rs"}
     return units, root.relative_to(directory).as_posix(), edition
+
+
+def _workspace_units(source, package, functions):
+    """Prepare all inputs before compiling. Only the selected crate gets C entry points."""
+    require(source in package.order[-1].files and
+            package == {p: sha for c in package.order for p, sha in c.files.items()},
+            "unexpected Rust workspace input")
+    package.check_build_scripts()
+    units, jobs, built = {}, [], {}
+    for path, sha in package.items():
+        if path.name == "Cargo.toml":
+            _rust_snapshot(path, sha)
+    for i, crate in enumerate(package.order):
+        require(re.fullmatch(_NAME, crate.name) and crate.root not in built,
+                "invalid or repeated Rust crate")
+        final = i == len(package.order) - 1
+        directory = Path(f"crate-{i}")
+        for path, sha in crate.files.items():
+            if path.name == "Cargo.toml":
+                continue
+            require(path.suffix == ".rs" and path.is_relative_to(crate.root),
+                    f"unexpected Rust crate input {path}")
+            data = _rust_snapshot(path, sha)
+            _local_rust(path, data)
+            if final and path == source:
+                data = _units(data, "rust", functions, edition=crate.edition)["caller.rs"]
+            units[(directory / path.relative_to(crate.root)).as_posix()] = data
+        entry = (directory / crate.lib.relative_to(crate.root)).as_posix()
+        require(entry in units, "missing Rust crate root")
+        kind = "cdylib" if final else "rlib"
+        cmd = ["rustc", f"--edition={crate.edition}", "--crate-name", crate.name,
+               f"--crate-type={kind}", "-C", "opt-level=3", "-C", "overflow-checks=yes",
+               "-C", f"metadata=ba{i}", "-L", "dependency=deps"]
+        for alias, dep in sorted(crate.deps.items()):
+            require(dep in built and re.fullmatch(_NAME, alias) and alias not in {"core", "std"},
+                    f"unresolved or shadowing Cargo dependency {alias}")
+            cmd.extend(["--extern", f"{alias}={built[dep]}"])
+        cmd.append(entry)
+        if not final:
+            built[crate.root] = f"deps/lib{crate.name}-{i}.rlib"
+            cmd.extend(["-o", built[crate.root]])
+        jobs.append(cmd)
+    return units, jobs
+
+
+def _local_rust(path, data):
+    """A path-only oracle cannot account for additional compile-time inputs."""
+    macros = {"include", "include_bytes", "include_str", "env", "option_env"}
+    tokens = lex(data.decode("utf-8-sig"), "rust")
+    for i, (token, following) in enumerate(zip(tokens, tokens[1:])):
+        macro = token.text in macros and following.text in {"!", "as"}
+        attribute = token.text == "path" and following.text == "=" and i and tokens[i - 1].text in {"[", ",", "#"}
+        if macro or attribute:
+            raise Problem(f"{path.name}:{token.line}: untracked Rust compile-time input {token.text}")
+
+
+def _rust_compiler(work):
+    # rustup proxies may select a different toolchain without changing their own bytes.
+    rustc = executable(["rustc"], work)
+    return [str(rustc), file_hash(rustc), checked(["rustc", "--version", "--verbose"], work)]
+
+
+def _dependencies(work, package, commands, cache):
+    """Reuse only exact rlibs within this verification. Never cache the oracle itself."""
+    (work / "deps").mkdir()
+    compiler = _rust_compiler(work) if cache is not None and commands else None
+    used = sum(len(data) for _, data in cache.values()) if cache is not None else 0
+    inputs, saved = {}, {}
+    for crate, command in zip(package.order[:-1], commands, strict=True):
+        target = work / command[-1]
+        if cache is not None:
+            fingerprint = key([compiler, command, {str(p): sha for p, sha in crate.files.items()},
+                               {alias: inputs[root] for alias, root in crate.deps.items()}])
+            inputs[crate.root] = fingerprint
+            if fingerprint in cache:
+                sha, data = cache[fingerprint]
+                require(digest(data) == sha, "cached Rust dependency changed")
+                with target.open("xb") as handle:
+                    handle.write(data)
+                continue
+        checked(command, work, timeout=1800)
+        require(target.is_file() and not target.is_symlink(), "rustc produced no dependency library")
+        if cache is not None and len(cache) + len(saved) < 256 and target.stat().st_size <= LIMIT - used:
+            data = target.read_bytes()
+            saved[fingerprint] = digest(data), data
+            used += len(data)
+    return saved
 
 
 def _header_hashes(depfile: Path, entry: str) -> dict[Path, str]:
@@ -284,15 +416,20 @@ def _header_hashes(depfile: Path, entry: str) -> dict[Path, str]:
 
 def compile_oracle(source: Path, out: Path, language: str, functions: dict[str, dict], *,
                    rust_crate: dict[Path, str] | None = None,
+                   rust_cache: dict[str, tuple[str, bytes]] | None = None,
                    dependencies: dict[Path, str] | None = None) -> Path:
     """Build from one snapshot. Publish only a complete library, without replacement."""
     require(dependencies is None or isinstance(dependencies, dict) and not dependencies,
             "expected an empty dependency map")
     headers = {}
+    jobs, saved = [], {}
     if rust_crate is not None:
         require(language == "rust", "crate inputs require a Rust source")
         hashes = rust_crate
-        units, entry, edition = _crate_units(source.absolute(), hashes, functions)
+        if isinstance(hashes, _Workspace):
+            units, jobs = _workspace_units(source.absolute(), hashes, functions)
+        else:
+            units, entry, edition = _crate_units(source.absolute(), hashes, functions)
     else:
         require(not any(p.lower().startswith(".env") for p in (*source.parts, *source.resolve().parts)),
                 "refusing a private .env source")
@@ -315,6 +452,9 @@ def compile_oracle(source: Path, out: Path, language: str, functions: dict[str, 
         if language == "go":
             cmd = ["go", "build", "-trimpath", "-buildmode=c-shared", "-o", library.name,
                    "source.go", "caller.go"]
+        elif jobs:
+            saved = _dependencies(work, hashes, jobs[:-1], rust_cache)
+            cmd = [*jobs[-1], "-o", library.name]
         elif language == "rust":
             cmd = ["rustc", f"--edition={edition}", "--crate-type=cdylib", "-C", "opt-level=3",
                    "-C", "overflow-checks=yes", "./" + entry, "-o", library.name]
@@ -342,12 +482,17 @@ def compile_oracle(source: Path, out: Path, language: str, functions: dict[str, 
             require(_header_hashes(work / "after.d", entry) == headers,
                     "C/C++ header dependencies changed during compilation")
             headers.pop(source.resolve(), None)
+        if isinstance(hashes, _Workspace):
+            hashes.check_build_scripts()
         for path, sha in hashes.items():
-            require(file_hash(path) == sha, f"original changed during compilation: {path}")
+            require((rust_crate is None or path.absolute() == path.resolve()) and file_hash(path) == sha,
+                    f"original changed during compilation: {path}")
         try:
             os.link(built, library)
         except FileExistsError as exc:
             raise Problem(f"{library} already exists, kept its contents") from exc
+    if rust_cache is not None:
+        rust_cache.update(saved)
     if dependencies is not None:
         dependencies.update(headers)
     return library

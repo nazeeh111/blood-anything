@@ -8,7 +8,7 @@ from .core import IGNORE, Problem, require
 
 
 _LANGUAGES = {
-    ".py": "python", ".rb": "ruby", ".go": "go", ".rs": "rust",
+    ".py": "python", ".rb": "ruby", ".go": "go", ".rs": "rust", ".bash": "bash", ".sh": "bash",
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
     ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
     ".c": "c", ".h": "c",

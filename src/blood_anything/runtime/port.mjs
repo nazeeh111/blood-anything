@@ -1,7 +1,7 @@
 // Load a trusted JS/TS translation in Node 24. Restart after editing modules.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -178,6 +178,9 @@ export async function loadPort(plan, {mode = "original", target = "native", repo
   }
   checked(source, spec.source_sha256);
   for (const [file, hash] of imports) checked(resolve(here, file), hash);
+  for (const file of spec.absent_packages ?? [])
+    if (lstatSync(resolve(here, file), {throwIfNoEntry: false}))
+      throw Error("package.json changed, translate again");
   const mod = mode === "blood" ? null : await import(pathToFileURL(source));
   const api = Object.create(null);
   for (const [name, fn] of Object.entries(spec.functions)) {

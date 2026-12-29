@@ -9,7 +9,7 @@ from textwrap import indent
 from .core import Problem, require
 from .translation import Function, Value
 from .translate_vectors import vector_statement
-from .translate_text import TEXT_PREDICATES, text_predicate
+from .translate_text import TEXT_RESULTS, text_operation
 from .translate_tagged import TAGGED, rust_call
 
 INT = {"i32", "u32", "i64", "u64"}
@@ -137,7 +137,9 @@ class Emitter:
                 self.prelude.append(f"let {var} = {arg}")
             params.append(f"{arg}: {TYPES[kind]}")
             self.env[name] = Value(var, kind)
-            if kind == "str":
+            if self.lang == "rust" and getattr(fn, "rust_narrow", {}).get(name) == "u8":
+                self.prelude.append(f"assert({var} <= 255u32)")
+            elif kind == "str":
                 self.prelude += [f"// {var} contains Python code points in UTF-32LE.",
                                  f"assert({var}.len() % 4 == 0)"]
             elif kind == "utf16":
@@ -174,8 +176,8 @@ class Emitter:
             return self.common([node.body, node.orelse])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             name = node.func.id
-            if getattr(node.func, "builtin", False) and name in TEXT_PREDICATES:
-                return "bool"
+            if getattr(node.func, "builtin", False) and name in TEXT_RESULTS:
+                return TEXT_RESULTS[name]
             if name in self.symbols and not getattr(node.func, "builtin", False):
                 return self.symbols[name].result
             if name in SCALAR:
@@ -347,7 +349,7 @@ class Emitter:
         return test
 
     def wrap(self, kind):
-        return kind in INT and (self.lang == "go" or (self.lang in C and kind.startswith("u")))
+        return kind in INT and (self.lang in {"go", "bash"} or (self.lang in C and kind.startswith("u")))
 
     def binary(self, node, expected):
         op = type(node.op)
@@ -358,13 +360,15 @@ class Emitter:
         if op is ast.Div and self.lang in DYNAMIC:
             kind = "f64"
         require(kind in NUMBER, f"expected numbers for {BINARY[op]}")
+        wrapping = self.lang == "rust" and getattr(node, "rust_wrapping", False)
+        require(not wrapping or kind in INT, "Rust wrapping arithmetic requires integers")
         if kind == "f64":
             require(op in (ast.Add, ast.Sub, ast.Mult, ast.Div), "expected integer operands")
         # Python promotes comparison results to integers when adding.
         a, b = (convert(self.expr(n), kind).code
                 if self.lang == "python" and op is ast.Add and self.hint(n) == "bool"
                 else self.expr(n, kind).code for n in (node.left, node.right))
-        if self.wrap(kind) and op in WRAPPING:
+        if (self.wrap(kind) or wrapping) and op in WRAPPING:
             return Value(f"({a}).wrapping_{WRAPPING[op]}({b})", kind)
         if kind in ("i32", "i64") and op in (ast.Div, ast.Mod, ast.FloorDiv):
             return self.division(node, a, b, kind)
@@ -381,14 +385,14 @@ class Emitter:
             x, y = (convert(Value(v, kind), "i64").code for v in (x, y))
             return convert(Value(f"std.i64.{method}({x}, {y})", "i64"), kind).code
 
-        # Blood traps on signed MIN / -1 and MIN % -1. Go wraps the quotient.
+        # Blood traps on signed MIN / -1 and MIN % -1. Go and Bash wrap the quotient.
         # Keep i32 floor division checked even though the std operation is i64.
-        guard = (self.lang == "go" or (kind == "i32" and op is ast.FloorDiv)
+        guard = (self.wrap(kind) or (kind == "i32" and op is ast.FloorDiv)
                  or (kind == "i64" and floor and op is ast.Mod))
         if not guard or literal_int(node.right) not in (None, -1):
             return Value(normal(a, b), kind)
         x, y = self.fresh("dividend"), self.fresh("divisor")
-        special = f"{x}.wrapping_neg()" if self.lang == "go" else f"-{x}"
+        special = f"{x}.wrapping_neg()" if self.wrap(kind) else f"-{x}"
         if op is ast.Mod:
             special = f"0{kind}"
         body = block([f"let {x} = {a}", f"let {y} = {b}",
@@ -413,6 +417,14 @@ class Emitter:
         if self.lang in ("javascript", "typescript"):
             require(kind == "i32", "JavaScript shifts require a signed 32-bit operand")
             count = f"({count} & 31)"
+        if self.lang == "rust" and steps is None and int(right.kind[1:]) > width:
+            # Rust checks the full count. Narrowing first would accept e.g. 2**32.
+            x, y = self.fresh("word"), self.fresh("shift")
+            count = convert(Value(y, right.kind), kind).code
+            guard = f"{y} < {width}" if right.kind.startswith("u") else f"{y} >= 0 && {y} < {width}"
+            body = block([f"let {x} = {left.code}", f"let {y} = {right.code}",
+                          f"assert({guard})", f"{x} {op} {count}"])
+            return Value(f"({body})", kind)
         if self.lang == "go":
             # Shifting beyond the width is defined in Go. Check before narrowing.
             x, y = self.fresh("word"), self.fresh("shift")
@@ -431,8 +443,8 @@ class Emitter:
         require(builtin or name not in self.env, f"local {name!r} shadows a function")
         if builtin and self.lang == "rust" and name.startswith("__variant_"):
             return rust_call(self, name.removeprefix("__variant_"), args)
-        if builtin and name in TEXT_PREDICATES:
-            return text_predicate(self, name, args)
+        if builtin and name in TEXT_RESULTS:
+            return text_operation(self, name, args)
         if name in self.symbols and not builtin:
             callee = self.symbols[name]
             require(not callee.reason, f"cannot call {name!r}: {callee.reason}")

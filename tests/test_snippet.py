@@ -13,6 +13,7 @@ from blood_anything.snippet import LANGUAGES, MAX_SOURCE_BYTES, snippet
 SOURCES = {
     "python": "def square(x: int) -> int: return x * x",
     "ruby": "def square(x); x * x; end",
+    "bash": 'square() { echo "$(($1 * $1))"; }',
     "javascript": "export function square(x) { return x * x; }",
     "typescript": "export function square(x: number): number { return x * x; }",
     "rust": "pub fn square(x: i32) -> i32 { x * x }",

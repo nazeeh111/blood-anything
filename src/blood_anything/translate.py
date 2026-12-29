@@ -22,7 +22,7 @@ from .translate_tagged import TAGGED, wrapper
 from .translate_tree import discover, language
 
 _PARSERS = {"python": "py", "ruby": "ruby", "rust": "rust", "javascript": "js", "typescript": "js",
-            "go": "go", "c": "c", "cpp": "c"}
+            "go": "go", "c": "c", "cpp": "c", "bash": "bash"}
 _JS = {"javascript", "typescript"}
 _NATIVE = {"rust", "c", "cpp", "go"}
 
@@ -38,15 +38,15 @@ def _closure(roots, graph):
     return selected
 
 
-def _read_modules(paths, base, hints=None, node_entry=None):
+def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None):
     """Read each source exactly once. The resolved graph never imports user code."""
     sources, records = {}, {}
     for path in paths:
         rel = path.relative_to(base).as_posix()
-        raw = path.read_bytes()
+        raw = path.read_bytes() if inline is None else inline
         records[rel] = dict(path=rel, language=language(path), sha256=digest(raw), functions=[])
         try:
-            sources[rel] = raw.decode("utf-8" if language(path) == "python" else "utf-8-sig")
+            sources[rel] = raw.decode("utf-8" if language(path) in ("python", "bash") else "utf-8-sig")
         except UnicodeError as exc:
             records[rel]["error"] = str(exc)
     if node_entry:
@@ -61,6 +61,11 @@ def _read_modules(paths, base, hints=None, node_entry=None):
     if len(sources) > 1:
         from .translate_links import resolve
         links = resolve(sources)
+        if inline is None and any(r["language"] == "rust" for r in records.values()):
+            from .cargo_graph import cargo_graph
+            graph = cargo_graph(base, list(records.values()))
+            for rel, reason in graph.link(sources, links).items():
+                records[rel]["error"] = reason
         from .translate_py import sibling_links
         for rel, text in sources.items():
             if rel.endswith(".py") and (siblings := sibling_links(rel, text, sources)):
@@ -83,6 +88,8 @@ def _read_modules(paths, base, hints=None, node_entry=None):
     parsed = {rel: [] for rel in records}
     types = {}
     for rel in order:
+        if "error" in records[rel]:
+            continue
         kind = records[rel]["language"]
         parser = import_module(".translate_" + _PARSERS[kind], __package__)
         kwargs = {}
@@ -108,15 +115,24 @@ def _read_modules(paths, base, hints=None, node_entry=None):
     return records, parsed, links
 
 
-def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=False):
+def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=False, inline=None,
+                   track_bodies=True, primary=None):
     """Select a transitive set of real bodies. Never leave unresolved stubs."""
-    records, parsed, links = _read_modules(paths, base, hints, entry_file if node else None)
+    records, parsed, links = _read_modules(paths, base, hints, entry_file if node else None, inline=inline)
+    return _emit_modules(records, parsed, links, wanted, entry_file, hints,
+                         track_bodies=track_bodies, primary=primary)
+
+
+def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *,
+                  track_bodies=True, primary=None):
     defs, bindings, tags, output_names = {}, {}, {}, {}
     counts = Counter()
     for rel, items in parsed.items():
         stem = re.sub("[^a-zA-Z0-9_]", "_", Path(rel).stem)[:42]
-        tag = tags[rel] = "m_" + stem + "_" + key(rel)[:10]
-        prefix = "port_" if len(paths) == 1 else tag + "_"
+        # Sync keeps the original ABI even when a directory grows or shrinks.
+        default = len(records) == 1 if primary is None else rel == primary
+        tags[rel] = "port" if default else "m_" + stem + "_" + key(rel)[:10]
+        prefix = tags[rel] + "_"
         table = bindings[rel] = dict(links.get(rel, {}))
         for fn in items:
             ref = (rel, fn.name)
@@ -183,8 +199,11 @@ def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=Fal
             row.update(status="emitted", symbol=symbol, exported=export, calls=calls)
             definition = rendered[ref]
             if export:
+                # Sample and validate the Rust source domain even if Blood
+                # exposes a wider scalar through its foreign-function ABI.
+                narrow = getattr(fn, "rust_narrow", {})
                 exports[fn.name] = dict(symbol=symbol, origin=fn.origin or fn.name,
-                                        params=[t for _, t in fn.params], result=fn.result)
+                                        params=[narrow.get(n, t) for n, t in fn.params], result=fn.result)
                 if hints and fn.name in hints:
                     row.update(params=exports[fn.name]["params"], result=fn.result)
                 if fn.result in TAGGED:
@@ -196,49 +215,102 @@ def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=Fal
                     definition = f'@export("{symbol}")\n' + definition
             location = rel.encode("unicode_escape").decode("ascii")
             code.append(f"// {location}:{fn.line}\n{definition}")
+            if track_bodies:
+                row["generated_sha256"] = digest(definition.encode())
         if code:
-            record["output"] = "port.blood" if len(paths) == 1 else tags[rel] + ".blood"
+            record["output"] = tags[rel] + ".blood"
             units.append((record, code, exports))
     return list(records.values()), units
 
 
-def _write_package(port, units):
-    mkdir(port)
+def _library_files(units):
     symbols = [spec["symbol"] for _, _, table in units for spec in table.values()]
     symbols_text = ", ".join(f'"{s}"' for s in symbols)
     ffi = f", ffi: Ffi {{ symbols: [{symbols_text}] }}" if symbols else ""
     package = 'Package { name: "translated", caps: []' + ffi + ' }\n'
-    atomic(port / "package.blood", package.encode(), new=True)
+    files = {"package.blood": package}
     for record, code, _ in units:
         if code:
-            atomic(port / record["output"], ("\n\n".join(code) + "\n").encode(), new=True)
+            files[record["output"]] = "\n\n".join(code) + "\n"
+    return files
 
 
-def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None, custom=None, pending=None):
+def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None,
+          custom=None, pending=None, primary=None):
     """Generate a manifest and package. Do not run the input or any compiler."""
+    out = out.parent.resolve() / out.name
     require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
+    selection = dict(file=None if source.is_dir() else source.name,
+                     paths=list(map(str, paths)) if paths is not None else None,
+                     languages=sorted(languages) if languages is not None else None)
     if paths is None:
-        paths = discover(source, languages=languages, exclude=out)
+        paths = discover(source, languages=selection["languages"], exclude=out)
     else:
-        paths = [within(source, p) for p in paths]
+        paths = [within(source, p) for p in selection["paths"]]
     require(paths, "no supported source files found")
     base = source if source.is_dir() else source.parent
     base = base.resolve()
+    units, summary, files = _render(source, paths, base, functions, app, entry_file, custom, primary=primary)
+    if primary is not None:
+        selection["primary"] = primary
+    summary.update(source_root=os.path.relpath(base, out), selection=selection)
+    if pending:
+        summary["sampling"] = pending
+        if files:
+            summary["pending"] = pending
+    out.mkdir(parents=True, mode=0o700)
+    if files:
+        package = mkdir(out / "port")
+        for name, text in files.items():
+            atomic(package / name, text.encode(), new=True)
+        summary["sources"] = blood_sources(package)
+    from .sync import generation_key
+    summary["generator"] = generation_key(summary, base)
+    save(out / "translation.json", summary, new=True)
+    return base, units, summary
+
+
+def lower_snippet(filename, data, *, functions=(), app=False, custom=None):
+    """Render a single virtual source. No working directory or import resolution."""
+    source = Path(filename)
+    units, summary, files = _render(source, [source], source.parent, functions, app, None, custom, inline=data)
+    if files:
+        summary["sources"] = {name: digest(text.encode()) for name, text in files.items()}
+    return units, summary, files
+
+
+def _render(source, paths, base, functions, app, entry_file, custom, *, inline=None, primary=None):
+    """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
     node = False
+    if not app and source.suffix == ".rs" and len(paths) == 1 and source.name == paths[0].name:
+        raw = source.read_bytes() if inline is None else inline
+        if re.search(rb"\b(struct|impl|enum)\b|&\s*\[\s*i64\s*\]|(?:Result|Option)\s*<\s*i64", raw):
+            from .rust_project import render
+            if project := render(source, raw, wanted, custom, inline=inline is not None):
+                return project
     hints = {} if app else input_hints(custom, defer_width=True)
     if app:
-        require(not wanted and source.is_file() and language(source) in {"python", *_JS},
+        require(not wanted and (inline is not None or source.is_file()) and language(source) in {"python", *_JS},
                 "--app expects one Python, JavaScript or TypeScript file and no --function filter")
-        original = source.read_bytes()
+        original = source.read_bytes() if inline is None else inline
         node = language(source) in _JS
         if node:
-            from .translate_links import js_dependencies
             from .translate_js_app import ENTRY
             require(source.suffix in (".mjs", ".js", ".mts", ".ts"), "use an ES module as the command entry")
             entry_file = source.name
-            dependencies = js_dependencies(base, base / source.name, [])
-            paths += [path for path in dependencies if path.name != "package.json"]
+            if inline is not None:
+                from .translate_links import _requests
+                try:
+                    dependency = next(_requests(source, inline.decode("utf-8-sig")), None)
+                except Problem:
+                    raise Problem("inline commands require a self-contained ES module") from None
+                require(dependency is None, "inline commands require a self-contained ES module")
+                dependencies = {}
+            else:
+                from .translate_links import js_dependencies
+                dependencies = js_dependencies(base, base / source.name, [])
+                paths += [path for path in dependencies if path.name != "package.json"]
             wanted = {ENTRY}
         else:
             from .translate_app import parse_app
@@ -246,7 +318,8 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
             wanted = {entry}
             if "str" in params:
                 hints = {entry: params}
-    records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node)
+    records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
+                                    inline=inline, track_bodies=inline is None, primary=primary)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),
@@ -260,11 +333,9 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
     errors = sum("error" in rec for rec in records)
     partial = bool(errors or missing or generated < len(rows))
     summary = dict(version=1, status="emitted" if generated else "blocked", files=records,
-                   source_root=os.path.relpath(base, out), selected=sorted(wanted),
+                   selected=sorted(wanted),
                    emitted=generated, blocked=len(rows) - generated, unreadable=errors,
                    missing=missing, exports=sum(len(t) for _, _, t in units), partial=partial)
-    if pending and generated:
-        summary["pending"] = pending
     if hints:
         summary["hints"] = hints
     if entry_file is not None:
@@ -279,35 +350,38 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
                       for f in rec["functions"] if "reason" in f), "application needs an unsupported function"))
         entry, = wanted
         spec = units[0][2][entry]
-        summary.update(kind="app", entry=entry, arity=len(spec["params"]), exports=0)
+        summary.update(kind="app", entry=entry, arity=len(spec["params"]), app_result=spec["result"], exports=0)
         if node:
             from .translate_argv import main_function
             summary["node_args"] = spec["params"]
         else:
             from .translate_app import main_function
         main = main_function(spec["symbol"], spec["params"], spec["result"])
-    out.mkdir(parents=True, mode=0o700)
+    files = {}
     if generated:
         if app:
-            package = mkdir(out / "port")
-            atomic(package / "package.blood", b'Package { name: "translated" }\n', new=True)
+            files["package.blood"] = 'Package { name: "translated" }\n'
             for rec, code, table in units:
                 bodies = [re.sub(r'(?m)^@export\("[a-zA-Z0-9_]+"\)\n', '', body) for body in code]
                 if entry in table:
-                    bodies.append(main)
-                atomic(package / rec["output"], ("\n\n".join(bodies)+"\n").encode(), new=True)
+                    # The generated main shares the final source marker. Sync must
+                    # keep that whole span together, including any local edits.
+                    bodies[-1] += "\n\n" + main
+                if inline is None:
+                    emitted = (fn for fn in rec["functions"] if fn["status"] == "emitted")
+                    for fn, block in zip(emitted, bodies, strict=True):
+                        fn["generated_sha256"] = digest(block.split("\n", 1)[1].encode())
+                files[rec["output"]] = "\n\n".join(bodies) + "\n"
             for row in rows:
                 row["entry"] = bool(row.get("exported"))
                 row["exported"] = False
         else:
-            _write_package(out / "port", units)
-        summary["sources"] = blood_sources(out / "port")
-    save(out / "translation.json", summary, new=True)
-    return base, units, summary
+            files = _library_files(units)
+    return units, summary, files
 
 
 def _manifest(base, out, record, exports, *, label, target, custom, count, seed, low, high,
-              node, records):
+              node, records, rust_cache=None, graph=None):
     from .translate_oracle import compile_oracle, crate_sources
 
     original = base / record["path"]
@@ -318,15 +392,18 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
     require(file_hash(original) == record["sha256"], "original changed since translation")
     linked = {}
     if kind in _NATIVE:
-        crate = crate_sources(base, original, records) if kind == "rust" else None
+        crate = crate_sources(base, original, records, graph=graph) if kind == "rust" else None
         if crate:
             record["crate"] = {str(file.relative_to(base)): sha for file, sha in crate.items()}
             spec["crate"] = {os.path.relpath(file, here): sha for file, sha in crate.items()}
-        library = compile_oracle(original, here, kind, exports, rust_crate=crate, dependencies=linked)
+        extra = {"rust_cache": rust_cache} if crate and rust_cache is not None else {}
+        library = compile_oracle(original, here, kind, exports, rust_crate=crate, dependencies=linked, **extra)
         spec.update(library=library.name, library_sha256=file_hash(library))
     elif kind in _JS:
         from .translate_links import js_dependencies
-        linked = js_dependencies(base, original, records)
+        absent = set()
+        linked = js_dependencies(base, original, records, absent=absent)
+        spec["absent_packages"] = [os.path.relpath(p, here) for p in sorted(absent)]
     elif kind == "python":
         from .translate_py import dependencies
         linked = dependencies(original, {base / r["path"]: r["sha256"] for r in records})
@@ -399,6 +476,9 @@ def _check_rows(units, batches):
 
 def _prepare(base, out, units, report, *, target, custom, count, seed, low, high):
     """Configure every selected module before running any comparisons."""
+    if report.get("kind") == "module":
+        from .rust_project import prepare
+        return prepare(base, out, units, target, custom, count, seed, low, high)
     if report.get("kind") == "app":
         require(target != "wasm", "choose native or both for applications")
         rec = report["files"][0]
@@ -445,12 +525,17 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
     js = any(rec["language"] in _JS for rec, _ in selected)
     if js:
         atomic(out / "port.mjs", (ROOT / "runtime" / "port.mjs").read_bytes(), new=True)
+    graph, rust_cache = None, None
+    if sum(r["language"] == "rust" for r, _ in selected) > 1:
+        from .cargo_graph import cargo_graph
+        graph = cargo_graph(base, report["files"])
+        rust_cache = {}
     for rec, exports in selected:
         tag = "caller" if len(selected) == 1 else "caller_" + key(rec["path"])[:12]
         batch = None if custom is None else [b for b in custom if b["function"] in exports]
         _manifest(base, out, rec, exports, label=tag, target=target, custom=batch,
                   count=count, seed=seed, low=low, high=high, node=js and target != "wasm",
-                  records=report["files"])
+                  records=report["files"], rust_cache=rust_cache, graph=graph)
 
 
 def _draft_sources(out, report):
@@ -464,11 +549,11 @@ def _draft_sources(out, report):
                 and src.is_file() and file_hash(src) == rec["sha256"],
                 f"stale draft, original changed: {rec['path']}")
         paths.append(src)
-    if "node_args" in report:
-        from .translate_links import js_dependencies
-        deps = js_dependencies(base, paths[0], report["files"])
-        require({p.relative_to(base).as_posix(): h for p, h in deps.items()} == report["dependencies"],
-                "stale draft, original imports changed")
+    from .translate_links import check_js_draft
+    check_js_draft(base, report)
+    if "generator" in report:
+        from .sync import check_cargo_inputs
+        check_cargo_inputs(base, report)
     return base, paths
 
 
@@ -484,13 +569,20 @@ def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
     shared = None
     report.update(status="incomplete", verified_samples=0, verified_exports=0, generated_samples=0)
     for rec in selected:
+        if report.get("kind") == "module":
+            from .rust_project import check_oracle
+            check_oracle(out, rec)
         session = Session.from_path(within(out, rec["plan"]))
         evidence = session.verify(compiler=compiler, shared=shared, budget=budget, fresh=fresh, seed=seed)
         if shared is None:
             shared = (out / evidence["directory"], evidence["build"])
         rec["evidence"] = str(session.latest.relative_to(out))
         observations = evidence["observations"]
-        if app:
+        if report.get("kind") == "module":
+            from .rust_project import coverage
+            rec["verified_samples"] = coverage(rec, observations)
+            report["verified_exports"] += sum(bool(f.get("exported")) for f in rec["functions"])
+        elif app:
             rec["verified_samples"] = len(observations)
         else:
             exports = {r["name"] for r in rec["functions"] if r.get("exported")}
@@ -567,6 +659,22 @@ def _batches(inputs):
     return [parse(line, "batch") for line in inputs.read_bytes().splitlines() if line.strip()]
 
 
+def _sampling(out, target, inputs, count, seed, low, high):
+    # Keep requested options for suggestions only, never the compiler or case contents.
+    pending = {"target": target} if target != "native" else {}
+    if inputs is not None:
+        pending["cases"] = os.path.relpath(inputs.absolute(), out)
+    else:
+        from .runtime.call import SAFE
+        require(1 <= count <= 10000, "sample count must be 1..10000")
+        require(-SAFE <= low <= high <= SAFE, "sample bounds must be ordered JSON-safe integers")
+        for name, value, default in (("count", count, 32), ("min", low, -16),
+                                     ("max", high, 16), ("seed", seed, 42)):
+            if value != default:
+                pending[name] = value
+    return pending
+
+
 def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, low=None, high=None,
                  compiler="blood", budget=40, fresh=None):
     """Prepare and verify an existing translation without regenerating any Blood files."""
@@ -581,7 +689,7 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     base, paths = _draft_sources(out, report)
     if fresh:
         require(1 <= fresh <= 10000, "fresh sample count must be 1..10000")
-        require(report.get("kind") != "app" and inputs is None,
+        require(report.get("kind") not in ("app", "module") and inputs is None,
                 "--fresh requires a library with generated inputs, not custom cases or an application")
     if any("plan" in r for r in report["files"]):
         require(all(v is None for v in (inputs, count, low, high)) and (seed is None or fresh),
@@ -607,8 +715,19 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     require(isinstance(hints, dict) and all(isinstance(t, list) and all(isinstance(k, str) for k in t)
                                             for t in hints.values()), "invalid translation hints")
     node = report.get("kind") == "app" and language(paths[0]) in _JS
-    records, units = _lower_modules(paths, base, set(report.get("selected", [])),
-                                    report.get("entry_file"), hints, node=node)
+    if report.get("kind") == "module":
+        from .rust_project import render
+        require(len(paths) == 1 and paths[0].suffix == ".rs", "expected one standalone Rust module")
+        raw = paths[0].read_bytes()
+        project = render(paths[0], raw, set(report["selected"]), None, inline=False)
+        require(project is not None, "Rust module signature changed, review the draft")
+        units, rebuilt, _ = project
+        records = rebuilt["files"]
+    else:
+        records, units = _lower_modules(paths, base, set(report.get("selected", [])),
+                                        report.get("entry_file"), hints, node=node,
+                                        track_bodies="selection" in report,
+                                        primary=report.get("selection", {}).get("primary"))
     if node:
         from .translate_js_app import ENTRY
         require(report["entry_file"] == records[0]["path"] and report["entry"] == ENTRY
@@ -625,9 +744,12 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     else:
         require(records == report["files"], "translation metadata changed, review the draft")
         report["files"] = records
-    return _verify(base, out, units, report, target=target or "native", custom=_batches(inputs),
-                   count=32 if count is None else count, seed=42 if seed is None else seed,
-                   low=-16 if low is None else low, high=16 if high is None else high,
+    target = target or "native"
+    count, seed = 32 if count is None else count, 42 if seed is None else seed
+    low, high = -16 if low is None else low, 16 if high is None else high
+    report["sampling"] = _sampling(out, target, inputs, count, seed, low, high)
+    return _verify(base, out, units, report, target=target, custom=_batches(inputs),
+                   count=count, seed=seed, low=low, high=high,
                    compiler=compiler, budget=budget, fresh=fresh)
 
 
@@ -637,18 +759,7 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     require(not app or target != "wasm", "choose native or both for applications")
     require(verify or not app or inputs is None, "use --verify for --app with --cases")
     custom = _batches(inputs)
-    # Keep requested options for suggestions only, never the compiler or case contents.
-    pending = {"target": target} if target != "native" else {}
-    if inputs is not None:
-        pending["cases"] = os.path.relpath(inputs.absolute(), out)
-    else:
-        from .runtime.call import SAFE
-        require(1 <= count <= 10000, "sample count must be 1..10000")
-        require(-SAFE <= low <= high <= SAFE, "sample bounds must be ordered JSON-safe integers")
-        for name, value, default in (("count", count, 32), ("min", low, -16),
-                                     ("max", high, 16), ("seed", seed, 42)):
-            if value != default:
-                pending[name] = value
+    pending = _sampling(out, target, inputs, count, seed, low, high)
     base, units, report = lower(source, out, functions=functions, languages=languages,
                                 app=app, custom=custom, pending=pending)
     if not report["emitted"] or (not verify and not check):
@@ -677,8 +788,8 @@ def describe(report, out):
     if report["emitted"]:
         text.append(f"Blood   {out / 'port'}")
     if report["status"] == "sampled":
-        scope = ("the application" if report.get("kind") == "app"
-                 else f"{report['verified_exports']} exports")
+        label = "Rust operations" if report.get("kind") == "module" else "exports"
+        scope = "the application" if report.get("kind") == "app" else f"{report['verified_exports']} {label}"
         extra = f" including {report['generated_samples']} fresh rows" if report.get("generated_samples") else ""
         text.append(f"Matched {report['verified_samples']} inputs{extra} on {', '.join(report['targets'])} "
                     f"through {scope}. Sampled agreement only.")

@@ -28,7 +28,8 @@ _timing = _record and os.environ.get("BA_DETAIL")
 if _record:
     @atexit.register
     def _finish():
-        Path(_record).write_text(json.dumps(_receipt))
+        with Path(_record).open("x", encoding="ascii") as receipt:
+            json.dump(_receipt, receipt)
 
 
 def _scalar(kind, arg):

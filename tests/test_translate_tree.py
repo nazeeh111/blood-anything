@@ -25,7 +25,7 @@ class SourceTree(unittest.TestCase):
 
     def test_mixed_tree_and_filter(self):
         extensions = {
-            "python": "py", "ruby": "rb", "javascript": "js mjs cjs", "typescript": "ts mts cts",
+            "python": "py", "ruby": "rb", "bash": "sh bash", "javascript": "js mjs cjs", "typescript": "ts mts cts",
             "rust": "rs", "c": "c h", "cpp": "cc cpp cxx hh hpp hxx C H", "go": "go",
         }
         files = {self.write(f"{kind}/code.{ext}"): kind for kind, suffixes in extensions.items()

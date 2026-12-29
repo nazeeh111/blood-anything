@@ -5,13 +5,14 @@ import ast
 from typing import NamedTuple
 
 from .core import Problem
+from .translate_tagged import TESTS, error_message, tagged_return
 from .translate_tokens import ASSIGN, Cursor, Token, lex
 from .translation import Function
-from .translate_tagged import TESTS, error_message, tagged_return
-
 
 _NARROW = {"i8": (-128, 127), "u8": (0, 255), "i16": (-32768, 32767), "u16": (0, 65535)}
-_SCALARS = {"i32", "u32", "i64", "u64", "f64", "bool"}
+_INT = {"i32", "u32", "i64", "u64"}
+_SCALARS = _INT | {"f64", "bool"}
+_WRAPPING = {"wrapping_add": ast.Add, "wrapping_sub": ast.Sub, "wrapping_mul": ast.Mult}
 _VARIANTS = {"Some", "None", "Ok", "Err"}
 _INERT = {"allow", "warn", "deny", "forbid", "inline", "cold", "doc", "must_use", "deprecated"}
 _LIMITS = {**_NARROW, **{f"i{n}": (-(1 << (n - 1)), (1 << (n - 1)) - 1) for n in (32, 64)},
@@ -40,12 +41,14 @@ def _variant_bindings(item: _Item) -> set[str]:
 
 
 def parse(source: str, path: str) -> list[Function]:
+    from .rust_bindings import shadowed_types
     items = _items(Cursor(lex(source, "rust"), "rust"))
     # Rust allows forward references. Keep module paths distinct and decline
     # ambiguous or conditional definitions, even if one has a literal value.
     constants = {}
-    shadowed = {}
+    shadowed, aliases = {}, {}
     for item in items:
+        aliases.setdefault(item.module, set()).update(shadowed_types(item.header, item.body))
         shadowed.setdefault(item.module, set()).update(_variant_bindings(item))
         if item.header[0].text == "const" and item.header[1].text != "_":
             key = (*item.module, item.header[1].text)
@@ -64,8 +67,11 @@ def parse(source: str, path: str) -> list[Function]:
                 raise Problem(reason)
             if body is None:
                 raise Problem("Rust declaration has no function body")
+            hidden = aliases[module].intersection(t.text for t in header[2:] + body)
             parser = _Rust(body, module, constants, results, shadowed[module])
             fn = parser.function(name, line, header[2:])
+            if hidden:
+                raise Problem(f"Rust type binding may shadow {min(hidden)}")
         except RecursionError:
             fn = Function.blocked(name, line, "Rust function nesting is too deep")
         except Problem as exc:
@@ -74,10 +80,25 @@ def parse(source: str, path: str) -> list[Function]:
         if module:
             fn.origin = "::".join(names)
         functions.append(fn)
+    # Byte iteration variables have an i32 carrier in the common emitter.
+    # Widen them at a typed call boundary without changing byte expressions
+    # elsewhere (e.g. comparisons with a byte literal).
+    signatures = {fn.name: fn for fn in functions if getattr(fn, "rust_narrow", None)}
+    if signatures:
+        for fn in functions:
+            for call in ast.walk(ast.Module(fn.body, [])):
+                if not isinstance(call, ast.Call) or getattr(call.func, "builtin", False):
+                    continue
+                callee = signatures.get(call.func.id)
+                if callee:
+                    for i, ((name, kind), value) in enumerate(zip(callee.params, call.args)):
+                        if name in callee.rust_narrow and getattr(value, "rust_byte", False):
+                            call.args[i] = _call(kind, value)
     narrow = {fn.name for fn in functions if fn.result in _NARROW}
     if narrow:
         for fn in functions:
             if fn.result in _NARROW:
+                fn.rust_narrow_result = fn.result
                 fn.result = fn.result[0] + "32"
             # Widening a result is lossless. Using the widened value for
             # narrow arithmetic (e.g. !byte()) could change its meaning.
@@ -138,7 +159,9 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
                 c.take()
         header = c.tokens[start:c.i]
         body = None if c.accept(";") else c.group()
-        if kind in {"fn", "const", "struct", "static"}:
+        if kind in {"mod", "trait"} and len(header) >= 2:
+            result.append(_Item(module, header, body, visible and public, reason))
+        if kind in {"fn", "const", "struct", "static", "type", "union", "enum"}:
             # Keep the declared name available for shadow checks even when
             # the item itself cannot be translated.
             if kind == "static" and len(header) > 1 and header[1].text == "mut":
@@ -172,7 +195,7 @@ def _byte_literal(c: Cursor) -> int:
     if len(text) == 1 and " " <= text <= "~" and text not in {"'", "\\"}:
         return ord(text)
     if len(text) == 4 and text.startswith("\\x") and all(t in "0123456789abcdefABCDEF" for t in text[2:]):
-        return int(text[2:], 16)
+        return int(text[-2:], 16)
     raise c.error("invalid Rust byte literal")
 
 
@@ -284,14 +307,17 @@ class _Rust(Cursor):
             sig.take(">")
         sig.take("(")
         params = []
+        narrow = {}
         while sig.peek() != ")":
             mutable = sig.accept("mut")
             local = sig.identifier()
             if local in self.used or local == "_":
                 raise sig.error("expected a distinct named Rust parameter")
             sig.take(":")
-            kind = _type(sig)
-            params.append((local, kind))
+            kind = sig.take() if sig.peek() == "u8" else _type(sig)
+            if kind == "u8":
+                narrow[local] = kind
+            params.append((local, "u32" if kind == "u8" else kind))
             self.types[self._bind(local, mutable)] = kind
             if not sig.accept(","):
                 break
@@ -311,6 +337,11 @@ class _Rust(Cursor):
         # Byte reads widen to i32 in the emitter. A comparison still works,
         # but e.g. !byte must remain an eight-bit operation.
         for node in ast.walk(ast.Module(body, [])):
+            # Rust implements arithmetic for shared integer references, but
+            # passing one as a value or casting it requires an explicit '*'.
+            if not isinstance(node, (ast.BinOp, ast.UnaryOp)) and any(
+                    getattr(child, "rust_ref", False) for child in ast.iter_child_nodes(node)):
+                raise self.error("dereference the Rust filter item before using it as a value")
             # Comparisons and &, |, ^ on bytes give the same answer at either width.
             if isinstance(node, ast.Compare) or (isinstance(node, ast.BinOp)
                     and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor))):
@@ -325,10 +356,17 @@ class _Rust(Cursor):
         if result in _NARROW:
             for node in ast.walk(ast.Module(body, [])):
                 if isinstance(node, ast.Return):
-                    _check_narrow(node.value, result)
+                    if result == "u8" and isinstance(node.value, ast.Name) and self._kind(node.value) == "u8":
+                        if node.value.id not in narrow:
+                            node.value = _call("u32", node.value)
+                    else:
+                        _check_narrow(node.value, result)
         if any(n.kind for n in self.narrow_literals):
             raise self.error("use narrow literals in return values, byte comparisons or byte masks")
-        return Function(name, params, result, body, line)
+        fn = Function(name, params, result, body, line)
+        if narrow:
+            fn.rust_narrow = narrow
+        return fn
 
     def _fresh(self, stem: str) -> str:
         n = 1
@@ -518,6 +556,8 @@ class _Rust(Cursor):
                 raise self.error(f"cannot update immutable Rust binding {name!r}")
             if self.types.get(name) == "utf8":
                 raise self.error("string inputs are read-only")
+            if self.types.get(name) in _NARROW:
+                raise self.error("explicitly widen a narrow Rust binding before updating it")
             target = ast.Name(name, ast.Store())
             op = self.take()
             value = self._rhs(setup)
@@ -561,6 +601,8 @@ class _Rust(Cursor):
                 return "bytes"
             return self.types.get(node.id)
         if isinstance(node, ast.Constant):
+            if type(node.value) is float:
+                return "f64"
             return "bool" if type(node.value) is bool else node.kind
         if isinstance(node, (ast.Compare, ast.BoolOp)):
             return "bool"
@@ -686,18 +728,60 @@ class _Rust(Cursor):
         self.take(")")
         return value
 
+    def _starts_range(self) -> bool:
+        """Look through one pair of parentheses without consuming the bounds."""
+        probe = Cursor(self.tokens, "rust")
+        probe.i = self.i
+        tokens = probe.group("(", ")")
+        return probe.peek() == "." and any(t.text in {"..", "..="} for t in tokens)
+
     def _reduction(self) -> ast.expr:
-        """Fuse byte filters with a terminal reduction at the current statement."""
+        """Fuse a byte or integer range pipeline at its original statement."""
         setup = self.rhs_setup
-        source, refs = self._byte_iterator()
+        if self.accept("("):
+            start = self.expr()
+            if self.peek() not in {"..", "..="}:
+                raise self.error("expected a Rust range")
+            op = "range_inclusive" if self.take() == "..=" else "range"
+            end = self.expr()
+            self.take(")")
+            item_kind = self._kind(start) or self._kind(end) or "i32"
+            if item_kind not in _INT or self._kind(end) not in (None, item_kind):
+                raise self.error("Rust range requires matching full-width integer bounds")
+            source, refs = _call(op, start, end), 0
+        else:
+            name, refs = self._byte_iterator()
+            source, item_kind = ast.Name(name, ast.Load()), "u8"
         self.take(".")
-        item = self._fresh("item")
-        self.types[item] = "u8"
+        binding = item = self._fresh("item")
+        self.types[binding] = item_kind
         body = []
-        while self.peek() in {"copied", "cloned", "filter"}:
+        mapped = None
+        while self.peek() in {"copied", "cloned", "filter", "map"}:
             method = self.take()
             self.take("(")
-            if method == "filter":
+            if method == "map":
+                if not refs and self.peek() in _SCALARS | {"usize", "isize"}:
+                    item_kind = _type(self)
+                    self.take("::")
+                    self.take("from")
+                    self.take(")")
+                    value = _call(item_kind, ast.Name(item, ast.Load()))
+                else:
+                    value = self._closure(item, refs)
+                    item_kind = self._kind(value)
+                if item_kind not in _INT:
+                    raise self.error("Rust map requires a full-width integer result")
+                refs = 0
+                if self.peek(1) == "sum":
+                    mapped = value
+                else:
+                    # Evaluate each map once, including when a later filter
+                    # discards its value or uses the mapped item twice.
+                    item = self._fresh("mapped")
+                    self.types[item] = item_kind
+                    body.append(ast.Assign([ast.Name(item, ast.Store())], value))
+            elif method == "filter":
                 predicate = self._closure(item, refs + 1)
                 body.append(ast.If(ast.UnaryOp(ast.Not(), predicate), [ast.Continue()], []))
             else:
@@ -711,19 +795,8 @@ class _Rust(Cursor):
         write = ast.Name(total, ast.Store())
         read = ast.Name(total, ast.Load())
         method = self.identifier()
-        if method == "map":
-            self.take("(")
-            if not refs and self.peek() in _SCALARS | {"usize", "isize"}:
-                kind = _type(self)
-                self.take("::")
-                self.take("from")
-                self.take(")")
-                value = _call(kind, ast.Name(item, ast.Load()))
-            else:
-                value = self._closure(item, refs)
-                kind = self._kind(value)
-            self.take(".")
-            self.take("sum")
+        if method == "sum":
+            value, kind = mapped or ast.Name(item, ast.Load()), item_kind
             if self.accept("::"):
                 self.take("<")
                 if _type(self) != kind:
@@ -744,8 +817,8 @@ class _Rust(Cursor):
         elif method == "count":
             self.take("(")
             self.take(")")
-            if not body:
-                return _call("len", ast.Name(source, ast.Load()))
+            if not body and isinstance(source, ast.Name):
+                return _call("len", source)
             initial, kind = ast.Constant(0), "u64"
             body.append(ast.AugAssign(write, ast.Add(), ast.Constant(1)))
         elif method in {"any", "all"}:
@@ -756,13 +829,13 @@ class _Rust(Cursor):
             initial, kind = ast.Constant(not stop), "bool"
             body.append(ast.If(test, [ast.Assign([write], ast.Constant(stop)), ast.Break()], []))
         else:
-            raise self.error("expected map followed by sum, fold, count, any or all")
+            raise self.error("expected sum, fold, count, any or all")
 
-        if method not in {"any", "all"} and kind not in {"i32", "u32", "i64", "u64"}:
+        if method not in {"any", "all"} and kind not in _INT:
             raise self.error("Rust reduction requires a known full-width integer, widen the byte first")
         self.types[total] = kind
         setup.append(ast.AnnAssign(write, ast.Name(kind, ast.Load()), initial, 1))
-        setup.append(ast.For(ast.Name(item, ast.Store()), ast.Name(source, ast.Load()), body, []))
+        setup.append(ast.For(ast.Name(binding, ast.Store()), source, body, []))
         return read
 
     def primary(self) -> ast.expr:
@@ -778,7 +851,8 @@ class _Rust(Cursor):
             self.accept(",")
             self.take(")")
             return _call("__variant_" + token, arg)
-        if self.i == self.rhs_start and token.isidentifier() and self._starts_iterator():
+        if self.i == self.rhs_start and ((token.isidentifier() and self._starts_iterator())
+                                         or (token == "(" and self._starts_range())):
             return self._reduction()
         if token == "b" and self.peek(1).startswith("'"):
             literal = ast.Constant(_byte_literal(self), kind="u8")
@@ -815,7 +889,7 @@ class _Rust(Cursor):
             name, _, reference = self._lookup(self.identifier())
             if depth != reference:
                 raise self.error("dereference the borrowed byte exactly once per reference")
-            return ast.Name(name, ast.Load())
+            return self._read(name)
         if self.peek().isidentifier() and self.peek() not in {"true", "false"}:
             path = [self.identifier()]
             while self.accept("::"):
@@ -839,20 +913,34 @@ class _Rust(Cursor):
             if len(path) != 1:
                 raise self.error("expected a known Rust constant or function call")
             name, _, reference = self._lookup(path[0])
+            # Integer operands implement arithmetic through one shared
+            # reference. In particular, filter passes &Item to its predicate.
+            if reference == 1 and self.types.get(name) in _INT:
+                value = self._read(name)
+                value.rust_ref = True
+                return value
             if reference:
                 raise self.error("borrowed byte requires *byte or a for &byte pattern")
             if name in self.byte_views:
                 view = ast.Name(self.byte_views[name], ast.Load())
                 view.rust_bytes = True
                 return view
-            return ast.Name(name, ast.Load())
+            return self._read(name)
         return super().primary()
+
+    def _read(self, name: str) -> ast.Name:
+        node = ast.Name(name, ast.Load())
+        if self.types.get(name) == "u8":
+            node.rust_byte = True
+        return node
 
     def cast(self, value: ast.expr) -> ast.expr:
         self.take("as")
         kind = _type(self)
         if kind in {"bytes", "utf8", "bool"}:
             raise self.error(f"unsupported Rust cast to {kind}")
+        if isinstance(value, ast.Constant) and value.kind in _NARROW:
+            _check_narrow(value, value.kind)
         return _call(kind, value)
 
     def postfix(self, value: ast.expr) -> ast.expr:
@@ -886,6 +974,12 @@ class _Rust(Cursor):
                 value = ast.Compare(_call("len", value), [ast.Eq()], [ast.Constant(0)])
             elif method in {"min", "max"}:
                 value = _call(method, value, self.expr())
+                self.accept(",")
+            elif method in _WRAPPING:
+                if self._kind(value) not in _INT:
+                    raise self.error("Rust wrapping arithmetic requires a known full-width integer")
+                value = ast.BinOp(value, _WRAPPING[method](), self.expr())
+                value.rust_wrapping = True
                 self.accept(",")
             else:
                 raise self.error(f"unsupported Rust method {method!r}")

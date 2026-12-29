@@ -5,7 +5,7 @@ import ast
 from collections import defaultdict, deque
 
 from .translation import Function
-from .translate_text import TEXT_PREDICATES
+from .translate_text import TEXT_RESULTS
 
 
 def _infer(fn, signatures):
@@ -44,8 +44,8 @@ def _infer(fn, signatures):
             return combine(map(kind, (expr.body, expr.orelse)))
         if isinstance(expr, ast.Call):
             name = expr.func.id
-            if getattr(expr.func, "builtin", False) and name in TEXT_PREDICATES:
-                return "bool"
+            if getattr(expr.func, "builtin", False) and name in TEXT_RESULTS:
+                return TEXT_RESULTS[name]
             if name in signatures and not getattr(expr.func, "builtin", False):
                 return signatures[name]
             if name == "list":

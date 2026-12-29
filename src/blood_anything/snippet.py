@@ -1,15 +1,10 @@
 """Translate one agent-provided source value without loading a user project."""
 from __future__ import annotations
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
 from .core import Problem, require, wire
-from .translate import lower
-
 
 _SUFFIX = {"python": ".py", "ruby": ".rb", "javascript": ".mjs", "typescript": ".mts",
-           "rust": ".rs", "go": ".go", "c": ".c", "cpp": ".cpp"}
+           "rust": ".rs", "go": ".go", "c": ".c", "cpp": ".cpp", "bash": ".bash"}
 LANGUAGES = tuple(_SUFFIX)
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_EXAMPLE_BYTES = 64 * 1024
@@ -18,6 +13,11 @@ MAX_RESPONSE_BYTES = 256 * 1024
 
 def snippet(source: str, language: str, *, functions=(), app=False, examples=None) -> dict:
     """Return a static translation and its generated files, never an execution verdict."""
+    return _translate(source, language, functions=functions, app=app, examples=examples)[0]
+
+
+def _translate(source, language, *, functions=(), app=False, examples=None):
+    """Keep the wire representation already needed for the response size check."""
     require(isinstance(language, str) and language in _SUFFIX,
             "choose a language from " + ", ".join(LANGUAGES))
     require(type(app) is bool, "app must be a boolean")
@@ -47,30 +47,24 @@ def snippet(source: str, language: str, *, functions=(), app=False, examples=Non
             require(isinstance(name, str) and name.isidentifier(),
                     f"example batch {index} requires a function identifier")
 
+    from .translate import lower_snippet
     try:
-        with TemporaryDirectory(prefix="ba-snippet-") as tmp:
-            path = Path(tmp) / ("snippet" + _SUFFIX[language])
-            out = path.parent / "translated"
-            path.write_bytes(data)
-            try:
-                _, units, report = lower(path, out, functions=functions, app=app, custom=examples)
-            except Problem as exc:
-                # Keep the location of invalid input without echoing an unverified function name.
-                name, _, detail = str(exc).partition(" ")
-                if examples and detail.startswith(("batch ", "row ")) and any(
-                        b["function"] == name for b in examples):
-                    raise Problem("example " + detail) from None
-                raise
-            if examples is not None:
-                exports = {name for _, _, table in units for name in table}
-                for index, batch in enumerate(examples, 1):
-                    require(batch["function"] in exports,
-                            f"example batch {index} needs a selected, translatable function with compatible arguments")
-            del report["source_root"]
-            report["code"] = {name: (out / "port" / name).read_bytes().decode("utf-8")
-                              for name in report.get("sources", {})}
-    except OSError as exc:
-        raise Problem(f"temporary translation workspace unavailable: {exc.strerror}") from exc
-    require(len(wire(report)) <= MAX_RESPONSE_BYTES,
+        units, report, code = lower_snippet("snippet" + _SUFFIX[language], data,
+                                            functions=functions, app=app, custom=examples)
+    except Problem as exc:
+        # Keep the input location without echoing an unverified function name.
+        name, _, detail = str(exc).partition(" ")
+        if examples and detail.startswith(("batch ", "row ")) and any(
+                b["function"] == name for b in examples):
+            raise Problem("example " + detail) from None
+        raise
+    if examples is not None:
+        exports = {name for _, _, table in units for name in table}
+        for index, batch in enumerate(examples, 1):
+            require(batch["function"] in exports,
+                    f"example batch {index} needs a selected, translatable function with compatible arguments")
+    report["code"] = code
+    encoded = wire(report)
+    require(len(encoded) <= MAX_RESPONSE_BYTES,
             "translation exceeds 256 KiB, select fewer functions or use file translation")
-    return report
+    return report, encoded

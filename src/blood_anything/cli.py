@@ -50,6 +50,24 @@ def parser(machine=None):
             output.add_argument("--agent", action="store_true", help="return a compact result and next action as JSON")
         return cmd
 
+    sub.add_parser("serve", help="translate a stream of JSON Lines requests without restarting",
+                   description="One inline source request per line. Read docs/agents.md for the protocol.")
+    a = command("export", "copy an audited binary or library into a new portable bundle")
+    a.add_argument("draft", type=Path, help="complete, verified translation")
+    a.add_argument("out", type=Path, help="new destination outside the draft")
+    a.add_argument("--target", choices=["native", "wasm"], default="native")
+    a = command("sync", "inspect changed sources and optionally regenerate an editable sibling draft")
+    a.add_argument("draft", type=Path)
+    a.add_argument("--out", type=Path, help="write a new draft here, keeping the previous one intact")
+    a = command("prove", "check integer expression equivalence for Python and Blood without running code")
+    a.add_argument("draft", type=Path)
+    a.add_argument("-f", "--function")
+    a.add_argument("--min", type=int, default=-16)
+    a.add_argument("--max", type=int, default=16)
+    a = command("mutate", "challenge a verified translation with small changes on its recorded targets")
+    a.add_argument("draft", type=Path)
+    a.add_argument("--limit", type=int, default=8, help="number of changes to try, 1 to 100")
+    a.add_argument("--compiler", type=compiler_path, default="blood")
     a = command("status", "inspect a project or translation without executing it")
     a.add_argument("path", nargs="?", type=Path, help="existing translation directory")
     a.add_argument("--plan", type=Path, help="inspect this plan instead of auto-discovery")
@@ -66,12 +84,18 @@ def parser(machine=None):
             a.add_argument("--boundary-us", default=1.0, type=float, help="modeled time per crossing (1 µs)")
             a.add_argument("--plain", action="store_true", help="disable runtime profiler")
         if name == "go":
-            a.add_argument("--profile-only", action="store_true", help="skip source translation and configured ports")
+            mode = a.add_mutually_exclusive_group()
+            mode.add_argument("--profile-only", action="store_true", help="skip source translation and configured ports")
+            mode.add_argument("--accelerate", action="store_true",
+                              help="verify and time a trusted workload. Prepare an opt-in launcher if faster")
+            a.add_argument("--threshold", type=float, help="minimum speedup for --accelerate (1.10)")
+            a.add_argument("--workloads", type=Path, help="additional labelled arguments or stdin files for --accelerate")
         if name == "compare":
             a.add_argument("--allow", action="append", type=int, help="allowed application exit, repeatable")
             a.add_argument("--budget", type=int, default=40, help="maximum shrink probes")
         if name != "profile":
-            a.add_argument("--pairs", default=0, type=int, help="also benchmark N pairs once the port passes")
+            a.add_argument("--pairs", default=None if name == "go" else 0, type=int,
+                           help="also benchmark N pairs once the port passes (11 for --accelerate)")
         a.add_argument("workload", nargs=argparse.REMAINDER, metavar="-- WORKLOAD")
 
     for name, desc in [("record","freeze stable original observations"),
@@ -83,6 +107,11 @@ def parser(machine=None):
         a.add_argument("--plan", type=Path, help="use this exact manifest (required when both default plans exist)")
         if name == "record":
             a.add_argument("--refresh", action="store_true", help="archive and replace the previous baseline")
+        if name == "audit":
+            group = a.add_mutually_exclusive_group()
+            group.add_argument("--acceleration", type=Path, help="check an acceleration report and launcher offline")
+            group.add_argument("--export", type=Path, help="inspect a detached bundle instead of a plan")
+            a.add_argument("--sha256", help="expected manifest digest for --export")
         if name in ("verify", "bench"):
             a.add_argument("--seed", type=int)
             a.add_argument("--fresh", type=int, help="distinct generated cases, using the plan domain")
@@ -106,7 +135,7 @@ def parser(machine=None):
     a.add_argument("destination", type=Path, nargs="?", help="fresh output directory (default blood-port)")
     a.add_argument("--out", type=Path, help="output directory instead of a positional destination")
     a.add_argument("--function", "-f", action="append", default=[], help="select a function with its helpers, repeatable")
-    a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp","ruby"])
+    a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp","ruby","bash"])
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
@@ -172,7 +201,7 @@ def _profile_text(report):
 
 def _verdict(data):
     rows = data["observations"]
-    n, fresh = len(rows), data["fresh"]
+    n, fresh = data.get("rust_calls", len(rows)), data["fresh"]
     if data.get("batch_key") == "inputs":
         n = sum(len(r["input"]["inputs"]) for r in rows)
         fresh = sum(len(r["input"]["inputs"]) for r in rows if r["source"] == "generated")
@@ -226,6 +255,38 @@ def _translate(a):
 
 
 def dispatch(a):
+    if a.action == "sync":
+        from .sync import describe_sync, sync
+        result = sync(a.draft, destination=a.out)
+        return result, describe_sync(result)
+    if a.action == "prove":
+        from .proof import prove
+        data = prove(a.draft, low=a.min, high=a.max, function=a.function)
+        lines = [f"{data['status'].capitalize()} · integer arguments from {a.min} to {a.max} inclusive"]
+        for row in data.get("functions", []):
+            detail = row.get("counterexample") or row.get("reason") or ""
+            lines.append(f"  {row['name']}  {row['status']}  {detail}".rstrip())
+        if data.get("reason"):
+            lines.append(data["reason"])
+        lines.append(data["scope"])
+        return data, "\n".join(lines)
+    if a.action == "mutate":
+        from .mutation import mutate
+        data = mutate(a.draft, limit=a.limit, compiler=a.compiler)
+        lines = [f"Control matched on {', '.join(data['targets'])}. "
+                 f"Tested {data['tested']} of {data['available']} edits.",
+                 f"{data['detected']} detected · {data['survived']} survived · "
+                 f"{data['inconclusive']} inconclusive"]
+        for row in data["mutants"]:
+            details = row["issues"] or row["witnesses"]
+            reason = details[0].get("reason") or details[0].get("path") if details else ""
+            lines.append(f"{row['file']}:{row['line']}:{row['column']}  "
+                         f"{row['before']} → {row['after']}  {row['status']}  {reason}".rstrip())
+        if not data["tested"]:
+            lines.append("No eligible edits. Test strength is unknown.")
+        if data["survived"]:
+            lines.append("Inspect the surviving edits for missing inputs or equivalent expressions.")
+        return data, "\n".join(lines)
     if a.action == "translate":
         return _translate(a)
 
@@ -260,6 +321,16 @@ def dispatch(a):
         cmd = a.workload[1:] if a.workload[:1] == ["--"] else a.workload
         require(cmd, f"usage: blood-anything {a.action} -- <workload>")
         if a.action == "go":
+            if a.accelerate:
+                from .accelerate import accelerate, describe_acceleration
+                require(a.cases is None, "--accelerate accepts a workload with arguments or --stdin")
+                report = accelerate(cmd, pairs=11 if a.pairs is None else a.pairs, threshold=1.1 if a.threshold is None else a.threshold,
+                                    stdin=a.stdin, workloads=a.workloads, timeout=a.timeout, plain=a.plain, kernel=a.kernel,
+                                    boundary_us=a.boundary_us)
+                return report, describe_acceleration(report)
+            require(a.threshold is None and a.workloads is None, "--threshold and --workloads need --accelerate")
+            if a.pairs is None:
+                a.pairs = 0
             report = go(a, cmd)
             return report, _profile_text(report)
         if a.action == "compare":
@@ -291,7 +362,7 @@ def dispatch(a):
                 "destination differs, choose a new --out")
         return {"file": str(a.out.resolve())}, f"Open {a.out.resolve()} in a browser. Everything runs offline."
     if a.action == "doctor":
-        data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc", "ruby"]}
+        data = {exe: shutil.which(exe) for exe in ["blood", "clang", "wasm-ld", "node", "go", "rustc", "ruby", "bash"]}
         import os
         data.update(python=sys.version.split()[0], wasm_linker=os.getenv("BLOOD_WASM_LD") or data["wasm-ld"])
         data["wasm_cc"] = os.getenv("BA_WASM_CC") or os.getenv("BLOOD_CC") or data["clang"]
@@ -316,6 +387,22 @@ def dispatch(a):
             return report, describe(report, a.draft)
         require(all(v is None for v in (a.target, a.cases, a.count, a.min, a.max)),
                 "sampling and target options need a translation directory")
+    if a.action == "export":
+        from .export import export, describe_export
+        report = export(a.draft, a.out, target=a.target)
+        return report, describe_export(report)
+    if a.action == "audit" and a.export:
+        from .export import audit_export, describe_export
+        require(a.plan is None, "choose --plan or --export")
+        report = audit_export(a.export, sha256=a.sha256)
+        return report, describe_export(report)
+    if a.action == "audit":
+        require(a.sha256 is None, "--sha256 requires --export")
+    if a.action == "audit" and a.acceleration:
+        from .accelerate import audit_acceleration, describe_acceleration
+        require(a.plan is None, "choose --plan or --acceleration")
+        report = audit_acceleration(a.acceleration)
+        return report, describe_acceleration(report)
     session = Session.from_path(a.plan) if a.plan else Session(root)
     if a.action == "run":
         data = sys.stdin.buffer.read(LIMIT + 1)
@@ -369,6 +456,9 @@ def main(argv=None):
         argv[0], argv[1] = argv[1], argv[0]
     args = parser(machine).parse_args(argv)
     try:
+        if args.action == "serve":
+            from .engine import serve
+            return serve()
         if args.action == "mcp":
             from .mcp import serve
             return serve()
@@ -376,6 +466,14 @@ def main(argv=None):
         code = 0
         if args.action == "translate" and (not result["emitted"] or result["missing"]
                 or (args.strict and result["partial"])):
+            code = 2
+        if args.action == "go" and args.accelerate and result["status"] == "blocked":
+            code = 2
+        if args.action == "mutate":
+            code = {"detected": 0, "survived": 1, "inconclusive": 2}[result["status"]]
+        if args.action == "prove":
+            code = {"proved": 0, "counterexample": 1}.get(result["status"], 2)
+        if args.action == "sync" and result["status"] in {"blocked", "conflict"}:
             code = 2
         if args.action == "skill" and args.check and not result["current"]:
             code = 2
