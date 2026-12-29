@@ -89,6 +89,21 @@ pub fn get(n: i32) -> Result<i32, &'static str> {
                 self.assertEqual(report["exports"], 1, report["files"])
                 self.assertIn("mut output: [u8]", report["code"]["port.blood"])
 
+    def test_untyped_wrapper_does_not_hide_a_supported_filter(self):
+        source = ('export const visible = xs => xs.filter(x => x !== ""); '
+                  'export const clean = xs => visible(xs)')
+        examples = [{"function": "visible", "inputs": [[["a", ""]]]}]
+        selected = snippet(source, "javascript", functions=["visible"], examples=examples)
+        self.assertFalse(selected["partial"])
+        self.assertIn('@export("port_visible")', selected["code"]["port.blood"])
+
+        report = snippet(source, "javascript", examples=examples)
+        self.assertEqual((report["exports"], report["blocked"]), (1, 1))
+        _, wrapper = report["files"][0]["functions"]
+        self.assertEqual((wrapper["name"], wrapper["status"]), ("clean", "blocked"))
+        self.assertIn("string filter", wrapper["reason"])
+        self.assertNotIn("port_clean", report["code"]["port.blood"])
+
     def test_reject_non_filter_semantics(self):
         for value in ("xs.map(x => x)", "xs.filter(x => xs.length > 1)",
                       "xs.filter(x => x.trim())", "xs.filter(x => x[0] === 'a')",

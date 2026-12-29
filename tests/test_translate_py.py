@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import calendar
+import codecs
 import inspect
 from pathlib import Path
 import sys
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.core import Problem, digest
 from blood_anything.runtime.call import arguments
+from blood_anything.translate import lower
+from blood_anything.translate_app import parse_app
 from blood_anything.translate_cases import input_hints
 from blood_anything.translate_emit import emit
 from blood_anything.translate_py import dependencies, parse, sibling_links
@@ -72,6 +75,55 @@ def normalized(functions):
 
 
 class PythonTranslation(unittest.TestCase):
+    def test_source_cookie_cannot_change_the_literal_being_translated(self):
+        raw = '# coding: latin-1\ndef fits(s: str): return s[0] == "é"\n'.encode()
+        python = {}
+        exec(raw, python)
+        self.assertFalse(python["fits"]("é"))
+        with TemporaryDirectory(prefix="ba-py-encoding-") as tmp:
+            path = Path(tmp) / "fits.py"
+            path.write_bytes(raw)
+            _, _, report = lower(path, path.parent / "port")
+            self.assertEqual(report["emitted"], 0)
+            self.assertEqual(report["unreadable"], 1)
+            self.assertIn("UTF-8", report["files"][0]["error"])
+            path.write_bytes(raw + b"print(fits(input()))\n")
+            with self.assertRaisesRegex(Problem, "UTF-8"):
+                lower(path, path.parent / "app", app=True)
+
+    def test_invalid_or_conflicting_python_encodings(self):
+        for header in (b"# coding: ascii\n", b"#!/usr/bin/python\n# -*- coding: latin-1 -*-\n",
+                       b"\r# coding=cp1252\r", b"# coding: not-a-codec\n", b"# coding: rot13\n",
+                       b"\xef\xbb\xbf# coding: latin-1\n", b"\xef\xbb\xbf# coding: utf8\n"):
+            raw = header + b"def f(): return 1\n"
+            with self.subTest(header=header), self.assertRaisesRegex(Problem, "bad.py.*UTF-8"):
+                parse(raw.decode(), "bad.py")
+
+    def test_coding_declaration_cannot_trigger_a_registered_codec(self):
+        def lookup(name):
+            if name == "blood_test_codec":
+                self.fail("looked up a codec chosen by the source file")
+
+        codecs.register(lookup)
+        self.addCleanup(codecs.unregister, lookup)
+        with self.assertRaisesRegex(Problem, "UTF-8"):
+            parse("# coding: blood-test-codec\ndef f(): return 1", "codec.py")
+
+    def test_valid_python_encodings_and_ignored_comments(self):
+        for header in (b"# coding=UTF8\n", b"#!/usr/bin/python\r\n# coding: u8\r\n",
+                       b"# coding: cp65001\n", b"\xef\xbb\xbf# coding: UTF_8\n",
+                       b"# coding: utf-8\n# coding: latin-1\n", b"\n\n# coding: latin-1\n",
+                       b'"coding: latin-1"\n# coding: latin-1\n', b"# coding : latin-1\n"):
+            raw = header + 'def fits(s: str): return s[0] == "é"\n'.encode()
+            with self.subTest(header=header):
+                python = {}
+                exec(raw, python)
+                self.assertTrue(python["fits"]("é"))
+                [fn] = parse(raw.decode(), "fits.py")
+                self.assertFalse(fn.reason)
+                self.assertIn("233", emit(fn, {"fits": fn}, {"fits": "ba_fits"}, "python"))
+                self.assertEqual(parse_app(raw.decode() + "print(fits(input()))"), ("fits", ["str"]))
+
     def test_cases_specialize_untyped_parameters_before_lowering(self):
         source = """def shipping(subtotal, member, /): return 0 if member or subtotal >= 5000 else 795
 def weight(x): return x * 2
@@ -453,6 +505,7 @@ def repeated(n):
             records = {p: digest(p.read_bytes()) for p in (sale, tax, policy)}
             links = sibling_links(sale.name, sale.read_text(), {p.name for p in records})
             self.assertEqual(links, {"eligible": ("tax.py", "allowed")})
+            self.assertEqual(sibling_links(sale.name, "\ufeff" + sale.read_text(), {"tax.py"}), links)
             [fn] = parse(sale.read_text(), sale.name, imported={"eligible": "bool"})
             self.assertEqual(fn.result, "bool")
             self.assertEqual(dependencies(sale, records), {p: records[p] for p in (tax, policy)})

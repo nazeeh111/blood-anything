@@ -35,6 +35,16 @@ class JSCommand(unittest.TestCase):
             self.assertEqual(len(set(map(tuple, rows))), 32)
             self.assertFalse(any("\0" in s for row in rows for s in row))
 
+    def test_sample_respects_numeric_bounds_even_for_missing_arguments(self):
+        cmd = parse_command("const n = Number(process.argv[2] ?? 0); console.log(n)", "main.mjs")
+        self.assertEqual(sample_args(cmd.params, 1, 42, 7, 7), [["7"]])
+        self.assertEqual(sample_args(cmd.params, 1, 42, 0, 0), [["0"]])
+        self.assertEqual(sample_args(cmd.params, 8, 42, -3, -2), [["-3"], ["-2"]])
+        self.assertEqual(sample_args(cmd.params, 2, 42, 0, 0), [[], ["0"]])
+        mixed = sample_args(parse_command(COMMAND, "main.mjs").params, 8, 42, 7, 7)
+        self.assertEqual(len(mixed), 8)
+        self.assertTrue(all(len(row) == 3 and row[2] == "7" for row in mixed))
+
     def test_entry_keeps_bindings_signatures_and_line_numbers(self):
         cmd = parse_command(COMMAND, "main.mjs")
         self.assertTrue(cmd.source.startswith(HEADER))

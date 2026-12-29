@@ -67,6 +67,49 @@ x += x_1
 x_3 = x * 2
 return x_3""")
 
+    def test_variant_shadowing_does_not_depend_on_a_known_return_type(self):
+        bad, helper, good = parse("""
+            pub fn f(n:i32) -> Result<i32, &'static str> { Ok(n) }
+            fn Ok(n:i32) -> Result<i32, &'static str> { Err("blocked") }
+            pub mod nested {
+                pub fn f(n:i32) -> Result<i32, &'static str> { Ok(n) }
+            }
+        """, "lib.rs")
+        self.assertIn("shadowed Rust variant Ok", bad.reason)
+        self.assertEqual(bad.body, [])
+        self.assertBody(helper, "return __variant_Err('blocked')")
+        self.assertBody(good, "return __variant_Ok(n)")
+
+    def test_variant_shadowing_by_constants_and_imports(self):
+        for declaration in ("const None: Option<i32> = Some(42);",
+                            "const r#None: Option<i32> = Some(42);",
+                            "static None: Option<i32> = Some(42);",
+                            "static mut None: Option<i32> = Some(42);",
+                            "use other::None;", "use other::missing as None;",
+                            "pub use other::{value, nested::{missing as None}};"):
+            with self.subTest(declaration=declaration):
+                bad, good = parse(declaration + """
+                    pub fn f(n:i32) -> Option<i32> { if n == 0 { None } else { Some(n) } }
+                    pub fn g(n:i32) -> Option<i32> { Some(n) }
+                """, "lib.rs")
+                self.assertIn("shadowed Rust variant None", bad.reason)
+                self.assertEqual(bad.body, [])
+                self.assertBody(good, "return __variant_Some(n)")
+
+    def test_variant_imports_are_local_and_respect_aliases(self):
+        bad, scalar, good = parse("""
+            mod inner {
+                use super::helpers::*;
+                fn f(n:i32) -> Option<i32> { Some(n) }
+                fn scalar(n:i32) -> i32 { n }
+            }
+            use other::{Some as custom, None as missing};
+            fn g(n:i32) -> Option<i32> { Some(n) }
+        """, "lib.rs")
+        self.assertIn("shadowed Rust variant Some", bad.reason)
+        self.assertBody(scalar, "return n")
+        self.assertBody(good, "return __variant_Some(n)")
+
     def test_mutable_counters_and_range_endpoints(self):
         fn = self.one("""pub fn count(mut end: i32) -> i32 {
             while end > 100 { end /= 2; }

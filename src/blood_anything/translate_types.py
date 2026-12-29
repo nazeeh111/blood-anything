@@ -16,7 +16,8 @@ def _infer(fn, signatures):
     def combine(kinds):
         # A literal takes its enclosing width. Unknown calls gain a type as their helpers
         # are visited. Conflicting operands are diagnosed by the emitter.
-        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool", "bytes", "str", "utf8", "utf16", "char", "list")
+        priority = ("", "int", "i32", "u32", "i64", "u64", "f64", "bool",
+                    "bytes", "str", "utf8", "utf16", "char", "list", "strings")
         return max(kinds, key=priority.index, default="")
 
     def kind(expr):
@@ -123,7 +124,9 @@ def resolve_results(functions: list[Function], *, imported: dict[str, str] | Non
                 pending.append(caller)
                 queued.add(caller)
     for fn in untyped.values():
-        if fn.result in ("str", "bytes", "utf8", "utf16", "list", "char"):
+        if fn.result == "strings":
+            fn.reason = "call a string filter as a top-level function"
+        elif fn.result in ("str", "bytes", "utf8", "utf16", "list", "char"):
             fn.reason = f"{fn.result} cannot be returned, expected a scalar result"
         elif not fn.result and not fn.reason:
             fn.reason = "could not infer a scalar result, add a return annotation"

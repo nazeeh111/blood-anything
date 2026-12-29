@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from encodings import normalize_encoding
+from encodings.aliases import aliases
+from io import StringIO
 import math
 from pathlib import Path
 import sys
+import tokenize
 
 from .core import Problem, digest, require
 from .translation import Function
@@ -364,9 +368,35 @@ def _function(node, names, constants, helpers, hints):
     return Function(node.name, params, result, body, node.lineno)
 
 
+def _check_encoding(source: str, path: str):
+    """Check the original header before parsing text, which ignores coding cookies."""
+    lines = StringIO(source, newline=None)
+
+    def readline():
+        line = lines.readline()
+        # detect_encoding can load a codec and decode the header with it. Only
+        # pass UTF-8 names to that lookup, even for a user-registered codec.
+        header = line.removeprefix("\ufeff")
+        cookie = tokenize.cookie_re  # Matches bytes from Python 3.14 onward.
+        match = cookie.match(header if isinstance(cookie.pattern, str) else header.encode())
+        if match:
+            name = match[1] if isinstance(match[1], str) else match[1].decode("ascii")
+            key = normalize_encoding(name).lower()
+            require(aliases.get(key, key) in {"utf_8", "utf_8_sig"}
+                    or name.lower().replace("_", "-").startswith("utf-8-"),
+                    f"{path}: expected UTF-8 Python source, found coding declaration {name!r}")
+        return line.encode()
+
+    try:
+        tokenize.detect_encoding(readline)
+    except (SyntaxError, LookupError, UnicodeError) as exc:
+        raise Problem(f"{path}: invalid UTF-8 Python source header: {exc}") from exc
+
+
 def parse(source: str, path: str, *, imported=None,
           hints: dict[str, list[str]] | None = None) -> list[Function]:
     require(hints is None or isinstance(hints, dict), "expected a mapping of function names to input types")
+    _check_encoding(source, path)
     try:
         module = ast.parse(source.removeprefix("\ufeff"), filename=path, type_comments=True)
         # ast.parse alone accepts invalid scopes, duplicate parameters and misplaced break/return.
@@ -393,7 +423,7 @@ def parse(source: str, path: str, *, imported=None,
 def sibling_links(path: str, text: str, files) -> dict[str, tuple[str, str]]:
     """Resolve direct 'from sibling import name' bindings inside the selected tree."""
     try:
-        module = ast.parse(text)
+        module = ast.parse(text.removeprefix("\ufeff"))
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}  # The real parser reports unreadable input.
     result = {}

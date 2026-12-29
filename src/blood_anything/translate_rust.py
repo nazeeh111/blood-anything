@@ -12,6 +12,7 @@ from .translate_tagged import TESTS, error_message, tagged_return
 
 _NARROW = {"i8": (-128, 127), "u8": (0, 255), "i16": (-32768, 32767), "u16": (0, 65535)}
 _SCALARS = {"i32", "u32", "i64", "u64", "f64", "bool"}
+_VARIANTS = {"Some", "None", "Ok", "Err"}
 _INERT = {"allow", "warn", "deny", "forbid", "inline", "cold", "doc", "must_use", "deprecated"}
 _LIMITS = {**_NARROW, **{f"i{n}": (-(1 << (n - 1)), (1 << (n - 1)) - 1) for n in (32, 64)},
            **{f"u{n}": (0, (1 << n) - 1) for n in (32, 64)}}
@@ -25,12 +26,27 @@ class _Item(NamedTuple):
     reason: str
 
 
+def _variant_bindings(item: _Item) -> set[str]:
+    """Names that may hide prelude constructors, even in unsupported items."""
+    if item.header[0].text == "use":
+        # The last name of each import path is the binding, including after
+        # 'as'. _items splits off the outer braces of a grouped import.
+        tokens = [t.text for t in item.header[1:] + (item.body or [])]
+        if "*" in tokens:
+            return _VARIANTS  # No export information for glob imports.
+        return {name for name, end in zip(tokens, tokens[1:] + [","])
+                if name in _VARIANTS and end in {",", "}"}}
+    return _VARIANTS & {item.header[1].text}
+
+
 def parse(source: str, path: str) -> list[Function]:
     items = _items(Cursor(lex(source, "rust"), "rust"))
     # Rust allows forward references. Keep module paths distinct and decline
     # ambiguous or conditional definitions, even if one has a literal value.
     constants = {}
+    shadowed = {}
     for item in items:
+        shadowed.setdefault(item.module, set()).update(_variant_bindings(item))
         if item.header[0].text == "const" and item.header[1].text != "_":
             key = (*item.module, item.header[1].text)
             constants[key] = None if key in constants else _constant(item)
@@ -48,7 +64,8 @@ def parse(source: str, path: str) -> list[Function]:
                 raise Problem(reason)
             if body is None:
                 raise Problem("Rust declaration has no function body")
-            fn = _Rust(body, module, constants, results).function(name, line, header[2:])
+            parser = _Rust(body, module, constants, results, shadowed[module])
+            fn = parser.function(name, line, header[2:])
         except RecursionError:
             fn = Function.blocked(name, line, "Rust function nesting is too deep")
         except Problem as exc:
@@ -97,7 +114,7 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
             c.group("(", ")")
             public = False
         while c.peek() in {"const", "async", "unsafe", "extern"}:
-            if c.peek() == "const" and c.peek(2) == ":":
+            if c.peek() == "const" and c.peek(2) in {":", "#"}:
                 break
             modifier = c.take()
             if modifier != "const":
@@ -121,9 +138,18 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
                 c.take()
         header = c.tokens[start:c.i]
         body = None if c.accept(";") else c.group()
-        if kind in {"fn", "const"}:
+        if kind in {"fn", "const", "struct", "static"}:
+            # Keep the declared name available for shadow checks even when
+            # the item itself cannot be translated.
+            if kind == "static" and len(header) > 1 and header[1].text == "mut":
+                del header[1]
+            if [t.text for t in header[1:3]] == ["r", "#"]:
+                del header[1:3]
+                reason = "unsupported Rust raw identifier"
             if len(header) < 2 or not header[1].text.isidentifier():
                 raise c.error(f"Rust {kind} requires an identifier")
+            result.append(_Item(module, header, body, visible and public, reason))
+        elif kind == "use":
             result.append(_Item(module, header, body, visible and public, reason))
         elif foreign and not header and body is not None:
             result.extend(_items(Cursor(body, "rust"), module, visible, reason))
@@ -234,11 +260,12 @@ def _call(name: str, *args: ast.expr) -> ast.Call:
 
 
 class _Rust(Cursor):
-    def __init__(self, tokens: list[Token], module: tuple[str, ...], constants, results):
+    def __init__(self, tokens: list[Token], module: tuple[str, ...], constants, results, shadowed):
         super().__init__(tokens, "rust")
         self.module = module
         self.constants = constants
         self.results = results
+        self.shadowed = shadowed
         self.types = {}
         self.byte_views = {}
         self.rhs_start = None
@@ -740,8 +767,8 @@ class _Rust(Cursor):
 
     def primary(self) -> ast.expr:
         token = self.peek()
-        if token in {"None", "Some", "Ok", "Err"}:
-            if any(token in scope for scope in self.scopes) or "__".join((*self.module, token)) in self.results:
+        if token in _VARIANTS:
+            if token in self.shadowed or any(token in scope for scope in self.scopes):
                 raise self.error(f"shadowed Rust variant {token}")
             self.take()
             if token == "None":

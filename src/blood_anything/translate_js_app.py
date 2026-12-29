@@ -260,8 +260,9 @@ def sample_args(params, count, seed, low, high):
     from .translate_cases import cases
 
     batch, = cases({ENTRY: {"params": params}}, count, seed, low, high)
-    rows = [[]]
-    seen = {()}
+    # Missing Number arguments default to zero. Reserve one explicit probe.
+    rows = [[]] if count > 1 and ("i32" not in params or low <= 0 <= high) else []
+    seen = {()} if rows else set()
     for row in batch["inputs"]:
         # OS arguments cannot contain NUL. Substitute a visible code point
         # and deduplicate without disturbing the order of the boundary cases.
