@@ -351,7 +351,7 @@ also ran under extreme contention, with a one-minute load average above 500 at l
 
 ```sh
 python3 scripts/abi.py
-blood-anything verify --plan examples/cli/blood-anything.json --against /path/to/blood-0.0.24/blood
+blood-anything verify --plan examples/cli/blood-anything.json --against /path/to/blood-0.0.25/blood
 ```
 
 The [ABI test](../scripts/abi.py) compiles C, C++20, Rust and Go and runs Python, JS and TS
@@ -359,9 +359,13 @@ against generated files. It exercises byte slices, i32, u32, i64, u64, f64 and B
 including a deliberate trap followed by a legitimate zero. JS and TS are exercised on both
 backends. TypeScript uses Node type stripping. Static type checking is separate.
 
-The [compiler replay](../evidence/compilers.json) records separate 0.0.24 and 0.0.25 binary
-hashes, fresh stores, the same five inputs and the same observed trace through native and
-WASI. It is a regression sentinel for one program. It does not certify either compiler.
+With Blood 0.0.26 on PATH, pass the older executable to `--against`. The
+[first replay](../evidence/compilers.json) compared 0.0.24 to 0.0.25.
+The [second replay](../evidence/compilers-0.0.26.json) compared 0.0.25 to
+0.0.26. Each used separate stores. All three compilers produced the same five
+observed line counts on native and WASI, including binary input and an
+unterminated line. `python3 scripts/audit.py` recomputes the expected responses
+and checks both reports. This covers one program and five inputs.
 
 The recorded native callers ran with Apple Clang 21, Go 1.26.12 and a Rust 1.95.0-dev
 host compiler at 96d65bc22 from [Anza platform-tools v1.59](https://github.com/anza-xyz/platform-tools/releases/tag/v1.59).

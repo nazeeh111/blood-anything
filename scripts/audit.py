@@ -175,14 +175,35 @@ def audit_pixelmatch():
 
 
 def audit_compilers():
-    data = document(EVIDENCE / "compilers.json")
-    a, b = data["runs"]
-    check(data["status"] == a["status"] == b["status"] == "sampled", "compiler pass required")
-    check(a["compiler"]["sha256"] != b["compiler"]["sha256"], "same compiler")
-    check(a["trace"] == b["trace"] and a["recording"] == b["recording"] and
-          a["targets"] == b["targets"] and a["cases"] == b["cases"] == 5, "compiler drift")
-    hashes(ROOT / "examples/cli/port", a["build"]["sources"])
-    print("Compiler replay   two binaries, same trace on", ", ".join(a["targets"]))
+    # Reconstruct each observable response from the line-counting contract.
+    trace = []
+    for value in document(ROOT / "examples/cli/blood-anything.json")["cases"]:
+        raw = value.encode() if isinstance(value, str) else base64.b64decode(value["base64"], validate=True)
+        answer = str(raw.count(b"\n")).encode() + b"\n"
+        trace.append([value, {"exit": 0, "files": {}, "stderr": "",
+                              "stdout": base64.b64encode(answer).decode()}])
+    check(len(trace) == 5, "compiler corpus drift")
+    reports = [document(EVIDENCE / f) for f in ("compilers.json", "compilers-0.0.26.json")]
+    previous = None
+    for report, versions in zip(reports, [("0.0.24", "0.0.25"), ("0.0.25", "0.0.26")]):
+        a, b = report["runs"]
+        check(report["status"] == a["status"] == b["status"] == "sampled", "compiler pass required")
+        check(a["compiler"]["sha256"] != b["compiler"]["sha256"], "same compiler")
+        check(a["recording"] == b["recording"], "compiler recording changed")
+        if previous:
+            check(previous["compiler"] == a["compiler"], "reference compiler changed")
+        for row, version in zip((a, b), versions):
+            build = row["build"]
+            check(row["compiler"] == build["compiler"] and row["compiler"]["version"].split()[1] == version,
+                  "compiler version mismatch")
+            check(row["cases"] == len(trace) and row["trace"] == identity(trace)
+                  and row["targets"] == ["native", "wasm"], "compiler output drift")
+            hashes(ROOT / "examples/cli/port", build["sources"])
+            for target in row["targets"]:
+                item = build[target]
+                check(item["sha256"] == build["artifacts"][item["file"]], "compiler artifact changed")
+        previous = b
+    print("Compiler replay   0.0.24, 0.0.25 and 0.0.26, five line counts on native and WASI")
 
 
 def audit_translations():

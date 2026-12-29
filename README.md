@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on main"></a>
-  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.25"></a>
+  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.26"></a>
   <a href="evidence/upstream.tap"><img src="docs/assets/pixelmatch.svg" alt="Pixelmatch upstream suite, 26 of 26 on native and Wasm"></a>
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
@@ -20,7 +20,7 @@ blood-anything go -- python3 workload.py        # Run a trusted workload
 blood-anything translate src blood-port --agent  # Or draft without running it
 ```
 
-**[12/12 automatic migrations verified](docs/comparison.md)** on Linux and macOS. On our 440-call challenge, [vincentkoc/blood-anything v0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b) verified **5/12**. Its C port also matched in a [separate replay](docs/comparison.md#check-the-c-observer-separately).
+On Linux and macOS, Blood Anything verified **[12/12 automatic migrations](docs/comparison.md)** in our 440-call native challenge. [vincentkoc/blood-anything v0.3.0](https://github.com/vincentkoc/blood-anything/tree/8119453d9958005fea70ecec985a385c58dfc80b) verified **5/12** and declined six drafts. Its C port matched all 36 calls in a [separate replay](docs/comparison.md#check-the-c-observer-separately). Both tools passed all six controls.
 
 On [17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions), native and WebAssembly builds each matched **4,886 calls** to the originals.
 
@@ -72,7 +72,7 @@ cat draft/port/port.blood
 
 Python’s `-21 % 14` returns `7`. The generated loop uses `std.i64.rem_floor` to preserve that behavior.
 
-Install [Blood 0.0.25 and Clang](docs/install.md#compile-ports) to check 32 generated inputs. Only verify trusted code. The check executes the original module. Add `--target both` with the Wasm toolchain.
+Install [Blood and Clang](docs/install.md#compile-ports) to check 32 generated inputs. Only verify trusted code. The check executes the original module. Add `--target both` with the Wasm toolchain.
 
 ```sh
 blood-anything verify draft
@@ -82,7 +82,7 @@ printf '%s' '{"function":"gcd","inputs":[[54,24],[-21,14],[0,0]]}' |
 
 Expect `[6,7,0]`. Shadow mode returns Python’s answer and reports differences. A mismatch blocks the port until it passes again.
 
-[Call from Python](docs/translation.md#call-a-verified-port-from-python) · [Call from Node](docs/translation.md#call-from-node) · [Build an integer CLI from Python](docs/translation.md#translate-a-python-command) · [Switch and roll back](docs/bridges.md#switch-and-roll-back)
+[Call from Python](docs/translation.md#call-a-verified-port-from-python) · [Call from Node](docs/translation.md#call-from-node) · [Translate a Python command](docs/translation.md#translate-a-python-command) · [Switch and roll back](docs/bridges.md#switch-and-roll-back)
 
 ## Which languages work?
 

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"src"))
 from blood_anything import __version__
 from lifts import SOURCES
+from toolchain import DEFAULT as COMPILER
 from audit_comparison import TOOLS, audit, replay_timings, unique
 
 
@@ -129,9 +130,10 @@ if __name__=="__main__":
                             if row["experiment"] == scenario and row["label"] == size) for run in runs]
             pair = " / ".join(f"{r['speedup']:.2f}×" for r in results)
             check(pair in readme, f"README medians drifted for {scenario} {size} on {host}")
+    check(f"Tested with Blood {COMPILER}" in readme, "compiler version drifted")
     for asset in (ROOT/"docs/assets").glob("*.svg"):
         ET.parse(asset)
-    for name, marker in (("compiler","0.0.25"), ("pixelmatch","26 / 26"), ("license","MIT")):
+    for name, marker in (("compiler",COMPILER), ("pixelmatch","26 / 26"), ("license","MIT")):
         check(marker in (ROOT / f"docs/assets/{name}.svg").read_text(), "badge drift")
     check((ROOT / "demo/style.css").read_text() in html and
           (ROOT / "demo/client.js").read_text() in html and

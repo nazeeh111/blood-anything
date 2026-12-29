@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- Test Blood 0.0.26 and retain 0.0.25 for reproducing published benchmarks.
+- Keep agent verification choices across sessions and check source hashes before replaying a saved plan.
+- Replay the full failing challenge as well as its reduction. Reject exhausted samples before running a workload.
+- Detect shadowed Rust variants, conflicting Python encoding declarations and unsupported JavaScript filter wrappers.
 - Translate string-array filters in JavaScript and TypeScript and preserve tagged Rust option and error results.
 - Add the two-host [native translation challenge](docs/comparison.md) and a separate C recording diagnostic.
 
@@ -12,7 +16,7 @@
 - Infer parameters from examples before running code. Preserve JavaScript UTF-16, Go and Rust UTF-8, and Python code point semantics.
 - Replay a shared native and Wasm build through generated callers and report unsupported functions.
 - Draft a measured function and its helpers on the first `go` run. Check the edited draft with `verify DIRECTORY`.
-- Translate Python integer commands and JS/TS argument-based commands into native and WASI programs. Load verified libraries in Python and Node.
+- Translate Python commands with text and integer inputs and JS/TS argument-based commands into native and WASI programs. Load verified libraries in Python and Node.
 - Translate Python code-point loops and local integer lists, tested on both Levenshtein implementations from TheAlgorithms/Python.
 - Track imported helpers and compiler-reported local headers. Preserve the failing function during batch reduction.
 - Profile Python and Node workloads and rank individual functions and caller groups.

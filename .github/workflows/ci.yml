@@ -50,7 +50,7 @@ jobs:
           node scripts/check_demo.mjs
       - name: Install a pinned compiler and linker in runner scratch
         run: |
-          python3 scripts/toolchain.py --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          python3 scripts/toolchain.py --blood-version "${{ inputs.measurements && '0.0.25' || '0.0.26' }}" --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
       - name: Collect and independently audit measurements

@@ -66,16 +66,17 @@ reviewed plans before discarding local state.
 
 ## Compile ports
 
-The working reference environment is Apple silicon, Python 3.14.7, Node 24.14.0,
-Apple Clang 21, Blood 0.0.25 and wasm-ld 23.1.6. The application comparison also ran on
-Blood 0.0.24. Treat newer compilers as a fresh experiment. The upstream compiler is
-pre-alpha and the exported ABI may change. Windows is outside the tested process model.
+The installer defaults to Blood 0.0.26. The [native challenge](comparison.md) and
+published timing studies use [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
+We tested the CLI on Apple silicon with Python 3.14.7, Node 24.14.0, Apple Clang 21
+and wasm-ld 23.1.6. The upstream compiler is pre-alpha and the exported ABI may
+change. Windows is outside the tested process model.
 
-- Use the official [compiler release](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+- Use the official [compiler release](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
   and keep its sibling std-store. Check the archive's SHA-256. Read the bundled
   share/skill/SKILL.md for guidance tied to that compiler.
 - Native builds need Clang and a system linker. On macOS, install the Xcode command-line tools.
-  Consult the [matching upstream instructions](https://github.com/anomalyco/blood/tree/v0.0.25)
+  Consult the [matching upstream instructions](https://github.com/anomalyco/blood/tree/v0.0.26)
   for supported host architectures and runtime requirements.
 - For Wasm, use a Clang build with a wasm32 backend and set BLOOD_WASM_LD to wasm-ld.
   The [WASI SDK 35 release](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35)
@@ -104,10 +105,11 @@ export BA_WASM_CC="$(dirname "$BLOOD_WASM_LD")/clang"
 blood-anything doctor
 ```
 
-The installer does not edit your shell profile. If a managed runner prevents atomic renames
+For the native challenge, add `--blood-version 0.0.25` to the install command
+and choose a fresh directory. Reuse an existing verified toolchain when possible.
+Keep each version's compiler store separate. The installer leaves your shell profile alone. If a managed runner prevents atomic renames
 inside a workspace, use a writable private temporary directory for TMPDIR and XDG_CACHE_HOME.
-Reuse the verified installation across projects instead of making another compiler
-copy. The installer can reuse archives through `--cache DIRECTORY`. Its default
+The installer can reuse archives through `--cache DIRECTORY`. Its default
 download cache is `.blood-anything/downloads`. The sample sweeps and lift tests
 use a private, temporary compiler store per experiment. The application itself lets
 Blood manage a compatible per-workspace store. No global update is required.

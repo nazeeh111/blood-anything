@@ -44,7 +44,7 @@ jobs:
           cache: false
       - name: Install pinned tools in runner scratch
         run: |
-          python3 scripts/toolchain.py --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          python3 scripts/toolchain.py --blood-version 0.0.25 --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
           cd .peer
           echo '6df3fe721fbd9c6c0d2a109fbb4ebe1bbce02abc1b6334e3edf42622d18aae73  package-lock.json' | shasum -a 256 -c -
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund

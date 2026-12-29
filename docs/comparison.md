@@ -1,8 +1,8 @@
 # Blood Anything vs. vincentkoc/blood-anything
 
-**12 of 12 automatic native migrations verified here, 5 of 12 verified by
-vincentkoc v0.3.0.** Both tools passed all six additional controls. A separate
-check confirmed that a sixth port from v0.3.0 computed the right answers
+**In both published runs, this project verified 12 of 12 automatic native
+migrations and vincentkoc v0.3.0 verified 5 of 12.** Both tools passed all six
+controls. A separate check confirmed that a sixth port from v0.3.0 computed the right answers
 even though its CLI could not record the C original.
 
 This project maintains the test. We chose a small set of tasks, saw the source
@@ -73,35 +73,61 @@ machines. Compare each tool with its partner on the same host.
 
 ## Reproduce
 
-Run the offline audit first. It checks the two host reports, frozen corpus
-fingerprint, per-stage outcomes, generated source digests and raw timings.
-It does not execute either translator.
+### Audit both published runs offline
+
+Use the current checkout. The [combined report](../evidence/comparison.json)
+includes the repeat since `304be45`. The audit checks the frozen task list,
+outcomes, generated source digests and timings across both hosts. It then
+reconstructs the repeat and checks its two file hashes. Neither translator runs.
 
 ```sh
 python3 scripts/audit_comparison.py
 ```
 
+### Run the current checkout on one host
+
 The [manual workflow](../.github/workflows/compare.yml) runs on clean Linux
-and macOS hosts, one at a time. To run locally use a disposable environment,
-the [pinned toolchain](install.md#optional-project-local-compiler-download),
-Node 24+, Python 3.14, Go, rustc, Ruby and Clang. Review both repositories
+x64 and macOS arm64 hosts, one at a time. Use a clean checkout in a disposable
+environment with [Blood 0.0.25](install.md#optional-project-local-compiler-download)
+(`--blood-version 0.0.25`), Node 24+, Python 3.14, Go, rustc, Ruby and Clang. Review both repositories
 before running. This executes third-party tools and inputs.
 
 ```sh
 git clone --depth 1 --branch v0.3.0 https://github.com/vincentkoc/blood-anything.git ../peer
 git -C ../peer rev-parse HEAD
 (cd ../peer && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-python3 scripts/compare_tools.py --peer ../peer --cache ../inputs --out native.json
-python3 scripts/audit_comparison.py --peer ../peer --cache ../inputs
+python3 scripts/compare_tools.py --peer ../peer --cache ../inputs --out native.json &&
+  python3 scripts/audit_comparison.py --native native.json --peer ../peer --cache ../inputs
 ```
 
 The driver requires peer commit `8119453d9958005fea70ecec985a385c58dfc80b`.
 [Upstream files](../scripts/translation-inputs.json) are pinned and checked
-before use. The second audit rebuilds the task fingerprints from those
-files and the peer checkout. Each hosted job attaches its own `native.json`.
-The [combined file](../evidence/comparison.json) keeps both sets of raw
-results with their run ID. To repeat the exact run, check out the revision
-linked above first. Latency varies with machine, load and runtime versions.
+before use. Choose a fresh output path for each run. `--native` scores only
+the supplied file. The optional pair `--peer` and `--cache` also rebuilds
+the task fingerprints from local sources. Without `--native`, those flags
+still audit the published results. To check a downloaded job artifact alone,
+use `python3 scripts/audit_comparison.py --native native.json`.
+
+### Rerun the historical revisions
+
+Keep the current audit script. The first revision predates the combined
+report and neither historical revision supports `--native`. After setting up
+the peer and toolchain above, run both drivers in separate worktrees from a
+checkout with full history.
+
+```sh
+for rev in 91137820869e2d66a0ec79d809c8c5a2402b0754 9e97ecec0f059e3467d0bd7c89e49cf6be1b9c8a
+do
+  git worktree add --detach "../ba-$rev" "$rev" &&
+    python3 "../ba-$rev/scripts/compare_tools.py" --peer ../peer --cache ../inputs --out "native-$rev.json" &&
+    python3 scripts/audit_comparison.py --native "native-$rev.json" --peer ../peer --cache ../inputs ||
+    echo "Incomplete run for $rev" >&2
+done
+```
+
+These are the first published revision and the repeat, in order. Report both
+runs, including any failures. A single host cannot establish agreement across
+hosts. Latency varies with machine, load and runtime versions.
 
 ## What counts
 
