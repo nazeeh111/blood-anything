@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import base64
 import gzip
-import json
 import os
 from pathlib import Path
 import re
@@ -106,8 +105,9 @@ def audit(host):
     revision = host["revision"]
     require(bool(re.fullmatch("[0-9a-f]{40}", revision)) and
             all(r["revision"] == revision for r in (host["engine"], host["rust"])), "unpinned source")
-    require(len({(host[name]["system"], host[name]["machine"], host[name]["python"])
-                 for name in ("application", "rust", "engine")}) == 1, "mixed benchmark hosts")
+    require(len({(host[name]["system"], host[name]["machine"]) for name in ("application", "rust", "engine")}) == 1
+            and host["application"]["python"] == host["engine"]["python"] == host["rust"]["versions"]["python"],
+            "mixed benchmark hosts")
     inline(host["engine"])
     rust_module(host["rust"])
     application(host["application"])
