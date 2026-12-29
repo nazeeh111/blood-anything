@@ -18,7 +18,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
 NEEDED = ("agent.py", "mcp.py", "status.py", "snippet.py", "api.py", "translate.py", "translate_app.py", "translate_links.py", "translate_vectors.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/call.rb", "translate_ruby.py", "translate_text.py", "translate_argv.py", "translate_js_app.py", "translate_filters.py", "translate_tagged.py", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
-          "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
+          "accelerate.py", "hot_patch.py", "runtime/hot_patch.py", "cargo_graph.py", "engine.py", "export.py",
+          "proof.py", "mutants.py", "mutation.py", "rust_bindings.py", "rust_model.py", "rust_project.py",
+          "rust_wire.py", "workloads.py", "sync.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
 BAD = (".dylib", ".so", ".o", ".node", ".exe", ".pyc", ".pyo", ".wasm", ".a")
@@ -122,6 +124,12 @@ def agent_smoke(cli, cwd, env):
     preview = json.loads(run("translate", "-", "--language", "python", "--agent", stdin=source.encode()))
     require("port_fee" in preview["code"]["port.blood"] and preview["status"] == "emitted",
             "inline source translation failed")
+    stream = b"".join(json.dumps(dict(id=i, language="python", source=source)).encode() + b"\n"
+                      for i in (1, 2))
+    responses = [json.loads(line) for line in run("serve", stdin=stream).splitlines()]
+    require([r["id"] for r in responses] == [1, 2] and all(
+        r["ok"] and r["result"]["code"] == preview["code"] for r in responses),
+        "persistent translation differs from packaged CLI")
     calls = [("initialize", dict(protocolVersion="2025-11-25", capabilities={},
                                  clientInfo=dict(name="smoke", version="1"))),
              ("notifications/initialized", {}), ("tools/list", {}),
@@ -178,6 +186,12 @@ def exercise(cli, cwd, env, full):
             ["blood-anything", "verify", *options, "review", "--agent"], "lost requested verification options")
     if cwd.parent.name == "wheel":
         check_wheel_api(cli.with_name("python"), cwd, env)
+    (cwd / "fee.py").write_text("def fee(n): return n * 3 + 7\n")
+    invoke("translate", "fee.py", "fees")
+    require(json.loads(invoke("prove", "fees", "--agent"))["status"] == "proved", "packaged proof failed")
+    (cwd / "fee.py").write_text("def fee(n): return n * 3 + 8\n")
+    require(json.loads(invoke("sync", "fees", "--out", "updated", "--agent"))["status"] == "written",
+            "packaged sync failed")
     (cwd/"cases.jsonl").write_text('{"x":1}\n{"x":2}\n')
     args = ["compare","--cases","cases.jsonl","--json","--","/bin/cat",":::"]
     report = json.loads(invoke(*args,"/bin/cat"))
