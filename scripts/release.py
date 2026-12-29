@@ -37,7 +37,7 @@ def command(args, cwd, env, *, allowed=0):
     return proc.stdout.decode()
 
 
-def inspect(file):
+def inspect(file, env):
     if zipfile.is_zipfile(file):
         with zipfile.ZipFile(file) as arc:
             items = [(n,arc.read(n)) for n in arc.namelist()]
@@ -60,6 +60,17 @@ def inspect(file):
         require(not local, f"local path in {name}")
     for part in NEEDED:
         require(any(name.endswith("blood_anything/"+part) for name in names), f"{file} missing {part}")
+    # Reproduce the source-only checks in a fresh tree, with no checkout to
+    # supply missing docs, workflows or evidence. Reuse the validated bytes.
+    if file.name.endswith((".tar.gz", ".zip")):
+        with tempfile.TemporaryDirectory(prefix="ba-source-check-") as folder:
+            for name, data in items:
+                path = Path(folder) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            project, = Path(folder).iterdir()
+            for script in ("check_docs.py", "audit.py", "audit_comparison.py"):
+                command([sys.executable, "-B", "scripts/" + script], project, env)
     print(f"Checked {file.name} · {len(names)} members", flush=True)
 
 
@@ -228,7 +239,7 @@ def package(out, full):
                     item.compress_type = zipfile.ZIP_DEFLATED
                     arc.writestr(item, file.read_bytes())
         for artifact in out.iterdir():
-            inspect(artifact)
+            inspect(artifact, env)
         shutil.copyfile(source / "src/blood_anything/demo.html",out/"blood-anything-demo.html")
         for form in ("wheel","source","npm","zip"):
             room = work/form

@@ -122,8 +122,10 @@ python3 scripts/release.py --full --out dist/local
 ```
 
 The command stages public paths, builds a source archive, wheel, npm tarball and source ZIP,
-inspects their members and installs them in separate temporary directories. Every package
-must pass actual profile, comparison, mismatch, skill and offline demo checks. The full mode
+inspects their members and installs them in separate temporary directories.
+It unpacks each source archive into a fresh directory, checks the local links
+and audits the evidence there. Every package must pass the profile, comparison,
+mismatch, skill and offline demo checks. The full mode
 adds a real native port and a dual-target app. The release directory also contains the
 portable HTML. No deployment or publishing command runs. Checksums detect changed bytes
 only when their reference is trusted.

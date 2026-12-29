@@ -22,5 +22,5 @@ blood-anything = "blood_anything.cli:main"
 
 [tool.uv.build-backend]
 module-name = "blood_anything"
-source-include = ["bin/blood-anything", "package.json", "demo/**", "evidence/**", "tests/**", "docs/**", "examples/**", "scripts/**", "THIRD_PARTY.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "llms.txt"]
+source-include = [".github/workflows/*.yml", "bin/blood-anything", "package.json", "demo/**", "evidence/**", "tests/**", "docs/**", "examples/**", "scripts/**", "THIRD_PARTY.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "llms.txt"]
 source-exclude = ["**/.blood-anything", "**/.blood-anything/**", "**/.blood", "**/.blood/**", "**/__pycache__", "**/*.pyc", "**/.b2-*/**", "**/.DS_Store"]
