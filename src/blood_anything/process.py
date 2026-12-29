@@ -82,8 +82,9 @@ def spawn(cmd, cwd, data=b"", *, env=None, timeout=30.0, limit=LIMIT):
 
 def checked(cmd, cwd, *, timeout=300, env=None, data=b""):
     out, err, code, _, _, _ = spawn(cmd, cwd, data, timeout=timeout, env=env)
-    # Blood can exit successfully after silently building a different checkout.
-    if b"warning: BLOOD_DB" in err and b"belongs to workspace" in err:
+    # Older releases can warn and build another checkout. 0.0.26 refuses it.
+    # Give agents the same safe recovery without exposing either local path.
+    if any(b"BLOOD_DB " in line and b"belongs to workspace" in line for line in err.splitlines()):
         raise Problem("BLOOD_DB belongs to another workspace. Unset it or select a store for this port.")
     if code:
         message = (err + out).decode(errors="replace").strip()

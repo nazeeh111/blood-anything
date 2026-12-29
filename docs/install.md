@@ -105,14 +105,25 @@ export BA_WASM_CC="$(dirname "$BLOOD_WASM_LD")/clang"
 blood-anything doctor
 ```
 
-For the native challenge, add `--blood-version 0.0.25` to the install command
-and choose a fresh directory. Reuse an existing verified toolchain when possible.
-Keep each version's compiler store separate. The installer leaves your shell profile alone. If a managed runner prevents atomic renames
-inside a workspace, use a writable private temporary directory for TMPDIR and XDG_CACHE_HOME.
-The installer can reuse archives through `--cache DIRECTORY`. Its default
-download cache is `.blood-anything/downloads`. The sample sweeps and lift tests
-use a private, temporary compiler store per experiment. The application itself lets
-Blood manage a compatible per-workspace store. No global update is required.
+For the native challenge, add `--blood-version 0.0.25` and choose a fresh
+directory. Reuse an installed toolchain across ports. The installer leaves
+your shell profile alone. It reuses verified downloads in
+`.blood-anything/downloads` or the directory you supply with `--cache`.
+
+### When a second port cannot build
+
+Leave `BLOOD_DB` unset so Blood can choose a store per workspace. If you set it
+explicitly, give each port and compiler version a separate store. When Blood
+reports that the store belongs to another workspace, keep the existing store
+intact. Retry just that command without the override.
+
+```sh
+env -u BLOOD_DB blood-anything verify draft
+```
+
+A prepared plan keeps the selected inputs and targets. If a managed runner
+prevents atomic renames, use a writable private temporary directory for
+`TMPDIR` and `XDG_CACHE_HOME`.
 
 ## Release verification
 

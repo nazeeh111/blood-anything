@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 import itertools
-from pathlib import Path
 import re
 
 from .core import Problem, atomic, mkdir, require, save, within
