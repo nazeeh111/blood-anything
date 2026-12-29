@@ -49,7 +49,7 @@ trusted code. Importing a module can run top-level statements. Keep workload
 drivers separate from pure libraries or guard the Python entry point with
 `if __name__ == "__main__":`. Function checks cover the library boundary.
 The workload plan tests your integrated application separately. For a supported
-[integer stdin command](translation.md#translate-a-python-command) or [Node command](translation.md#translate-a-node-command), the first
+[Python stdin command](translation.md#translate-a-python-command) or [Node command](translation.md#translate-a-node-command), the first
 run can wire the generated application into the workload plan directly. Repeat
 `go` to verify the command on the saved input. No production switch occurs.
 
@@ -182,8 +182,9 @@ library or an external service can escape a file audit. Re-run verification afte
 
 If you intentionally change the corpus or original, compare the existing recording and first
 response before `record --refresh`. It preserves the replaced document under history.
-A failing run invalidates the latest pass. A minimized input becomes a regression checked on
-future runs. Preserve the regression even after the port is repaired.
+A failing run invalidates the latest pass. Future checks replay the minimized input.
+If the failure came from a generated challenge, they also replay the original
+request. Keep both fixtures after repairing the port.
 
 ```sh
 blood-anything verify

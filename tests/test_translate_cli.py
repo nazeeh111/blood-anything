@@ -108,6 +108,17 @@ class TranslateCLI(unittest.TestCase):
         self.assertEqual(plan["cases"], [{"base64": "MTkK"}])
         self.assertNotIn("evidence", first)
 
+    def test_verify_rederives_python_input_types_before_creating_a_plan(self):
+        (self.root / "fits.py").write_text(
+            "def fits(text, n): return len(text) <= n\nprint(fits(input(), int(input())))\n")
+        report = self.cli("translate", "fits.py", "draft", "--app")
+        self.assertEqual(report["hints"], {"fits": ["str", "i32"]})
+        report["hints"]["fits"] = ["i32", "i32"]
+        (self.root / "draft/translation.json").write_text(json.dumps(report))
+        error = self.cli("verify", "draft", status=2)
+        self.assertIn("signature changed", error["reason"])
+        self.assertFalse((self.root / "draft/blood-anything.json").exists())
+
     def test_folder_verification_keeps_edits_and_rejects_stale_sources(self):
         source = self.root / "maths.py"
         source.write_text("def double(n): return n + n\n")

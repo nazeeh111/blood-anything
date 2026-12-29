@@ -157,8 +157,14 @@ def exercise(cli, cwd, env, full):
     require("port_score" in draft.read_text(), "missing measured function")
     resume = json.loads(invoke("status", ".blood-anything/draft", "--agent"))
     require(resume["status"] == "emitted" and resume["next"]["runs_code"], "wrong draft handoff")
-    emitted = json.loads(invoke("translate", "calc.py", "review", "--json"))
-    require(emitted["status"] == "emitted" and emitted["emitted"] == 1, "bad source translation")
+    (cwd / "label.py").write_text("def fits(s, n): return len(s) <= n\nprint(fits(input(), int(input())))\n")
+    options = ["--target", "both", "--count", "1", "--min", "7", "--max", "7", "--seed", "99"]
+    draft = json.loads(invoke("translate", "label.py", "review", "--app", *options, "--agent"))
+    resumed = json.loads(invoke("status", "review", "--agent"))
+    require(draft["status"] == "emitted" and draft["kind"] == "app" and draft["emitted"] == 1,
+            "missing Python text command")
+    require(resumed["next"] == draft["next"] and resumed["next"]["argv"] ==
+            ["blood-anything", "verify", *options, "review", "--agent"], "lost requested verification options")
     if cwd.parent.name == "wheel":
         check_wheel_api(cli.with_name("python"), cwd, env)
     (cwd/"cases.jsonl").write_text('{"x":1}\n{"x":2}\n')

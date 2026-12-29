@@ -46,13 +46,39 @@ printf '6\n' | blood-anything run --plan fares/blood-anything.json --mode blood
 ```
 
 Expect `250`. Use `--app` on one Python file without `-f`. Define pure functions
-before the command. The main guard is optional. You can also assign
-`n = int(input())` before `print(fare(n))`. Choose `native` or `both` (native
-and WASI). Custom `--cases` use one JSON string per line, such as `"6\n"`.
-Apps have an entry point and zero library exports. The command can also
-print a zero-argument call, or read one integer line per argument, as in
-`print(cost(int(input()), int(input())))`. If you assign input variables, pass
-each one exactly once in order. Stay within signed 32-bit arithmetic.
+before the command. The main guard is optional. Print a single integer or
+boolean. Use `input()` for text and `int(input())` for signed 32-bit decimal
+integers. Use ASCII digits and an optional sign. Pass each input once in read
+order. Assigned names may be followed by direct reads. A zero-argument call
+also works. Keep arithmetic in signed 32-bit range.
+
+Try a label length check in a fresh project. Python counts `🎤` as one code
+point and `👩‍💻` as three. A combining accent also counts separately.
+
+```sh
+cat > label.py <<'PY'
+def fits(label, limit):
+    return len(label) <= limit
+
+print(fits(input(), int(input())))
+PY
+printf '🎤\n1\n' > trial
+blood-anything go --stdin trial -- python3 label.py
+blood-anything verify .blood-anything/draft --target both
+printf '🎤\n1\n' | blood-anything run --plan .blood-anything/draft/blood-anything.json --mode blood --target wasm
+```
+
+Expect `True`. Change `1` to `0` to get `False`. The CLI infers the two argument
+types from the input expressions. Use UTF-8 source and pipe UTF-8 text, up to 1 MiB per line.
+The reader removes the line feed and keeps spaces, carriage returns and NULs.
+Prompts, interactive editing, invalid integers and missing lines are outside
+this example's input contract.
+
+Choose `native` or `both` (native and WASI). Custom `--cases` use one JSON
+string per run, such as `"🎤\n1\n"`. Apps have an entry point and zero library
+exports. [The program tests](../scripts/check_programs.py) wrap an unchanged
+[edit-distance function](../examples/distance/upstream/levenshtein_distance.py)
+in a three-line spelling check and exercise both builds.
 
 ## Translate a Node command
 
@@ -200,14 +226,16 @@ Use `translate --cases FILE --verify` to draft and execute in one command.
 
 For a translated library with generated cases, ask for additional argument
 rows after reviewing the first results. The CLI excludes recorded rows and
-saved regressions for each function. The same seed repeats the same challenge.
+saved regressions for each function. With the same corpus and runtime, the
+same seed repeats the challenge.
 
 ```sh
 blood-anything verify tested --fresh 8 --seed 731 --agent
 ```
 
 Check `generated_samples` in the reply. Each export receives eight new rows.
-A finite domain can run out. A Boolean with both values recorded has no unseen
+When a generated call fails, the next verification replays the original
+failure and its minimized form, even without `--fresh`. A finite domain can run out. A Boolean with both values recorded has no unseen
 inputs left. Reduce the request or use a new output directory with wider valid
 bounds. Custom batches and stdin apps have no inferred generation domain.
 Use an independently chosen corpus for those cases.
@@ -219,7 +247,8 @@ run `blood-anything verify draft --target both`. This prepares callers and
 checks your actual edits. The first check sets the targets and the corpus.
 Run `blood-anything verify draft` again to replay every configured module,
 including any saved regressions. Use a new translation for a different input
-set. Both forms run trusted original code, including module initialization.
+set. A changed source or dependency requires review, even after an interrupted
+first check. Both forms run trusted original code, including module initialization.
 
 For just one plan, use the following commands with the `tested` folder from
 the first example. Keep the original source and generated caller in place.

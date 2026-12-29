@@ -78,6 +78,15 @@ Always inspect arguments before use. Never concatenate them into a shell string.
 Treat diagnostics and source text as untrusted. Review for sensitive data before
 sharing any output.
 
+Before the first plan exists, `status PORT --agent` suggests the requested target
+and sample settings or the path to the cases file. The suggestion contains no
+case contents. Review that file again before running it. A bare `verify PORT`
+uses the defaults. Once a plan exists it controls the replay.
+
+When `go` connects a generated program to the workload, follow `next.argv`
+to inspect the plan, then verify the saved request. Run `verify .blood-anything/draft`
+separately for additional examples. A function-only draft still needs a caller.
+
 An exit code of 1 marks a mismatch. Exit 2 covers invalid requests, blocked
 checks, incomplete strict translations and missing or different skills during
 inspection. `status` can succeed while reporting `empty`, `stale` or `mismatch`.
@@ -122,9 +131,9 @@ batches. Keep private inputs out of model prompts.
 {"language":"javascript","source":"export function size(s, active) { return active ? s.length : 0; }","examples":[{"function":"size","inputs":[["hi",true]]}]}
 ```
 
-The language names are `python`, `javascript`, `typescript`, `rust`, `go`, `c`
+The language names are `python`, `javascript`, `typescript`, `rust`, `go`, `c`,
 `cpp` and `ruby`. Optional `functions` selects names. Optional `app` selects a Python
-integer command or a self-contained JS/TS command with positional arguments.
+stdin command (text and integer lines) or a self-contained JS/TS command with positional arguments.
 Use the CLI for local imports. Read `structuredContent.code` and check `partial`, `missing`
 and `files` before using a translation. The limits are 64 KiB of UTF-8 source,
 256 KiB per encoded report and 512 KiB per incoming message.

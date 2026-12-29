@@ -46,7 +46,7 @@ def _read_modules(paths, base, hints=None, node_entry=None):
         raw = path.read_bytes()
         records[rel] = dict(path=rel, language=language(path), sha256=digest(raw), functions=[])
         try:
-            sources[rel] = raw.decode("utf-8-sig")
+            sources[rel] = raw.decode("utf-8" if language(path) == "python" else "utf-8-sig")
         except UnicodeError as exc:
             records[rel]["error"] = str(exc)
     if node_entry:
@@ -214,7 +214,7 @@ def _write_package(port, units):
             atomic(port / record["output"], ("\n\n".join(code) + "\n").encode(), new=True)
 
 
-def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None, custom=None):
+def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None, custom=None, pending=None):
     """Generate a manifest and package. Do not run the input or any compiler."""
     require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
     if paths is None:
@@ -226,6 +226,7 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
     base = base.resolve()
     wanted = set(functions)
     node = False
+    hints = {} if app else input_hints(custom, defer_width=True)
     if app:
         require(not wanted and source.is_file() and language(source) in {"python", *_JS},
                 "--app expects one Python, JavaScript or TypeScript file and no --function filter")
@@ -241,10 +242,12 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
             wanted = {ENTRY}
         else:
             from .translate_app import parse_app
-            wanted = {parse_app(original.decode("utf-8-sig"))}
-    hints = {} if app else input_hints(custom, defer_width=True)
+            entry, params = parse_app(original.decode("utf-8"))
+            wanted = {entry}
+            if "str" in params:
+                hints = {entry: params}
     records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node)
-    if hints:
+    if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),
                 "example batches require a selected, unambiguous function")
@@ -260,6 +263,8 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
                    source_root=os.path.relpath(base, out), selected=sorted(wanted),
                    emitted=generated, blocked=len(rows) - generated, unreadable=errors,
                    missing=missing, exports=sum(len(t) for _, _, t in units), partial=partial)
+    if pending and generated:
+        summary["pending"] = pending
     if hints:
         summary["hints"] = hints
     if entry_file is not None:
@@ -278,10 +283,9 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
         if node:
             from .translate_argv import main_function
             summary["node_args"] = spec["params"]
-            main = main_function(spec["symbol"], spec["params"], spec["result"])
         else:
             from .translate_app import main_function
-            main = main_function(spec["symbol"], summary["arity"])
+        main = main_function(spec["symbol"], spec["params"], spec["result"])
     out.mkdir(parents=True, mode=0o700)
     if generated:
         if app:
@@ -416,9 +420,10 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
             program, protocol = "node", "argv"
         else:
             if requests is None:
-                signature = {"params": ["i32"] * report["arity"]}
-                batch, = cases({report["entry"]: signature}, count, seed, low, high)
-                requests = ["".join(f"{n}\n" for n in row) for row in batch["inputs"]]
+                batch, = cases(units[0][2], count, seed, low, high)
+                # Each Python input() consumes one line. Keep CR and NUL on the wire.
+                requests = ["".join(str(v).replace("\n", "␊") + "\n" for v in row)
+                            for row in batch["inputs"]]
             require(requests and all(isinstance(s, str) for s in requests), "expected JSONL stdin strings")
             program, protocol = "python3", "stdio"
         plan = dict(version=1, original=[program, os.path.relpath(original, out)], protocol=protocol,
@@ -446,6 +451,25 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
         _manifest(base, out, rec, exports, label=tag, target=target, custom=batch,
                   count=count, seed=seed, low=low, high=high, node=js and target != "wasm",
                   records=report["files"])
+
+
+def _draft_sources(out, report):
+    """Cover every selected file, including helpers and skipped siblings on replay."""
+    require("source_root" in report, "this draft predates in-place verification, use translate --verify")
+    base = (out / report["source_root"]).resolve()
+    paths = []
+    for rec in report["files"]:
+        src = within(base, rec["path"])
+        require(not any(p.startswith(".env") for p in src.parts)
+                and src.is_file() and file_hash(src) == rec["sha256"],
+                f"stale draft, original changed: {rec['path']}")
+        paths.append(src)
+    if "node_args" in report:
+        from .translate_links import js_dependencies
+        deps = js_dependencies(base, paths[0], report["files"])
+        require({p.relative_to(base).as_posix(): h for p, h in deps.items()} == report["dependencies"],
+                "stale draft, original imports changed")
+    return base, paths
 
 
 def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
@@ -482,36 +506,48 @@ def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
     # A later module could have changed a dependency of an earlier one.
     for rec in selected:
         Session.from_path(within(out, rec["plan"])).audit()
+    _draft_sources(out, report)
     report["status"] = "sampled"
 
 
+def _prepare_plans(base, out, units, report, fresh, options):
+    # Keep paths relative to a sibling of the final directory. A failed
+    # compiler or invalid batch must leave the edited draft retryable.
+    require(not base.is_relative_to(out), "source cannot be inside the translation output")
+    staged_units, staged = deepcopy((units, report))
+    with TemporaryDirectory(prefix=".ba-callers-", dir=out.parent) as scratch:
+        stage = Path(scratch)
+        _prepare(base, stage, staged_units, staged, **options)
+        if fresh:
+            from .session import Session
+            for rec in staged["files"]:
+                if "plan" in rec:
+                    session = Session.from_path(stage / rec["plan"], read_only=True)
+                    session.preflight_fresh(fresh, options.get("seed"))
+        for child in stage.iterdir():
+            dest = out / child.name
+            require(not dest.exists() and not dest.is_symlink(), f"kept existing {dest}")
+        for child in sorted(stage.rglob("*")):
+            dest = out / child.relative_to(stage)
+            if child.is_dir():
+                dest.mkdir(mode=0o700)
+            else:
+                os.link(child, dest)
+    report["files"] = staged["files"]
+    report.pop("pending", None)
+    for rec in report["files"]:
+        if "plan" in rec:
+            rec["plan_sha256"] = file_hash(out / rec["plan"])
+
+
 def _verify(base, out, units, report, *, compiler, budget=40, fresh=None, **options):
+    # Validate all requested cases before changing the draft's saved state.
+    if units is not None:
+        _prepare_plans(base, out, units, report, fresh, options)
     report["status"] = "incomplete"
     report.pop("difference", None)
     save(out / "translation.json", report)
     try:
-        if units is not None:
-            # Keep paths relative to a sibling of the final directory. A failed
-            # compiler or invalid batch must leave the edited draft retryable.
-            require(not base.is_relative_to(out), "source cannot be inside the translation output")
-            staged_units, staged = deepcopy((units, report))
-            with TemporaryDirectory(prefix=".ba-callers-", dir=out.parent) as scratch:
-                stage = Path(scratch)
-                _prepare(base, stage, staged_units, staged, **options)
-                for child in stage.iterdir():
-                    dest = out / child.name
-                    require(not dest.exists() and not dest.is_symlink(), f"kept existing {dest}")
-                for child in sorted(stage.rglob("*")):
-                    dest = out / child.relative_to(stage)
-                    if child.is_dir():
-                        dest.mkdir(mode=0o700)
-                    else:
-                        os.link(child, dest)
-            report["files"] = staged["files"]
-            for rec in report["files"]:
-                if "plan" in rec:
-                    rec["plan_sha256"] = file_hash(out / rec["plan"])
-            save(out / "translation.json", report)
         _replay(out, report, compiler, budget, fresh, options.get("seed"))
     except Failure as exc:
         report["status"] = "mismatch"
@@ -542,7 +578,9 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     require(isinstance(report, dict) and report.get("version") == 1 and report.get("emitted")
             and report.get("files"), "expected a translation with emitted functions")
     blood_sources(within(out, "port"))
+    base, paths = _draft_sources(out, report)
     if fresh:
+        require(1 <= fresh <= 10000, "fresh sample count must be 1..10000")
         require(report.get("kind") != "app" and inputs is None,
                 "--fresh requires a library with generated inputs, not custom cases or an application")
     if any("plan" in r for r in report["files"]):
@@ -557,20 +595,14 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                 port = plan["port"]
                 require(not fresh or plan.get("domain", {}).get("type") == "calls",
                         "--fresh needs a library translated with generated inputs and sample bounds")
+                if fresh:
+                    from .session import Session
+                    Session.from_path(plan_file, read_only=True).preflight_fresh(fresh, seed)
                 targets = list(port.get("adapters", port.get("targets", [])))
                 require(target is None or targets == (["native", "wasm"] if target == "both" else [target]),
                         "this translation already has targets, replay without --target")
         return _verify(None, out, None, report, compiler=compiler, budget=budget, fresh=fresh, seed=seed)
 
-    require("source_root" in report, "this draft predates in-place verification, use translate --verify")
-    base = (out / report["source_root"]).resolve()
-    paths = []
-    for rec in report["files"]:
-        src = within(base, rec["path"])
-        require(not any(p.startswith(".env") for p in src.parts)
-                and src.is_file() and file_hash(src) == rec["sha256"],
-                f"stale draft, original changed: {rec['path']}")
-        paths.append(src)
     hints = report.get("hints", {})
     require(isinstance(hints, dict) and all(isinstance(t, list) and all(isinstance(k, str) for k in t)
                                             for t in hints.values()), "invalid translation hints")
@@ -584,8 +616,12 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                 "application signature changed")
     elif report.get("kind") == "app":
         from .translate_app import parse_app
-        require(len(paths) == 1 and parse_app(paths[0].read_text(encoding="utf-8-sig")) == report["entry"],
-                "application entry changed")
+        require(len(paths) == 1, "expected a single Python application")
+        entry, params = parse_app(paths[0].read_text(encoding="utf-8"))
+        require(entry == report["entry"] and report["arity"] == len(params)
+                and hints == ({entry: params} if "str" in params else {})
+                and units and list(units[0][2]) == [entry] and units[0][2][entry]["params"] == params,
+                "application signature changed")
     else:
         require(records == report["files"], "translation metadata changed, review the draft")
         report["files"] = records
@@ -601,8 +637,20 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     require(not app or target != "wasm", "choose native or both for applications")
     require(verify or not app or inputs is None, "use --verify for --app with --cases")
     custom = _batches(inputs)
+    # Keep requested options for suggestions only, never the compiler or case contents.
+    pending = {"target": target} if target != "native" else {}
+    if inputs is not None:
+        pending["cases"] = os.path.relpath(inputs.absolute(), out)
+    else:
+        from .runtime.call import SAFE
+        require(1 <= count <= 10000, "sample count must be 1..10000")
+        require(-SAFE <= low <= high <= SAFE, "sample bounds must be ordered JSON-safe integers")
+        for name, value, default in (("count", count, 32), ("min", low, -16),
+                                     ("max", high, 16), ("seed", seed, 42)):
+            if value != default:
+                pending[name] = value
     base, units, report = lower(source, out, functions=functions, languages=languages,
-                                app=app, custom=custom)
+                                app=app, custom=custom, pending=pending)
     if not report["emitted"] or (not verify and not check):
         return report
     if verify:
@@ -653,5 +701,6 @@ def describe(report, out):
     if report["status"] == "sampled" and len(plans) == 1:
         text.append(f"Audit   blood-anything audit --plan {quote(path_argument(out / plans[0]))}")
     elif not plans and (report.get("exports") or report.get("kind") == "app"):
-        text.append(f"Verify trusted source   blood-anything verify {quote(path_argument(out))}")
+        from .agent import verification_command
+        text.append("Verify trusted source   " + verification_command(out, report.get("pending")))
     return "\n".join(text)

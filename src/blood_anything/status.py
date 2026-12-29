@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from .build import blood_sources
 from .core import STATE, Problem, file_hash, key, load, open_seal, require
+from .runtime.call import SAFE
 from .session import PLAN, Session, plan_path
-
 
 _ERRORS = (Problem, OSError, TypeError, ValueError, KeyError, AttributeError, IndexError,
            RuntimeError, OverflowError)
@@ -44,6 +44,9 @@ def _plan(root, path, *, record=None, sources=None):
         if session.port and "dir" in session.port:
             port = _path(session.root, session.port["dir"], inside=True)
             result["port"] = os.path.relpath(port, root)
+            if (session.port["kind"] == "app" and path == session.work / "plan.json"
+                    and port == session.work / "draft" / "port"):
+                result["workload_draft"] = True
         first = _path(session.work, "first.json")
         baseline = _path(session.work, session.baseline)
         latest = _path(session.work, session.latest)
@@ -95,6 +98,26 @@ def _plan(root, path, *, record=None, sources=None):
         return dict(result, status="stale", reason="Saved evidence no longer matches this plan or its files.")
 
 
+def _pending(folder, options, app):
+    """Check a saved suggestion without reading cases or accepting arbitrary argv."""
+    require(isinstance(options, dict), "invalid check options")
+    if "target" in options:
+        targets = ("both",) if app else ("wasm", "both")
+        require(options["target"] in targets, "invalid target")
+    if "cases" in options:
+        name = options["cases"]
+        require(options.keys() <= {"target", "cases"} and isinstance(name, str)
+                and name and "\0" not in name and not Path(name).is_absolute()
+                and _path(folder, name).is_file(), "invalid cases path")
+    else:
+        require(options.keys() <= {"target", "count", "min", "max", "seed"}
+                and all(type(value) is int for key, value in options.items() if key != "target")
+                and 1 <= options.get("count", 32) <= 10000
+                and -SAFE <= options.get("min", -16) <= options.get("max", 16) <= SAFE,
+                "invalid sample options")
+    return options
+
+
 def _translation(root, folder):
     rel = os.path.relpath(folder, root)
     result = dict(scope="translation", translation=rel, report=os.path.relpath(folder / "translation.json", root))
@@ -142,6 +165,11 @@ def _translation(root, folder):
         if not selected:
             require(data["status"] in {"checked", "emitted", "blocked", "incomplete"},
                     "missing verification plans")
+            if "pending" in data:
+                try:
+                    result["pending"] = _pending(folder, data["pending"], app)
+                except _ERRORS:
+                    return dict(result, status="stale", reason="Check options or the cases path are invalid.")
             return dict(result, status="edited" if result["edited"] else data["status"])
         expected = files[:1] if app else [
             r for r in files if any(f.get("exported") for f in r["functions"])]

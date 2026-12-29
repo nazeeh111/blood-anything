@@ -1,6 +1,7 @@
 """Small, stable handoffs for coding agents. Never attach a recorded workload."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .core import STATE, path_argument
@@ -17,6 +18,28 @@ def _command(*parts, runs=False):
     # normalizes away the dot and could otherwise dispatch against a default plan.
     return {"argv": ["blood-anything", action, *tail[:-1], path_argument(tail[-1]), "--agent"],
             "runs_code": runs}
+
+
+def verification_options(out, pending):
+    """Render only draft check options. Saved case paths are relative to the draft."""
+    if not pending:
+        return []
+    target = pending.get("target")
+    options = ["--target", target] if target in ("wasm", "both") else []
+    if "cases" in pending:
+        cases = Path(out).resolve() / pending["cases"]
+        cases = os.path.normpath(cases) if Path(out).is_absolute() else os.path.relpath(cases)
+        options += ["--cases", path_argument(cases)]
+    else:
+        for key in ("count", "min", "max", "seed"):
+            if key in pending:
+                options += ["--" + key, str(pending[key])]
+    return options
+
+
+def verification_command(out, pending):
+    from shlex import join
+    return join(["blood-anything", "verify", *verification_options(out, pending), path_argument(out)])
 
 
 def _translation(data, out):
@@ -51,7 +74,8 @@ def _translation(data, out):
         if data["status"] == "sampled":
             view["next"] = _command("status", out)
         elif data["exports"] or data.get("kind") == "app":
-            view["next"] = _command("verify", out, runs=True)
+            options = verification_options(out, data.get("pending")) if not plans else []
+            view["next"] = _command("verify", *options, out, runs=True)
     else:
         view["code"] = data["code"]
     return view
@@ -91,7 +115,6 @@ def response(args, data, code):
             report["next"] = _command("verify", directory, runs=True)
         elif getattr(args, "plan", None):
             from .session import session_root
-            import os
             base = session_root(args.plan.resolve())
             report["regression"] = os.path.relpath(base / data["regression"])
             report["next"] = _command("verify", "--plan", args.plan, runs=True)
@@ -116,11 +139,15 @@ def response(args, data, code):
                 report[field] = report[field][:5]
         if data["status"] == "empty":
             report["start"] = ["translate PATH --agent", "go --agent -- COMMAND"]
+        elif data.get("workload_draft") and data["status"] in {"profiled", "recorded"}:
+            report["next"] = _command("verify", "--plan", data["plan"], runs=True)
         elif "draft" in data and data["status"] == "profiled":
             report["next"] = _command("status", data["draft"])
         elif data["status"] in {"emitted", "edited", "checked", "mismatch", "incomplete"}:
             if data.get("translation") and (data.get("exports") or data.get("kind") == "app"):
-                report["next"] = _command("verify", data["translation"], runs=True)
+                out = data["translation"]
+                options = verification_options(out, data.get("pending"))
+                report["next"] = _command("verify", *options, out, runs=True)
             elif data.get("plan") and not data.get("translation"):
                 report["next"] = _command("verify", "--plan", data["plan"], runs=True)
         elif data["status"] == "stale":
@@ -128,12 +155,6 @@ def response(args, data, code):
     elif name == "translate" or name == "verify" and args.draft:
         out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
         report.update(_translation(data, None if "code" in data else out))
-        if name == "translate" and not args.verify and "next" in report:
-            # Preserve the requested check without copying any input rows.
-            options = ["--target", args.target] if args.target != "native" else []
-            if args.cases:
-                options += ["--cases", path_argument(args.cases)]
-            report["next"] = _command("verify", *options, out, runs=True)
     elif name in {"go", "profile"}:
         report["status"] = "profiled"
         report["method"] = data["method"]
@@ -146,7 +167,8 @@ def response(args, data, code):
             report["next"] = _command("status", "--plan", data["plan"])
             if draft := data.get("draft"):
                 report["draft"] = draft
-                report["next"] = _command("status", draft["directory"])
+                if not draft.get("workload"):
+                    report["next"] = _command("status", draft["directory"])
             if data.get("evidence"):
                 report.update(_evidence(data["evidence"]))
                 report["next"] = _command("status", "--plan", data["plan"])

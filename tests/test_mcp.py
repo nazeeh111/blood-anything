@@ -82,6 +82,17 @@ class Stdio(unittest.TestCase):
         self.assertEqual([r["error"]["code"] for r in (missing, wrong, malformed)], [-32602, -32022, -32602])
         self.assertEqual(wrong["error"]["data"]["supported"], [MODERN, LEGACY])
 
+    def test_app_preview_infers_typed_lines_without_consuming_another_message(self):
+        source = "def fits(text, n): return len(text) <= n\nprint(fits(input(), int(input())))"
+        reply, ping = self.exchange(call(1, {"language": "python", "source": source, "app": True}),
+                                    rpc(2, "ping", _meta=META))
+        data = reply["result"]["structuredContent"]
+        self.assertEqual((data["kind"], data["status"], data["exports"]), ("app", "emitted", 0))
+        self.assertEqual(data["hints"], {"fits": ["str", "i32"]})
+        self.assertIn("ba_codepoints(lines[0])", data["code"]["port.blood"])
+        self.assertEqual(ping["id"], 2)
+        self.assertNotIn("error", ping)
+
     def test_inline_examples_are_type_hints_only(self):
         private = "π👩‍💻-private-example"
         source = "export function score(text, enabled){ return enabled ? text.length : 0; }"

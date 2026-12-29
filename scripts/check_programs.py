@@ -109,6 +109,55 @@ def execute(root, name, files, entry, flags, *dependencies):
     print("PASS", name, report["emitted"], "bodies", report["targets"], flush=True)
 
 
+def text_command(root):
+    """Wrap one unchanged upstream function in a three-line spelling check."""
+    import ast
+    if __package__:
+        from .verify_distance import SOURCE, SOURCE_SHA256, checked_file
+    else:
+        from verify_distance import SOURCE, SOURCE_SHA256, checked_file
+
+    checked_file(SOURCE, SOURCE_SHA256)
+    contents = SOURCE.read_text()
+    fn, = [node for node in ast.parse(contents).body
+           if isinstance(node, ast.FunctionDef) and node.name == "levenshtein_distance_optimized"]
+    source = root / "spelling.py"
+    source.write_text(ast.get_source_segment(contents, fn) + """
+
+def close_enough(left, right, limit):
+    return levenshtein_distance_optimized(left, right) <= limit
+
+print(close_enough(input(), input(), int(input())))
+""")
+    env = {**os.environ, "BLOOD_DB": str(root / "store")}
+    (root / "trial").write_bytes(b"kitten\nsitting\n3\n")
+    first = run_json(root, env, "go", "--stdin", "trial", "--", "python3", source.name)
+    if first["draft"]["kind"] != "app" or first["draft"]["emitted"] != 2:
+        raise ValueError("go missed the spelling command or its helper")
+    draft = root / first["draft"]["directory"]
+    report = run_json(root, env, "verify", draft, "--target", "both", "--count", "13")
+    if (report["verified_samples"] != 13 or report["targets"] != ["native", "wasm"]
+            or run_json(root, env, "status", draft)["status"] != "sampled"):
+        raise ValueError("incomplete Python command verification")
+    folder = draft / report["directory"]
+    # Direct execution also checks the exact spelling and newline on stdout.
+    probes = [
+        ("kitten\nsitting\n3\n", True), ("kitten\nsitting\n2\n", False),
+        ("😀\n\n1\n", True), ("é\ne\u0301\n1\n", False), ("a\r\na\n0\n", False),
+        ("a\0\nab\n0\n", False), (" \n\n0\n", False), ("\n\n0", True),
+        ("😀" * 8300 + "\n\n8300\n", True), ("👩‍💻\n\n2\n", False),
+        ("\n\n  -0007 \r\n", False), ("🦀\n\n+2147483647", True), ("\n\n-2147483648\n", False),
+    ]
+    for data, expected in probes:
+        for cmd in (["python3", source], [folder / "app"],
+                    ["node", "--disable-warning=ExperimentalWarning", folder / "wasi.mjs"]):
+            result = subprocess.run(cmd, cwd=root, env=env, input=data.encode(), capture_output=True,
+                                    check=True, timeout=120)
+            if result.stdout != f"{expected}\n".encode() or result.stderr:
+                raise ValueError(f"wrong spelling result on {data[:16]!r} from {cmd[0]}")
+    print(f"PASS Python spelling command, 13 generated and {len(probes)} direct checks per target", flush=True)
+
+
 def js_command(root):
     """Exercise CLI arguments, missing defaults and a changed imported helper."""
     source = root / "ticket.mjs"
@@ -266,6 +315,7 @@ if __name__ == "__main__":
     for trial, *args in [
         (workload,),
         (js_command,),
+        (text_command,),
         (repair,),
         (multiple,),
         (execute, "two-lines", {"cost.py": two}, "cost.py", ["--app"]),

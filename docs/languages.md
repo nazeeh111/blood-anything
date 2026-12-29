@@ -21,7 +21,7 @@ Node bindings also need Node headers.
 
 Keep module initialization safe to repeat. For an in-process call, use
 [`load_port` with a translated library](translation.md#call-a-verified-port-from-python).
-For a single integer on stdin, see [`translate --app`](translation.md#translate-a-python-command).
+For text and integer lines on stdin, see [`translate --app`](translation.md#translate-a-python-command).
 
 Save as `bill.py`.
 

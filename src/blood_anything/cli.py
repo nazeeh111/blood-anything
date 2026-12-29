@@ -154,7 +154,10 @@ def _profile_text(report):
     if report.get("plan") and not report.get("evidence"):
         lines.append(f"\nPlan  {report['plan']}   ·   Agent task  {STATE}/TASK.md")
         if report.get("draft", {}).get("emitted"):
-            if report["draft"]["kind"] == "app":
+            if report["draft"].get("workload"):
+                lines.append(f"Replay this workload  blood-anything verify --plan {report['plan']}")
+                lines.append(f"Try additional inputs  blood-anything verify {STATE}/draft")
+            elif report["draft"]["kind"] == "app":
                 lines.append(f"Verify the command  blood-anything verify {STATE}/draft")
             elif report["draft"]["exports"]:
                 lines.append(f"Check trusted code  blood-anything verify {STATE}/draft")
@@ -202,7 +205,7 @@ def _translate(a):
                 "stdin is a static preview. To verify trusted code, translate a file or directory.")
         source = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
         require(len(source) <= MAX_SOURCE_BYTES, "source exceeds 64 KiB, translate a file")
-        data = snippet(source.decode("utf-8-sig"), a.language[0], functions=a.function,
+        data = snippet(source.decode("utf-8"), a.language[0], functions=a.function,
                        app=a.app, examples=_batches(a.cases))
         message = data["code"].get("port.blood", "").rstrip()
         if not message:
@@ -246,9 +249,12 @@ def dispatch(a):
         if data["status"] == "empty":
             lines.append("Translate a file with blood-anything translate PATH or profile a workload with go.")
         if data.get("translation") and data["status"] in ("emitted", "checked", "edited"):
+            from .agent import verification_command
+            lines.append("Verify trusted code   " + verification_command(data["translation"], data.get("pending")))
+        elif data.get("workload_draft") and data["status"] in ("profiled", "recorded"):
             from shlex import quote
             from .core import path_argument
-            lines.append("Verify trusted code   blood-anything verify " + quote(path_argument(data["translation"])))
+            lines.append("Replay this workload   blood-anything verify --plan " + quote(path_argument(data["plan"])))
         return data, "\n".join(lines)
     if a.action in ("go", "profile", "compare"):
         cmd = a.workload[1:] if a.workload[:1] == ["--"] else a.workload

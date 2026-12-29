@@ -87,7 +87,7 @@ def _entry_script(root, cmd, files):
     if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
         return
     try:
-        source = path.read_text(encoding="utf-8-sig")
+        source = path.read_text(encoding="utf-8-sig" if node else "utf-8")
         if node:
             from .translate_js_app import parse_command, check_args
             command = parse_command(source, path.name)
@@ -113,7 +113,9 @@ def draft_hot_module(report, root, work, cmd):
                     "refusing symlink in draft")
             result = load(out / "translation.json")
             require(isinstance(result, dict) and result.get("version") == 1, "unrecognized draft")
+            from .status import inspect_status
             path = result.get("entry_file") or result["files"][0]["path"]
+            result["status"] = inspect_status(root, out)["status"]
             report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
         else:
             app = _entry_script(root, cmd, files)
@@ -170,7 +172,10 @@ def task(report, path):
             f"Emitted {draft['emitted']} bodies. Skipped {draft['blocked']}. Keep local edits.",
             f"Inspect with `blood-anything status {directory} --agent`.",
         ]
-        if draft["kind"] == "app" or draft["exports"]:
+        if draft.get("workload"):
+            lines.append(f"Check the saved workload with `blood-anything verify --plan {path} --agent`.")
+            lines.append(f"Check additional inputs separately with `blood-anything verify {directory} --agent`.")
+        elif draft["kind"] == "app" or draft["exports"]:
             lines.append(f"On trusted code, run `blood-anything verify {directory} --agent`.")
         if draft["kind"] == "library":
             lines += [
@@ -268,6 +273,9 @@ def go(args, cmd):
     report["stage"] = "profiled"
     if existing and not args.profile_only and path == work / "plan.json":
         draft_hot_module(report, root, work, cmd)
+    if (report.get("draft", {}).get("kind") == "app" and port.get("kind") == "app"
+            and port.get("dir") == f"{STATE}/draft/port"):
+        report["draft"]["workload"] = True
     save(work / "profile.json", report)
     atomic(work / "TASK.md", task(report, report["plan"]).encode())
     if existing and not args.profile_only and port and (
