@@ -1,0 +1,172 @@
+"""Upgrade transactions use synthetic archives and never execute their contents."""
+import io
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from blood_anything import toolchains as tools
+from blood_anything.blood_releases import version_key
+from blood_anything.core import Problem, file_hash
+
+
+def archive(binary, path, *, bad=None):
+    def add(tar, name, data, mode=0o644):
+        entry = tarfile.TarInfo(name)
+        entry.size, entry.mode = len(data), mode
+        tar.addfile(entry, io.BytesIO(data))
+
+    with tarfile.open(path, "w:gz") as tar:
+        directory = tarfile.TarInfo("sdk")
+        directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+        tar.addfile(directory)
+        add(tar, "sdk/blood", binary, 0o755)
+        add(tar, "sdk/std-store/data", b"not a compiler")
+        if bad == "traversal":
+            add(tar, "../outside", b"escape")
+        if bad == "link":
+            member = tarfile.TarInfo("sdk/bad")
+            member.type, member.linkname = tarfile.SYMTYPE, "../elsewhere"
+            tar.addfile(member)
+        if bad == "duplicate":
+            add(tar, "sdk/blood", b"different")
+
+
+class ManagedCompiler(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "controlled"
+        self.enterContext(patch.dict(os.environ, BA_TOOLCHAIN_HOME=str(self.home), BA_TOOLCHAIN_OFFLINE="",
+                                    BA_TOOLCHAIN_CACHE=""))
+        self.enterContext(patch.object(tools, "_platform", return_value="linux-x86_64"))
+        self.version = "1.5.9"
+        self.archive = self.root / "source.tar.gz"
+        self.release()
+        self.fetch = self.enterContext(patch.object(tools, "latest", side_effect=lambda known: self.info()))
+        self.download = self.enterContext(patch.object(tools.subprocess, "run", side_effect=self.transfer))
+        self.gate = self.enterContext(patch("blood_anything.compatibility.check_release", side_effect=self.check))
+
+    def release(self, version=None):
+        self.version = version or self.version
+        archive(self.version.encode(), self.archive)
+
+    def info(self):
+        return dict(version=self.version, release_id=1, url="https://github.com/anomalyco/blood/releases",
+                    sha256={"linux-x86_64": file_hash(self.archive)})
+
+    def transfer(self, args, **kw):
+        Path(args[args.index("--output") + 1]).write_bytes(self.archive.read_bytes())
+        return type("Process", (), {"returncode": 0})()
+
+    def check(self, compiler, version, *, wasm=False):
+        self.assertEqual(compiler.read_bytes().decode(), version)
+        return dict(status="sampled", checks=12, targets=["native", "wasm"] if wasm else ["native"],
+                    sha256=file_hash(compiler), version=version)
+
+    def test_no_managed_state_never_contacts_network(self):
+        self.assertIsNone(tools.selected())
+        self.assertEqual(tools.toolchain("status")["source"], "PATH")
+        self.assertFalse(self.home.exists())
+        self.fetch.assert_not_called()
+        report = tools.toolchain("check")
+        self.assertEqual(report["latest"], self.version)
+        self.assertFalse(self.home.exists())
+
+    def test_idempotence_upgrade_rollback_and_offline_pin(self):
+        old = tools.toolchain("sync", follow=True)
+        exe = Path(old["compiler"])
+        self.assertEqual(exe, tools.selected())
+        tools.toolchain("sync")
+        self.assertEqual((self.gate.call_count, self.download.call_count), (1, 1))
+        self.release("1.5.10")
+        newer = tools.toolchain("sync", wasm=True)
+        self.assertEqual(newer["previous"], old["version"])
+        self.assertTrue(exe.is_file())
+        self.assertIn("wasm", newer["test"]["targets"])
+        self.assertGreater(version_key(newer["version"]), version_key(old["version"]))
+        self.fetch.side_effect = AssertionError("offline actions must not query the network")
+        self.assertFalse(tools.toolchain("pin")["follow"])
+        self.assertEqual(tools.toolchain("rollback")["compiler"], str(exe))
+        self.assertTrue(Path(newer["compiler"]).is_file())
+        self.assertIsNone(tools.toolchain("rollback")["version"])
+        self.assertIsNone(tools.selected())
+
+    def test_rollback_prevention_and_failed_candidate_leave_exact_selection(self):
+        old = tools.toolchain("sync")
+        state = self.home / "active.json"
+        initial = state.read_bytes()
+        self.release("1.5.8")
+        with self.assertRaisesRegex(Problem, "downgrade"):
+            tools.toolchain("sync")
+        self.release("1.6.0")
+        self.gate.side_effect = Problem("compiler regression")
+        with self.assertRaisesRegex(Problem, "regression"):
+            tools.toolchain("sync")
+        self.assertEqual(state.read_bytes(), initial)
+        self.assertEqual(str(tools.selected()), old["compiler"])
+        self.assertFalse((self.home / "1.6.0-linux-x86_64").exists())
+        self.assertFalse(list(self.home.glob(".install-*")))
+
+    def test_tampered_sdk_rejected_without_a_new_download(self):
+        old = tools.toolchain("sync")
+        (Path(old["compiler"]).parent / "std-store/data").write_bytes(b"tampered")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.selected()
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.toolchain("sync")
+        self.assertEqual(self.download.call_count, 1)
+
+    def test_expiry_follow_updates_once_and_preserves_known_good_on_failure(self):
+        with patch.object(tools.time, "time", return_value=100):
+            old = tools.toolchain("sync", follow=True)
+        self.release("1.6.0")
+        with patch.object(tools.time, "time", return_value=100 + 86400):
+            with patch.object(tools, "latest", side_effect=Problem("network unavailable")), \
+                 patch("sys.stderr", new_callable=io.StringIO) as log:
+                self.assertEqual(str(tools.selected()), old["compiler"])
+                self.assertIn("Keeping", log.getvalue())
+            self.assertEqual(str(tools.selected(refresh=False)), old["compiler"])
+            with patch.dict(os.environ, BA_TOOLCHAIN_OFFLINE="1"):
+                self.assertEqual(str(tools.selected()), old["compiler"])
+            self.assertEqual(tools.selected().read_bytes(), b"1.6.0")
+            self.assertEqual(tools.selected().read_bytes(), b"1.6.0")
+        self.assertEqual(self.download.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_checksum_before_execution_and_archive_restrictions(self):
+        original = self.info()
+        self.fetch.side_effect = lambda known: original
+        self.archive.write_bytes(b"truncated")
+        with self.assertRaisesRegex(Problem, "checksum"):
+            tools.toolchain("sync")
+        self.fetch.side_effect = lambda known: self.info()
+        for bad in ("traversal", "link", "duplicate"):
+            with self.subTest(bad=bad):
+                archive(b"data", self.archive, bad=bad)
+                with self.assertRaises(Problem):
+                    tools.toolchain("sync")
+        self.gate.assert_not_called()
+        self.assertFalse((self.home / "active.json").exists())
+
+    def test_hash_checked_cache_is_reused_and_preserved(self):
+        dest = self.root / f"blood-{self.version}-linux-x86_64.tar.gz"
+        dest.write_bytes(self.archive.read_bytes())
+        with patch.dict(os.environ, BA_TOOLCHAIN_CACHE=str(self.root)):
+            tools.toolchain("sync", follow=True)
+            self.download.assert_not_called()
+            self.assertEqual(dest.read_bytes(), self.archive.read_bytes())
+
+    def test_explicit_compiler_overrides_follow_mode(self):
+        from blood_anything.build import compiler_session, compiler_info
+        with patch.object(tools, "selected", side_effect=AssertionError("unexpected refresh")), \
+             patch("blood_anything.build.checked", return_value="blood 1.2.3"), compiler_session():
+            path, _ = compiler_info(sys.executable)
+            self.assertEqual(path.resolve(), Path(sys.executable).resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()

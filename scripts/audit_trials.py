@@ -124,8 +124,8 @@ def main():
         audit(data)
         save(args.record / "report.json", data, new=True)
         encoded = base64.b64encode(gzip.compress(wire(data), mtime=0)).decode()
-        for i in range(0, len(encoded), 5800):
-            print(f"::notice title=Trials {i//5800+1} {key(data)}::{encoded[i:i+5800]}")
+        for i in range(0, len(encoded), 3600):
+            print(f"::notice title=Trials {i//3600+1} {key(data)}::{encoded[i:i+3600]}")
     else:
         hosts = load(args.file)["hosts"]
         require({item["engine"]["system"] for item in hosts} == {"Linux", "Darwin"} and len(hosts) == 2

@@ -131,6 +131,11 @@ def response(args, data, code):
                 report["next"] = _command("status", out)
         if name == "verify" and args.draft:
             report["next"] = _command("status", args.draft)
+    elif name == "toolchain":
+        report.update({k: v for k, v in data.items() if k not in {"version", "test"}})
+        report["active_version"] = data["version"]
+        if "test" in data:
+            report.update({k: data["test"][k] for k in ("targets", "checks", "sha256")})
     elif name == "export" or name == "audit" and getattr(args, "export", None):
         for field in ("status", "directory", "kind", "target", "platform", "manifest_sha256", "verified_samples"):
             report[field] = data[field]

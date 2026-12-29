@@ -2,6 +2,8 @@
 
 ## 0.1.0
 
+- Follow official compiler releases with checksum checks, isolated compatibility tests and rollback.
+
 - Time reversible workload launchers and keep the original for cases without a clear win.
 - Translate concrete Rust data modules, local Cargo path dependencies, Python text searches and Bash arithmetic.
 - Add a persistent inline translator, bounded polynomial proofs, mutation checks and edit-preserving sync.

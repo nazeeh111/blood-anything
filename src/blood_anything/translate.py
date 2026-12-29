@@ -767,11 +767,11 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     if verify:
         return _verify(base, out, units, report, target=target, custom=custom, count=count,
                        seed=seed, low=low, high=high, compiler=compiler)
-    from .build import compiler_info
+    from .build import _compiler_env, compiler_info
     from .process import checked
     try:
         exe, report["compiler"] = compiler_info(compiler, out)
-        checked([str(exe), "check"], out / "port", timeout=1200)
+        checked([str(exe), "check"], out / "port", timeout=1200, env=_compiler_env(None))
         require(blood_sources(out / "port") == report["sources"], "generated files changed")
         report["status"] = "checked"
     except Exception:

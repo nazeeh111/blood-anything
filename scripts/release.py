@@ -20,7 +20,7 @@ VERSION = json.loads((ROOT / "package.json").read_text())["version"]
 NEEDED = ("agent.py", "mcp.py", "status.py", "snippet.py", "api.py", "translate.py", "translate_app.py", "translate_links.py", "translate_vectors.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/call.rb", "translate_ruby.py", "translate_text.py", "translate_argv.py", "translate_js_app.py", "translate_filters.py", "translate_tagged.py", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "accelerate.py", "hot_patch.py", "runtime/hot_patch.py", "cargo_graph.py", "engine.py", "export.py",
           "proof.py", "mutants.py", "mutation.py", "rust_bindings.py", "rust_model.py", "rust_project.py",
-          "rust_wire.py", "workloads.py", "sync.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
+          "rust_wire.py", "workloads.py", "blood_releases.py", "compatibility.py", "toolchains.py", "sync.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
 BAD = (".dylib", ".so", ".o", ".node", ".exe", ".pyc", ".pyo", ".wasm", ".a")
@@ -120,6 +120,8 @@ def agent_smoke(cli, cwd, env):
         return result.stdout
 
     require(json.loads(run("status", "--agent"))["status"] == "empty", "unexpected project state")
+    selection = json.loads(run("toolchain", "status", "--agent"))
+    require(selection["source"] == "PATH" and not selection["follow"], "unexpected managed compiler")
     source = "raise RuntimeError('do not execute')\ndef fee(n): return n * 3 + 7\n"
     preview = json.loads(run("translate", "-", "--language", "python", "--agent", stdin=source.encode()))
     require("port_fee" in preview["code"]["port.blood"] and preview["status"] == "emitted",

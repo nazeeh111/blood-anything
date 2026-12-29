@@ -1,6 +1,8 @@
 """Build real Blood releases. Parse the compiler's C header, never guess a layout."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import platform
@@ -54,11 +56,39 @@ def read_abi(header):
     return exports
 
 
+_selection = ContextVar("blood_cli_selection", default=None)
+
+
+@contextmanager
+def compiler_session(*, refresh=True):
+    """Resolve once per CLI call, only if it actually needs the default compiler."""
+    context = {"refresh": refresh}
+    token = _selection.set(context)
+    try:
+        yield
+    finally:
+        _selection.reset(token)
+
+
 def _compiler_env(db):
+    context = _selection.get()
+    if context and context.get("managed"):
+        env = {k: v for k, v in os.environ.items()
+               if k not in {"BLOOD_DB", "BLOOD_STD_STORE", "BLOOD_CACHE_DIR"}}
+        env["BLOOD_TOOLCHAIN"] = "local"
+        if db is not None:
+            env["BLOOD_DB"] = str(db)
+        return env
     return {**os.environ, "BLOOD_DB": str(db)} if db is not None else None
 
 
 def compiler_info(compiler="blood", cwd=None, *, db=None):
+    context = _selection.get()
+    if compiler == "blood" and context is not None:
+        if "managed" not in context:
+            from .toolchains import selected
+            context["managed"] = selected(refresh=context["refresh"])
+        compiler = str(context["managed"] or compiler)
     path = executable([compiler], cwd or Path.cwd())
     version = checked([str(path), "--version"], cwd or Path.cwd(), timeout=15, env=_compiler_env(db))
     require(re.match(r"blood \d+\.\d+\.\d+", version), "expected the anomalyco Blood compiler")

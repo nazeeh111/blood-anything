@@ -54,6 +54,16 @@ jobs:
           python3 scripts/toolchain.py --blood-version "$BLOOD_RELEASE" --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
+      - name: Test the latest official release without changing the pinned toolchain
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.measurements != true)
+        env:
+          BA_TOOLCHAIN_HOME: ${{ runner.temp }}/release-check
+          BA_TOOLCHAIN_CACHE: ${{ runner.temp }}/archives
+        run: |
+          ./bin/blood-anything toolchain sync --follow --wasm
+          ./bin/blood-anything toolchain status --agent
+          ./bin/blood-anything toolchain pin
+          ./bin/blood-anything toolchain rollback
       - name: Collect and independently audit measurements
         if: inputs.measurements
         run: |

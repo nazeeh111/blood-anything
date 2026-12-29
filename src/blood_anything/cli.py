@@ -52,6 +52,10 @@ def parser(machine=None):
 
     sub.add_parser("serve", help="translate a stream of JSON Lines requests without restarting",
                    description="One inline source request per line. Read docs/agents.md for the protocol.")
+    a = command("toolchain", "check, install, follow or roll back official Blood releases")
+    a.add_argument("operation", choices=["status", "check", "sync", "pin", "rollback"], nargs="?", default="status")
+    a.add_argument("--follow", action="store_true", help="check for upgrades on compiler use after 24 hours")
+    a.add_argument("--wasm", action="store_true", help="also require WebAssembly compatibility before switching")
     a = command("export", "copy an audited binary or library into a new portable bundle")
     a.add_argument("draft", type=Path, help="complete, verified translation")
     a.add_argument("out", type=Path, help="new destination outside the draft")
@@ -255,6 +259,11 @@ def _translate(a):
 
 
 def dispatch(a):
+    if a.action == "toolchain":
+        from .toolchains import describe, toolchain
+        require(a.operation == "sync" or not (a.follow or a.wasm), "use --follow or --wasm with toolchain sync")
+        info = toolchain(a.operation, follow=True if a.follow else None, wasm=True if a.wasm else None)
+        return info, describe(info)
     if a.action == "sync":
         from .sync import describe_sync, sync
         result = sync(a.draft, destination=a.out)
@@ -366,8 +375,14 @@ def dispatch(a):
         import os
         data.update(python=sys.version.split()[0], wasm_linker=os.getenv("BLOOD_WASM_LD") or data["wasm-ld"])
         data["wasm_cc"] = os.getenv("BA_WASM_CC") or os.getenv("BLOOD_CC") or data["clang"]
-        if data["blood"]:
-            data["compiler"] = compiler_info()[1]["version"]
+        from .toolchains import home
+        if (home() / "active.json").exists() or data["blood"]:
+            from .toolchains import selected
+            managed = selected(refresh=False)
+            if managed:
+                data["blood"] = str(managed)
+            if data["blood"]:
+                data["compiler"] = compiler_info()[1]["version"]
         return data, "\n".join(f"{item:12} {path or 'not found'}" for item, path in data.items())
     if a.action == "build":
         options = dict(kind="app" if a.target.startswith("app") else "library", dir=a.directory, entry=a.entry,
@@ -462,7 +477,13 @@ def main(argv=None):
         if args.action == "mcp":
             from .mcp import serve
             return serve()
-        result, message = dispatch(args)
+        if args.action in {"doctor", "verify", "bench", "go", "mutate", "lift", "build"} or (
+                args.action == "translate" and (args.verify or args.check)):
+            from .build import compiler_session
+            with compiler_session(refresh=args.action != "doctor" and not getattr(args, "against", None)):
+                result, message = dispatch(args)
+        else:
+            result, message = dispatch(args)
         code = 0
         if args.action == "translate" and (not result["emitted"] or result["missing"]
                 or (args.strict and result["partial"])):

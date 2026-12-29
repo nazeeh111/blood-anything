@@ -91,6 +91,49 @@ change. Windows is outside the tested process model.
   extern block support, and Go 1.22+ with cgo enabled.
 - Ruby source replay needs Ruby with `json` and `bigdecimal`. The translator itself runs in Python.
 
+### Follow official Blood releases
+
+The CLI uses `blood` on `PATH` until you install a managed compiler. Check
+the official [anomalyco/blood releases](https://github.com/anomalyco/blood/releases)
+without downloading a compiler, or opt in to updates.
+
+```sh
+blood-anything toolchain check
+blood-anything toolchain sync --follow
+blood-anything toolchain status
+```
+
+Add `--wasm` to `sync` to require WebAssembly as well as native verification.
+Install Node, a Wasm-capable Clang and `wasm-ld` first. A bare `sync` installs
+the latest release once and keeps the current follow preference. The managed
+installer requires Python with `tarfile.data_filter`, `curl` and a supported
+Linux or macOS host. It leaves system executables and project code untouched.
+
+With `--follow` the first normal CLI compiler operation after 24 hours checks
+for a newer published release. There is no background process. Translating
+without `--check` or `--verify`, previewing, status and audit stay offline.
+Use `BA_TOOLCHAIN_OFFLINE=1` to skip automatic checks. An explicit compiler
+path takes precedence. Reproducible CI can still use the pinned installer below.
+
+Before a switch, the CLI cross-checks release assets and `SHA256SUMS.txt`,
+verifies the downloaded bytes, stages a private SDK, checks its reported
+version and replays 12 arithmetic and Unicode cases per selected target.
+It checks the executable and artifacts against the resulting evidence. These
+are compatibility probes for the toolkit. Run your own trusted verification
+before relying on an update in your application. A failed automatic update
+reports a warning and keeps the previous intact SDK. An altered SDK blocks use.
+
+```sh
+blood-anything toolchain pin       # Pause following and retain this compiler
+blood-anything toolchain rollback  # Return to the prior selection and pause
+```
+
+The first rollback after an initial install returns to `PATH`. The CLI keeps
+installed versions under `~/.local/share/blood-anything/toolchains`. Set
+`BA_TOOLCHAIN_HOME` to a trusted absolute directory for an isolated install.
+Point `BA_TOOLCHAIN_CACHE` at an absolute directory with previously downloaded official archives to reuse them read-only. A new archive is removed as soon as it has been unpacked. Sync reuses a
+previously verified SDK when the release and platform match.
+
 ### Optional project-local compiler download
 
 The [installer](../scripts/toolchain.py) contains the pinned archive digests. It downloads
