@@ -1,4 +1,4 @@
-"""Audit the two hosted comparison reports offline. This does not execute either CLI."""
+"""Audit a published comparison or one native.json offline, without running either CLI."""
 from __future__ import annotations
 
 import argparse
@@ -72,11 +72,15 @@ def score(row, tool):
     return 1, 1
 
 
-def audit(data, peer=None, cache=None):
-    check(type(data["run"]) is int and data["run"] > 0, "invalid run ID")
-    hosts = data["hosts"]
-    check(isinstance(hosts, list) and len(hosts) == 2 and {h["system"] for h in hosts} == COMPILERS.keys(),
-          "expected one Linux and one Darwin host")
+def audit(data, peer=None, cache=None, *, native=False):
+    if native:
+        check(data["system"] in COMPILERS, "expected a Linux or Darwin host")
+        hosts = [data]
+    else:
+        check(type(data["run"]) is int and data["run"] > 0, "invalid run ID")
+        hosts = data["hosts"]
+        check(isinstance(hosts, list) and len(hosts) == 2 and {h["system"] for h in hosts} == COMPILERS.keys(),
+              "expected one Linux and one Darwin host")
     if peer is not None or cache is not None:
         check(peer and cache, "use --peer and --cache together")
         check(identity(regenerate(peer, cache)) == CORPUS, "source, inputs or reference outputs changed")
@@ -181,16 +185,21 @@ def report(path, summary):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("path", type=Path, nargs="?", default=EVIDENCE / "comparison.json")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("path", type=Path, nargs="?", help="two-host report (default: evidence/comparison.json)")
+    source.add_argument("--native", type=Path, metavar="FILE", help="one host's native.json from compare_tools.py")
     parser.add_argument("--peer", type=Path, help="local v0.3.0 checkout")
     parser.add_argument("--cache", type=Path, help="directory of prepared upstream files")
     args = parser.parse_args()
     try:
-        data = json.loads(args.path.read_bytes(), object_pairs_hook=unique)
-        results = audit(data, args.peer, args.cache)
-        repeat = replay_timings(data) if "repeat" in data else None
+        path = args.native or args.path or EVIDENCE / "comparison.json"
+        data = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        results = audit(data, args.peer, args.cache, native=args.native is not None)
+        repeat = replay_timings(data) if args.native is None and "repeat" in data else None
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError) as exc:
         parser.error(f"invalid comparison evidence ({exc})")
+    if args.native:
+        print(f"Single host from {path} at {data['revision']}.")
     print("Each group lists CLI verifications / native matches including diagnostics / tasks.")
     for (system, tool), stats in results.items():
         groups = "  ".join(f"{g} {a}/{b}/{n}" for g, (a, b, n) in stats["groups"].items())

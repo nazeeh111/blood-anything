@@ -1,6 +1,8 @@
 """Corrupt comparison receipts and check that unsupported inputs cannot inflate a score."""
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -12,6 +14,35 @@ from scripts import audit_comparison as suite
 
 
 class PublishedRepeat(unittest.TestCase):
+    def test_native_cli_scores_the_supplied_host_and_rejects_incomplete_replay(self):
+        published = suite.EVIDENCE / "comparison.json"
+        host = json.loads(published.read_bytes())["hosts"][0]
+        row = next(r for r in host["tasks"] if r["id"] == "reserve")
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "native.json"
+
+        def run(*args):
+            path.write_text(json.dumps(host))
+            return subprocess.run([sys.executable, "-B", suite.__file__, "--native", path, *args],
+                                  capture_output=True, text=True)
+
+        original = row["nazeeh111"]
+        row["nazeeh111"] = {"reason": "draft", "detail": "unsupported input"}
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(host["revision"], result.stdout)
+        self.assertIn("total 11/11/12", result.stdout)
+        self.assertIn("total 5/6/12", result.stdout)
+        self.assertNotIn("Repeat", result.stdout)
+        self.assertNotIn("total 12/12/12", result.stdout)
+        self.assertEqual(run(published).returncode, 2)
+        self.assertIn("use --peer and --cache together", run("--peer", path.parent).stderr)
+
+        row["nazeeh111"] = original
+        original["matched"] -= 1
+        rejected = run()
+        self.assertEqual(rejected.returncode, 2)
+        self.assertIn("reserve nazeeh111 incomplete replay", rejected.stderr)
+
     def test_repeat_reconstructs_exact_files_and_rejects_drift(self):
         data = json.loads((suite.EVIDENCE / "comparison.json").read_text())
         repeat, _, pairs = suite.replay_timings(data)
