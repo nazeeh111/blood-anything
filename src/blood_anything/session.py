@@ -298,10 +298,21 @@ class Session:
     def _saved(self):
         cases = []
         for path in sorted(self.regressions().glob("ba-*.json")):
+            require(not path.is_symlink(), f"refusing symlink {path}")
             doc = open_seal(path)
             require(doc["protocol"] == self.protocol, f"stale regression {path}")
             cases.append(("regression", doc["input"], doc["expected"]))
         return cases
+
+    def _save_regression(self, value, expected):
+        fixture = {"protocol": self.protocol, "input": value, "expected": expected}
+        identity = key(fixture)
+        dest = mkdir(self.regressions()) / f"ba-{identity[:16]}.json"
+        require(not dest.is_symlink(), f"refusing symlink {dest}")
+        if not dest.exists():
+            seal(dest, fixture, new=True)
+        require(key(open_seal(dest)) == identity, "regression name conflict")
+        return str(dest.relative_to(self.root))
 
     def _failure(self, name, runner, value, expected, actual, budget, domain):
         first = difference(expected, actual)
@@ -353,23 +364,31 @@ class Session:
         right = self.stable(runner, small, "reduced port")
         diff = difference(left, right)
         require(diff, "the discrepancy was not reproducible after reduction")
-        fixture = dict(protocol=self.protocol, input=small, expected=left)
-        dest = mkdir(self.regressions()) / f"ba-{key(fixture)[:16]}.json"
-        if not dest.exists():
-            seal(dest, fixture, new=True)
-        require(key(open_seal(dest)) == key(fixture), "regression name conflict")
+        regression = self._save_regression(small, left)
         return dict(status="mismatch", target=name, input=value, expected=expected, actual=actual,
                     difference=first, reduced={"input": small, "expected": left, "actual": right,
                     "difference": diff, "probes": count, "before_bytes": size(value),
-                    "after_bytes": size(small)}, regression=str(dest.relative_to(self.root)))
+                    "after_bytes": size(small)}, regression=regression)
 
-    def _corpus(self, baseline, saved, fresh, seed, pairs):
-        corpus = list(zip(["recorded"] * len(self.cases), self.cases, baseline["observed"]))
-        corpus += saved
-        extras = generate(self.plan.get("domain"), fresh, seed, [v for _, v, _ in corpus])
-        corpus.extend(("generated", value, None) for value in extras)
+    def _fresh_options(self, count, seed):
+        return (self.plan.get("fresh", 0) if count is None else count,
+                self.plan.get("seed", 17) if seed is None else seed)
+
+    def _generate(self, saved, count, seed):
+        known = self._cases() + [v for _, v, _ in saved] if count else []
+        extras = generate(self.plan.get("domain"), count, seed, known)
         if self.protocol == "stdio":
             require(not extras, "fresh structured inputs require JSON")
+        return extras
+
+    def preflight_fresh(self, count=None, seed=None):
+        """Generate unseen inputs without recording, invoking commands or changing evidence."""
+        return self._generate(self._saved(), *self._fresh_options(count, seed))
+
+    def _corpus(self, baseline, saved, extras, pairs):
+        corpus = list(zip(["recorded"] * len(self.cases), self.cases, baseline["observed"]))
+        corpus += saved
+        corpus.extend(("generated", value, None) for value in extras)
         if pairs:
             seen = {key(v) for _, v, _ in corpus}
             for _, value in self.sizes():
@@ -383,14 +402,14 @@ class Session:
 
     def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood", shared=None):
         require(self.port, "configure port in the plan first")
+        fresh, seed = self._fresh_options(fresh, seed)
+        saved = self._saved()
+        extras = self._generate(saved, fresh, seed)
         self.invalidate("verification started")
         new = not self.baseline.exists()
         baseline = self.record() if new else self._recording()
         candidate = self.candidate()
-        seed = self.plan.get("seed", 17) if seed is None else seed
-        fresh = self.plan.get("fresh", 0) if fresh is None else fresh
-        saved = self._saved()
-        corpus = self._corpus(baseline, saved, fresh, seed, bool(pairs))
+        corpus = self._corpus(baseline, saved, extras, bool(pairs))
         runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared)
         evidence = dict(version=1, engine=__version__, python=platform.python_version(),
                         started_utc=datetime.now(timezone.utc).isoformat(), load_average=list(os.getloadavg()),
@@ -413,6 +432,9 @@ class Session:
                 actual, metrics = self.execute(runner, value, detail=True)
                 self.stable(runner, value, name, first=actual)
                 if difference(expected, actual):
+                    # Unlike recorded cases, a generated request would disappear on plain replay.
+                    if source == "generated":
+                        self._save_regression(value, expected)
                     failure = self._failure(name, runner, value, expected, actual, budget,
                                             self.plan.get("domain") if source == "generated" else None)
                     evidence.update(failure)
@@ -468,7 +490,8 @@ class Session:
                     "observed calls differ from the plan")
 
         rows = data["observations"]
-        corpus = self._corpus(baseline, saved, data["fresh"], data["seed"], "benchmark" in data)
+        extras = self._generate(saved, data["fresh"], data["seed"])
+        corpus = self._corpus(baseline, saved, extras, "benchmark" in data)
         require(len(rows) == len(corpus), "observation set changed")
         require(names == data["targets"], "target set changed")
         seen = {}

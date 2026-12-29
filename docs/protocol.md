@@ -99,10 +99,11 @@ The reducer tries smaller strings and arrays, contiguous deletions and simpler s
 With binary stdin it removes whole bytes from the decoded input, then re-encodes each proposal
 for the fixture. Sizes refer to raw bytes for stdio and canonical JSON bytes for JSON.
 It retains the field path apart from array positions, comparison kind and exit classification
-and rechecks stability. Generated cases must remain in their domain. A reduced example is a
-witness, not a proof of global minimality. The default budget is 40 attempts. Set `--budget 0`
-to keep only the observed failure. Successful repairs replay sealed regression files named
-`ba-*.json` in the configured regressions directory.
+and rechecks stability. Generated cases must remain in their domain. The reducer tries
+up to 40 candidates by default. The result may have a smaller equivalent failure.
+Set `--budget 0` to keep the observed failure unchanged. A fresh challenge saves both
+the original failing input and its reduction when they differ. Rechecks replay the
+sealed `ba-*.json` files in the configured regressions directory.
 
 ### Failure policy
 
