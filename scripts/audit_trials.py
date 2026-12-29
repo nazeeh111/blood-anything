@@ -79,6 +79,8 @@ def rust_module(data, *, local=False):
 def application(data, *, local=False):
     require(data["source_sha256"] == SOURCE_SHA256 and data["driver_sha256"] == digest(DRIVER.encode())
             and data["stale_check"] is True and data["rollback"] is True, "workload identity changed")
+    if "observed" in data:
+        require(data["observed"] == len(CASES), "observed boundary replay changed")
     sizes = [(label, [str(n), str(k)]) for label, n, k in CASES]
     calls = {key(value): int(value[1]) for _, value in sizes}
     bench = data["timings"]

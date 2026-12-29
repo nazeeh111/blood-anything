@@ -593,9 +593,9 @@ def _callers(roots, dependencies):
                 yield name, dep
 
 
-def lower_records(source: str, path: str, *, scalars: list[Function] | None = None) -> Model:
+def lower_records(source: str, path: str, *, scalars: list[Function] | None = None, tokens=None) -> Model:
     """Return the record-related part of a Rust module, with local refusals."""
-    tokens = lex(source, "rust")
+    tokens = lex(source, "rust") if tokens is None else tokens
     items = list(_items(Cursor(tokens, "rust")))
     model = Model()
     declarations, shadowed = {}, set()

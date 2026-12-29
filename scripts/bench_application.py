@@ -50,7 +50,7 @@ def setup(work):
 def run(work, pairs):
     setup(work)
     env = dict(os.environ, BLOOD_DB=str(work / ".db"), PYTHONDONTWRITEBYTECODE="1")
-    cmd = ["go", "--accelerate", "--workloads", "sizes.jsonl", "--pairs", str(pairs),
+    cmd = ["go", "--accelerate", "--timeout", "240", "--workloads", "sizes.jsonl", "--pairs", str(pairs),
            "--json", "--", "python3", "distance.py", *map(str, CASES[0][1:])]
 
     def invoke(*args, code=0):
@@ -60,6 +60,8 @@ def run(work, pairs):
 
     cli = ROOT / "bin/blood-anything"
     result = json.loads(invoke(cli, *cmd))
+    require(result["boundary"]["samples"] == len(CASES) and result["boundary"]["calls"] == [k for _, _, k in CASES],
+            "wrong observed calls at the selected boundary")
     benchmark = result["benchmark"]
     require(result["kind"] == "library" and result["samples"] > 0, "expected a real library trial")
     require(json.loads(invoke(cli, "audit", "--acceleration", benchmark, "--json")) == result,
@@ -90,6 +92,7 @@ def run(work, pairs):
     require(invoke(*result["workloads"][1]["rollback"]) == b"8\n", "rollback failed after source edit")
     return dict(command=["blood-anything", *cmd], source_sha256=SOURCE_SHA256, driver_sha256=digest(DRIVER.encode()),
                 outputs=outputs, samples=result["samples"], timings=measurements, compiler=manifest["compiler"]["version"],
+                observed=result["boundary"]["samples"],
                 verified_sources=manifest["verified_sources"], python=platform.python_version(),
                 system=platform.system(), machine=platform.machine(), stale_check=True, rollback=True)
 

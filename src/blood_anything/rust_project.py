@@ -36,24 +36,35 @@ def _scalars(items, record, bodies):
         yield method
 
 
-def render(source, raw, wanted, custom, *, inline):
+def read_module(source, raw):
+    """Share one lexical pass between the scalar and record parsers."""
+    from .translate import _read_modules
+    from .translate_tokens import lex
+    try:
+        tokens = lex(raw.decode("utf-8-sig"), "rust")
+    except (Problem, UnicodeError, RecursionError):
+        tokens = None  # Let the standard reader report malformed source.
+    return _read_modules([source], source.parent, inline=raw, rust_tokens=tokens), tokens
+
+
+def render(source, raw, wanted, custom, *, inline, prepared=None):
     """Prefer the ordinary library ABI when a selection needs no structured operation."""
-    from .translate import _closure, _emit_modules, _read_modules
+    from .translate import _closure, _emit_modules
 
     name = source.name
-    parsed = _read_modules([source], source.parent, inline=raw)
+    parsed, tokens = prepared or read_module(source, raw)
     records, items, _ = parsed
     record = records[name]
-    if "error" in record:
+    if "error" in record or tokens is None:
         return None
-    _, units = _emit_modules(*parsed, set(), track_bodies=False)
-    scalar = list(_scalars(items[name], record, iter(units[0][1] if units else [])))
-    valid = {m.name for m in scalar if m.code}
-    model = lower_records(raw.decode("utf-8-sig"), name,
-                          scalars=[fn for fn in items[name] if fn.name in valid])
+    model = lower_records(raw.decode("utf-8-sig"), name, scalars=items[name], tokens=tokens)
     structured = {m.name for m in model.functions}
     if not any(m.code and (not wanted or m.name in wanted) for m in model.functions):
         return None
+    # Emit only after choosing the module path. Errors in scalar helpers
+    # propagate through the operation graph before any package is written.
+    _, units = _emit_modules(*parsed, set(), track_bodies=False)
+    scalar = list(_scalars(items[name], record, iter(units[0][1] if units else [])))
     model.functions.extend(m for m in scalar if m.name not in structured)
     model.functions.sort(key=lambda m: m.line)
     counts = Counter(m.name for m in model.functions)

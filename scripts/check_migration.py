@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from test_cargo_oracle import WORKSPACE
 from test_rust_wire import SOURCE as RUST
+from test_rust_generics import EXAMPLE, FUNCTIONS
 from test_translate_bash import PROGRAM as BASH
 
 
@@ -91,6 +92,14 @@ def module(root):
         check(result == b"Meter__record () self Meter units= i64 3 visits= u64 5\n", result)
 
 
+def generics(root):
+    (root / "generic.rs").write_text(EXAMPLE)
+    flags = [v for name in FUNCTIONS for v in ("-f", name)]
+    report = cli(root, "translate", "generic.rs", "draft", *flags, "--strict", "--verify",
+                 "--min", "-255", "--max", "255", "--target", "both")
+    check((report["emitted"], report["exports"], report["verified_samples"]) == (4, 4, 128), report)
+
+
 def workspace(root):
     for name, text in WORKSPACE.items():
         path = root / name
@@ -111,7 +120,7 @@ def shell(root):
 
 
 if __name__ == "__main__":
-    for test in (arithmetic, module, workspace, shell):
+    for test in (arithmetic, module, generics, workspace, shell):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

@@ -88,11 +88,14 @@ def convert(value, kind):
 
 
 class Emitter:
-    def __init__(self, fn, symbols, names, language):
+    def __init__(self, fn, symbols, names, language, *, reserved=None):
         self.fn, self.symbols, self.names, self.lang = fn, symbols, names, language
         self.default = "i64" if language == "go" else "i32"
         self.result_locals = rust_result_locals(fn) if language == "rust" else set()
-        self.used = set(names.values())
+        # All bodies in a module share the immutable set of exported names.
+        self.reserved = frozenset(names.values()) if reserved is None else reserved
+        self.used = set()
+        self.hints = {}
         self.env = {}            # names definitely initialized on this path
         self.storage = {}        # Python locals first assigned in a branch
         self.prelude = []
@@ -101,9 +104,9 @@ class Emitter:
         self.loops = self.depth = 0
 
     def fresh(self, stem):
-        base = re.sub("[^a-zA-Z0-9_]", "_", stem)
+        base = stem if stem.isascii() and stem.isidentifier() else re.sub("[^a-zA-Z0-9_]", "_", stem)
         name, n = base, 1
-        while name in self.used:
+        while name in self.used or name in self.reserved:
             n += 1
             name = f"{base}_{n}"
         self.used.add(name)
@@ -171,7 +174,13 @@ class Emitter:
                 return "f64"
             if isinstance(node.op, (ast.LShift, ast.RShift)):
                 return self.hint(node.left)
-            return self.common([node.left, node.right], adding=isinstance(node.op, ast.Add))
+            if self.lang != "rust":
+                return self.common([node.left, node.right], adding=isinstance(node.op, ast.Add))
+            # Rust bindings are unique after lowering. Shared subexpressions
+            # retain their type within a statement, including inlined generics.
+            if node not in self.hints:
+                self.hints[node] = self.common([node.left, node.right], adding=isinstance(node.op, ast.Add))
+            return self.hints[node]
         if isinstance(node, ast.IfExp):
             return self.common([node.body, node.orelse])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -574,6 +583,7 @@ class Emitter:
         return block(code), stopped, after
 
     def statement(self, node):
+        self.hints.clear()
         if self.lang == "python" and (vector := vector_statement(self, node)) is not None:
             return vector, False
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -692,9 +702,9 @@ class Emitter:
         return prefix, f"while {more} && {cursor} {cmp} {bound}", setup
 
 
-def emit(fn: Function, symbols: dict[str, Function], names: dict[str, str], language: str) -> str:
+def emit(fn: Function, symbols: dict[str, Function], names: dict[str, str], language: str, *, reserved=None) -> str:
     """Render one complete function or give the caller a reason for declining it."""
     try:
-        return Emitter(fn, symbols, names, language).render()
+        return Emitter(fn, symbols, names, language, reserved=reserved).render()
     except (RecursionError, OverflowError) as exc:
         raise Problem("expression is too deep or a literal is out of range") from exc

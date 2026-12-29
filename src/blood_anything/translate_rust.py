@@ -40,9 +40,13 @@ def _variant_bindings(item: _Item) -> set[str]:
     return _VARIANTS & {item.header[1].text}
 
 
-def parse(source: str, path: str) -> list[Function]:
+def parse(source: str, path: str, *, tokens=None) -> list[Function]:
     from .rust_bindings import shadowed_types
-    items = _items(Cursor(lex(source, "rust"), "rust"))
+    items = _items(Cursor(lex(source, "rust") if tokens is None else tokens, "rust"))
+    parser_type = _Rust
+    if any(i.header[0].text == "fn" and len(i.header) > 2 and i.header[2].text == "<" for i in items):
+        from .rust_generics import generic_parser
+        parser_type = generic_parser(_Rust, items)
     # Rust allows forward references. Keep module paths distinct and decline
     # ambiguous or conditional definitions, even if one has a literal value.
     constants = {}
@@ -68,7 +72,7 @@ def parse(source: str, path: str) -> list[Function]:
             if body is None:
                 raise Problem("Rust declaration has no function body")
             hidden = aliases[module].intersection(t.text for t in header[2:] + body)
-            parser = _Rust(body, module, constants, results, shadowed[module])
+            parser = parser_type(body, module, constants, results, shadowed[module])
             fn = parser.function(name, line, header[2:])
             if hidden:
                 raise Problem(f"Rust type binding may shadow {min(hidden)}")
@@ -290,6 +294,7 @@ class _Rust(Cursor):
         self.results = results
         self.shadowed = shadowed
         self.types = {}
+        self.inferred = {}
         self.byte_views = {}
         self.rhs_start = None
         self.scopes = [{}]
@@ -511,6 +516,7 @@ class _Rust(Cursor):
         return self.expr()
 
     def statement(self) -> list[ast.stmt]:
+        self.inferred.clear()
         setup = []
         if self.accept(";"):
             return []
@@ -609,7 +615,9 @@ class _Rust(Cursor):
         if isinstance(node, ast.UnaryOp):
             return self._kind(node.operand)
         if isinstance(node, ast.BinOp):
-            return self._kind(node.left) or self._kind(node.right)
+            if node not in self.inferred:
+                self.inferred[node] = self._kind(node.left) or self._kind(node.right)
+            return self.inferred[node]
         if isinstance(node, ast.IfExp):
             return self._kind(node.body) or self._kind(node.orelse)
         if isinstance(node, ast.Subscript):

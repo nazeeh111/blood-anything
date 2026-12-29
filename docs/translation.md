@@ -394,7 +394,7 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 | JavaScript | Named exports, booleans, numbers, strings and byte loops | Async functions, dynamic property calls |
 | TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `string[]` filters, `Uint8Array` | Union parameters, generic functions |
 | Go | `int` uses `i64`, `string`, `[]byte`, byte range loops | Maps, multiple return values |
-| Rust | [Structs, enums, methods](rust.md), fixed-width numbers, `&str`, `&[u8]`, wrapping operations, local dependencies | General generics, mutable slices, build scripts |
+| Rust | [Structs, enums, methods](rust.md), fixed-width numbers, `&str`, `&[u8]`, wrapping operations, local dependencies | Arbitrary generic exports, mutable slices, build scripts |
 | Bash | [Declared integer functions](languages.md#bash-to-blood), local assignments, comparisons, ternaries | Pipelines, dynamic calls, file I/O |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |
 | Ruby | Top-level methods with explicit parameters, guards and implicit returns | Classes, blocks, dynamic dispatch |

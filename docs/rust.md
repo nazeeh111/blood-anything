@@ -81,6 +81,31 @@ Manifests and source hashes protect the replay. After a source change, `sync`
 reports affected callers and can write a new, unverified draft while preserving
 nonconflicting edits. If nothing changed, the original draft remains current.
 
+## Call a generic helper from concrete Rust
+
+Select the public, concrete wrapper. Blood Anything can specialize a single
+integer type parameter when argument types or an explicit `::<i64>` fix the
+width. For example, save the following as `discount.rs`.
+
+```rust
+fn clamp<T: Ord + Copy>(x: T, low: T, high: T) -> T {
+    if x < low { low } else if x > high { high } else { x }
+}
+
+pub fn discount(n: i32) -> i32 { clamp(n, -5, 9) }
+```
+
+```sh
+blood-anything translate discount.rs checked -f discount --strict --verify
+```
+
+The resulting package exports `port_discount`. The comparison runs the
+original Rust wrapper, including its generic call. Standalone generic exports
+remain unsupported. Specialization accepts simple value arguments and pure
+expressions using selected comparison or arithmetic bounds. Ambiguous types,
+effectful arguments and arbitrary trait implementations need separate work.
+[Concrete examples and refusal tests](../tests/test_rust_generics.py)
+
 ## What translates automatically?
 
 - Standalone modules support concrete records, nested value fields, fieldless
@@ -91,7 +116,7 @@ nonconflicting edits. If nothing changed, the original draft remains current.
   subtraction and multiplication. Checked Rust builds enable overflow checks.
 - Workspace imports cover supported local modules and selected in-tree Cargo
   path dependencies. See [selection rules](translation.md#select-files-and-functions).
-- Generic types, broad trait dispatch, procedural macros, arbitrary borrowed
+- Generic data types, broad trait dispatch, procedural macros, arbitrary borrowed
   graphs, registry resolution and build scripts need separate work. Select
   specific functions with `-f` and inspect every refusal.
 

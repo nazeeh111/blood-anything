@@ -203,6 +203,9 @@ def response(args, data, code):
                 report[field] = data[field]
         if data.get("reason"):
             report["reason"] = _short(data["reason"].splitlines()[0])
+        if live := data.get("boundary"):
+            report["boundary"] = {k: live[k] for k in ("function", "samples", "truncated", "plan")}
+            report["boundary"]["calls"] = sum(live["calls"])
         if "workloads" in data:
             report["workloads"] = [{k: row[k] for k in ("label", "status", "speedup", "interval", "launcher")}
                                    for row in data["workloads"][:8]]

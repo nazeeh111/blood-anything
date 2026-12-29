@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""An application prints the correct answer even when the migrated function is wrong."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from blood_anything.core import Failure, open_seal, require, within
+from blood_anything.hot_patch import library_port
+from blood_anything.live_calls import check_boundary
+from blood_anything.session import Session
+from blood_anything.translate import translate, verify_draft
+
+
+APP = """def score(n: int) -> int:
+    if n == 921:
+        return 42
+    return n + 1
+
+if __name__ == "__main__":
+    print(score(921) > 0)
+"""
+
+
+def test(work):
+    original = work / "app.py"
+    original.write_text(APP)
+    draft = work / "draft"
+    translate(original, draft, functions=["score"])
+    port = draft / "port/port.blood"
+    correct = port.read_bytes()
+    wrong = correct.replace(b"42i32", b"43i32")
+    require(wrong != correct, "expected score literal")
+    port.write_bytes(wrong)
+    initial = verify_draft(draft, count=16)
+    require(initial["status"] == "sampled", "the generated inputs should miss the exceptional argument")
+    prepared = Session.from_path(draft / "blood-anything.json", read_only=True)
+    command = ["python3", "app.py"]
+    port_config = library_port(work, command, draft)
+    session = Session(work, dict(version=1, original=command, protocol="stdio", cases=[""],
+                                 sources=["app.py"], port=port_config))
+    shared = (within(draft, initial["directory"]), prepared.audit()["build"])
+    application = session.verify(shared=shared)
+    row, = application["observations"]
+    require(row["results"]["native"]["metrics"]["bridge"]["calls"] == 1, "missing bridge receipt")
+    try:
+        check_boundary(session, prepared, command, shared=shared)
+    except Failure as exc:
+        regression = open_seal(within(work, exc.report["regression"]))
+        require(regression["input"] == {"function": "score", "inputs": [[921]]}
+                and regression["expected"]["stdout"] == [42], "wrong minimized observation")
+    else:
+        raise ValueError("missed the wrong intermediate value")
+    port.write_bytes(correct)
+    fixed = verify_draft(draft)
+    require(fixed["status"] == "sampled" and fixed["verified_samples"] == 17, "repair missed the regression")
+    print("Final output matched. Replayed score(921), caught 43 instead of 42, then verified the repair.")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="ba-boundary-") as temp:
+        os.environ["BLOOD_DB"] = str(Path(temp) / "db")
+        test(Path(temp).resolve())

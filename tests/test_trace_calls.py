@@ -1,0 +1,147 @@
+"""Observe trusted script calls without changing either source or command output."""
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from blood_anything.runtime.trace_calls import MAX_ROW_BYTES, MAX_ROWS, Observer, Refused
+
+TRACE = ROOT / "src/blood_anything/runtime/trace_calls.py"
+
+
+class Trace(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory(prefix="trace here "))).resolve()
+        self.app = self.root / "calculate.py"
+        self.report = self.root / "calls.json"
+        self.env = dict(os.environ, BA_TRACE_PATH=str(self.report))
+
+    def invoke(self, source=None, line=1, *, direct=False, stdin=b""):
+        prefix = [] if direct else [TRACE, source or self.app.name, "fee", str(line)]
+        return subprocess.run([sys.executable, "-B", *prefix, self.app.name, "two words", "", "🌊", "-v"],
+                              input=stdin, env=self.env, cwd=self.root, capture_output=True, timeout=30)
+
+    def test_entry_identity_keyword_binding_and_stdio(self):
+        self.app.write_text("""import sys, __main__
+def fee(x, /, y):
+    x += 2
+    return x * y
+assert vars(__main__) is globals()
+print(__name__, __file__, sys.argv, sys.orig_argv, sys.path[0])
+print("diagnostic", file=sys.stderr)
+print(fee(int(input()), y=4))
+sys.exit(0)
+""")
+        before = self.app.read_bytes()
+        normal = self.invoke(direct=True, stdin=b"5\n")
+        traced = self.invoke(line=2, stdin=b"5\n")
+        self.assertEqual((normal.returncode, normal.stdout, normal.stderr), (0, traced.stdout, traced.stderr))
+        self.assertEqual(traced.returncode, 0)
+        self.assertEqual(self.app.read_bytes(), before)
+        self.assertEqual(json.loads(self.report.read_bytes()), dict(version=1, calls=1, truncated=False,
+                         distinct_lower_bound=1, rows=[dict(args=[5, 4], value=28)]))
+        self.assertFalse(self.report.stat().st_mode & 0o077)
+
+    def test_sibling_ignores_recursion_and_other_definitions(self):
+        (self.root / "ops.py").write_text("""def fee(n):
+    return 1 if n <= 1 else n * fee(n - 1)
+""")
+        self.app.write_text("""def fee(n): return 0
+from ops import fee as factorial
+def other():
+    def fee(n): return 99
+    return fee(4)
+print(fee(0), other(), factorial(5), factorial(5), factorial(3))
+""")
+        result = self.invoke("ops.py")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0 99 120 120 6\n", b""))
+        data = json.loads(self.report.read_bytes())
+        self.assertEqual((data["calls"], data["distinct_lower_bound"]), (3, 2))
+        self.assertEqual(data["rows"], [dict(args=[5], value=120), dict(args=[3], value=6)])
+
+    def test_unicode_bytes_boolean_and_signed_zero(self):
+        self.app.write_text('def fee(text, data, flag, x): return x\n'
+                            'for x in (0.0, -0.0): fee("é🌊\\x00", b"\\x00\\xff", True, x)\n')
+        proc = self.invoke()
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
+        values = json.loads(self.report.read_bytes())["rows"]
+        self.assertEqual([math.copysign(1, row["value"]) for row in values], [1, -1])
+        self.assertEqual(values[0]["args"][:2], ["é🌊\0", [0, 255]])
+        self.assertIs(values[0]["args"][2], True)
+
+    def test_refuse_unobserved_unstable_or_invalid_calls(self):
+        for source in (
+                "def fee(x): return x\n",
+                "def fee(*x): return 1\nfee(2)\n",
+                "def fee(x): return None\nfee(2)\n",
+                "def fee(x): return 1//x\ntry: fee(0)\nexcept ZeroDivisionError: pass\nfee(1)\n",
+                "def fee(x): return state\nfor state in (1, 2): fee(4)\n",
+                "def fee(x): return 1\nfee(4)\nimport sys\nsys.setprofile(None)\n",
+                "def fee(x): return 1\nfee(4)\nopen(__file__, 'a').write('# changed')\n"):
+            with self.subTest(source=source):
+                self.app.write_text(source)
+                self.assertNotEqual(self.invoke().returncode, 0)
+                self.assertFalse(self.report.exists())
+
+    def test_exit_and_diagnostics_do_not_leak_call_values(self):
+        for tail in ("raise ValueError(secret)", "raise SystemExit(7)"):
+            self.app.write_text("def fee(x): return len(x)\nsecret = 'trace-private-89'\nfee(secret)\n" + tail)
+            proc = self.invoke()
+            self.assertEqual(proc.returncode, 7 if "SystemExit" in tail else 1)
+            self.assertNotIn(b"trace-private-89", proc.stdout + proc.stderr)
+            self.assertFalse(self.report.exists())
+        self.assertNotEqual(self.invoke(line=4).returncode, 0)
+        self.assertFalse(self.report.exists())
+
+    def test_existing_or_redirected_destination_prevents_execution(self):
+        self.app.write_text("def fee(x): return x\nprint(fee(4))\n")
+        self.report.write_bytes(b"keep")
+        for path in [self.report, self.root / "link", self.root / "broken"]:
+            if path != self.report:
+                path.symlink_to(self.report if path.name == "link" else self.root / "missing")
+            self.env["BA_TRACE_PATH"] = str(path)
+            proc = self.invoke()
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.stdout, b"")
+            self.assertEqual(self.report.read_bytes(), b"keep")
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_bounded_sample_keeps_edges_and_has_reproducible_order(self):
+        trials = []
+        for _ in range(2):
+            observer = Observer("", "fee", 1)
+            for n in (900, *range(2000), -4, 9):
+                observer.remember((n,), n + 1)
+                self.assertLessEqual(len(observer.samples), MAX_ROWS)
+            trials.append(observer.report())
+        self.assertEqual(*trials)
+        data = trials[0]
+        self.assertEqual((data["calls"], data["distinct_lower_bound"]), (2003, MAX_ROWS + 1))
+        self.assertTrue(data["truncated"])
+        self.assertTrue({900, 1999, -4, 9} <= {v["args"][0] for v in data["rows"]})
+        with self.assertRaisesRegex(Refused, "unstable"):
+            observer.remember((900,), 3)
+
+    def test_reject_lossy_or_changing_types(self):
+        for value in (None, float("nan"), float("inf"), 2**53, [4], bytearray([4]), "a" * MAX_ROW_BYTES):
+            with self.subTest(kind=type(value)), self.assertRaises(Refused):
+                Observer("", "fee", 1).remember((value,), True)
+        for later in ((True, 0), (1.0, 0), (1, False), (1, 0.0)):
+            observer = Observer("", "fee", 1)
+            observer.remember((1,), 0)
+            with self.assertRaisesRegex(Refused, "type changed"):
+                observer.remember((later[0],), later[1])
+        observer = Observer("", "fee", 1)
+        observer.remember((1,), -0.0)
+        with self.assertRaisesRegex(Refused, "unstable"):
+            observer.remember((1,), +0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

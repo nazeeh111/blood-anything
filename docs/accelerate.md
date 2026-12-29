@@ -36,6 +36,20 @@ candidate. It keeps the selected function's argument binding and replaces its
 body only inside a separate Python process. A native call receipt checks that
 the measured work actually reached Blood.
 
+The trial also records actual arguments to the selected Python function and
+replays those calls against the compiled library. Two runs must agree. For
+each workload it retains up to 32 distinct argument lists, including the first,
+last and lexicographic extremes. The report distinguishes observed examples
+from generated tests and flags truncation. The call recorder runs separately
+from the timed processes.
+
+**Why check the function if the app already matched?** An application that
+prints `score(921) > 0` prints the same thing whether the result is 42 or 43.
+[This regression test](../scripts/check_boundary.py) hides exactly that bug
+from the final output. It then detects the wrong intermediate value, saves
+the failing call and checks the repair. Run `python3 scripts/check_boundary.py`
+from the checkout to reproduce it.
+
 For a command the translator can express entirely in Blood, including a
 [Python stdin program](translation.md#translate-a-python-command) or
 [JavaScript or TypeScript argument parser](translation.md#translate-a-node-command),
@@ -96,7 +110,7 @@ The launcher checks the project directory, arguments, stdin, watched files,
 interpreter identity and selected startup settings. A stale or unmeasured input
 exits 125. Run the original command to roll back. A new verification can
 invalidate old launchers. Keep the local `.blood-anything` directory private.
-It contains arguments, input bytes, recordings and paths.
+It contains arguments, input bytes, captured function values, recordings and paths.
 
 ```sh
 blood-anything audit --acceleration .blood-anything/acceleration-REPLACE.json

@@ -16,6 +16,7 @@ from .process import payload
 from .session import PLAN, Session, plan_path
 from .translate import _draft_sources, verify_draft
 from .workloads import read_workloads, trial_session
+from .live_calls import check_boundary, check_crossings
 
 
 def _preflight(root, command, stdin):
@@ -257,11 +258,12 @@ def _summarize(root, path, evidence, record, tasks):
         row = _present(root, path, evidence, info, bucket, suffix=f"-{index+1}" if len(tasks) > 1 else "")
         rows.append(dict(row, label=task.label))
     if len(rows) == 1:
-        return rows[0]
+        return dict(rows[0], boundary=record.get("boundary"))
     wins = sum(row["status"] == "prepared" for row in rows)
     header = {k: rows[0][k] for k in ("target", "plan", "evidence", "samples", "benchmark", "draft",
                                      "pairs", "threshold", "kind")}
     return dict(header, status="prepared" if wins else "kept", workloads=rows, prepared=wins,
+                boundary=record.get("boundary"),
                 reason=f"{wins}/{len(rows)} workloads cleared the target. Only those have launchers.")
 
 
@@ -299,7 +301,10 @@ def audit_acceleration(path):
     draft = Session.from_path(base.work / "draft" / PLAN, read_only=True)
     tested = draft.audit()
     session = trial_session(_workload(base, command, draft.root, read_only=True), tasks, files, read_only=True)
+    boundary = check_boundary(session, draft, command)
+    require(boundary == record.get("boundary"), "observed Python calls changed")
     data = session.audit()
+    check_crossings(boundary, data)
     require(record["kind"] == session.port["kind"] and record["evidence"] == key(data)
             and record["draft_evidence"] == key(tested) and tested["build"] == data["build"]
             and record["samples"] == translation["verified_samples"], "stale acceleration report")
@@ -315,7 +320,7 @@ def audit_acceleration(path):
     return report
 
 
-def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, threshold):
+def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, threshold, boundary):
     root = session.root
     candidates = list(_candidates(session, draft, data, tasks))
     path = base.work / f"acceleration-{key(data)[:12]}.json"
@@ -336,6 +341,7 @@ def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, 
         record = dict(version=1, command=tasks[0].command, stdin=tasks[0].stdin,
                       workloads=os.path.relpath(workloads, root) if workloads else None,
                       kind=session.port["kind"], samples=samples, evidence=key(data), draft_evidence=key(tested),
+                      boundary=boundary,
                       calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
                       threshold=threshold, benchmark=stats)
         _confirm(session, data, record, candidates)
@@ -402,20 +408,29 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
     tested = prepared.audit()
     session = trial_session(_workload(base, command, draft_path), tasks, files)
     shared = (within(draft_path, tested["directory"]), tested["build"])
+    boundary = check_boundary(session, prepared, command, shared=shared)
     data = session.verify(shared=shared)
     try:
+        check_crossings(boundary, data)
         base.check_first(base.cases[0], data["observations"][0]["expected"])
         return _time(base, session, prepared, tasks, workloads, data, tested, translation["verified_samples"],
-                     pairs, threshold)
+                     pairs, threshold, boundary)
     except BaseException:
         session.invalidate("acceleration incomplete. Recheck before switching.")
         raise
 
 
 def describe_acceleration(result):
+    live = result.get("boundary")
+    detail = []
+    if live:
+        limit = " (bounded sample)" if live["truncated"] else ""
+        detail.append(f"Replayed {live['samples']} distinct inputs from {sum(live['calls'])} calls "
+                      f"to {live['function']}{limit}.")
     if "workloads" in result:
         lines = [result["reason"], f"Matched {result['samples']} draft inputs. Sampled agreement only.",
                  f"{result['pairs']} pairs per workload with launcher overhead · target {result['threshold']:g}×"]
+        lines.extend(detail)
         for row in result["workloads"]:
             bounds = row["interval"]
             interval = f"[{bounds[0]:.2f}, {bounds[1]:.2f}]" if bounds else "too few pairs"
@@ -435,6 +450,7 @@ def describe_acceleration(result):
                   f"{result['speedup']:.2f}× with launcher overhead · {result['pairs']} pairs · "
                   f"median interval {interval} · target {result['threshold']:g}×",
                   f"Raw measurements  {result['benchmark']}"]
+    lines.extend(detail)
     lines.append(result["reason"])
     if result["launcher"]:
         suffix = f" < {quote(result['stdin'])}" if result.get("stdin") else ""

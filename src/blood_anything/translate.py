@@ -38,7 +38,7 @@ def _closure(roots, graph):
     return selected
 
 
-def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None):
+def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust_tokens=None):
     """Read each source exactly once. The resolved graph never imports user code."""
     sources, records = {}, {}
     for path in paths:
@@ -93,6 +93,8 @@ def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None):
         kind = records[rel]["language"]
         parser = import_module(".translate_" + _PARSERS[kind], __package__)
         kwargs = {}
+        if kind == "rust" and rust_tokens is not None:
+            kwargs["tokens"] = rust_tokens
         if hints and kind in ("python", "ruby"):
             kwargs["hints"] = hints
         if hints and kind in _JS:
@@ -157,6 +159,7 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
     for rel, table in bindings.items():
         symbols = {name: defs[ref] for name, ref in table.items() if ref in defs}
         targets = {name: output_names[ref] for name, ref in table.items() if ref in defs}
+        reserved = frozenset(targets.values())
         for fn in parsed[rel]:
             ref = (rel, fn.name)
             if ref not in selected:
@@ -166,7 +169,7 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
                 require(counts[ref] == 1, "overloaded or duplicate source name")
                 require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fn.name), "unsupported identifier")
                 require(all(call in defs for call in graph[ref]), "missing imported helper")
-                rendered[ref] = emit(fn, symbols, targets, records[rel]["language"])
+                rendered[ref] = emit(fn, symbols, targets, records[rel]["language"], reserved=reserved)
             except Problem as exc:
                 blocked[ref] = str(exc)
     queue = deque(blocked)
@@ -283,11 +286,13 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
     """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
     node = False
+    rust_input = None
     if not app and source.suffix == ".rs" and len(paths) == 1 and source.name == paths[0].name:
         raw = source.read_bytes() if inline is None else inline
         if re.search(rb"\b(struct|impl|enum)\b|&\s*\[\s*i64\s*\]|(?:Result|Option)\s*<\s*i64", raw):
-            from .rust_project import render
-            if project := render(source, raw, wanted, custom, inline=inline is not None):
+            from .rust_project import read_module, render
+            rust_input = read_module(source, raw)
+            if project := render(source, raw, wanted, custom, inline=inline is not None, prepared=rust_input):
                 return project
     hints = {} if app else input_hints(custom, defer_width=True)
     if app:
@@ -318,8 +323,12 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
             wanted = {entry}
             if "str" in params:
                 hints = {entry: params}
-    records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
-                                    inline=inline, track_bodies=inline is None, primary=primary)
+    if rust_input is not None:
+        records, units = _emit_modules(*rust_input[0], wanted, entry_file, hints,
+                                       track_bodies=inline is None, primary=primary)
+    else:
+        records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
+                                        inline=inline, track_bodies=inline is None, primary=primary)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),

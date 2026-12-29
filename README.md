@@ -22,6 +22,8 @@ blood-anything go --accelerate -- python3 workload.py # Test a reversible switch
 
 On a trusted [supported workload](docs/accelerate.md), one command profiles the app, translates a candidate, checks its behavior and times the **whole command**, including the bridge. You get a launcher only when the measured gain clears the threshold. Your source stays untouched. Run the original command to switch back.
 
+**A matching final answer can hide a bug.** Blood Anything can [replay the actual calls to a Python function](docs/accelerate.md#start-with-a-command), catching a bad return value even when the final output matches.
+
 **How much has been checked?** Native and Wasm builds each matched [4,886 calls across 17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions). The [native translation challenge](docs/comparison.md) verified 12/12 automatic migrations on Linux and macOS.
 
 [Install](#install) · [Accelerate](docs/accelerate.md) · [Agents](#bring-your-coding-agent) · [Translate](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Docs](llms.txt)
@@ -94,7 +96,7 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 | --- | --- |
 | Python | Unicode strings, integer lists, loops and local helpers |
 | JavaScript, TypeScript | [String filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
-| Rust | [Structs, enums, methods](docs/rust.md), ranges, byte iterators, wrapping arithmetic and local Cargo dependencies |
+| Rust | [Structs, enums, methods and selected generics](docs/rust.md), iterators, wrapping arithmetic and local Cargo dependencies |
 | Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Ruby | Top-level methods with scalar arguments, guards and implicit returns |
