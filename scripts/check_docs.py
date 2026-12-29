@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Fail when a local documentation link, version or public interface drifts."""
 from html.parser import HTMLParser
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,12 +9,11 @@ import tomllib
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/"src"))
-from blood_anything import __version__
+from audit_comparison import TOOLS, audit, replay_timings, unique
 from lifts import SOURCES
 from toolchain import DEFAULT as COMPILER
-from audit_comparison import TOOLS, audit, replay_timings, unique
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(test, message):
@@ -65,7 +63,10 @@ class Elements(HTMLParser):
                 self.links.add(v[1:])
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "src"))
+    from blood_anything import __version__
+
     py=tomllib.loads((ROOT/"pyproject.toml").read_text())["project"]
     npm=json.loads((ROOT/"package.json").read_text())
     check(py["version"] == npm["version"] == __version__, "version mismatch")

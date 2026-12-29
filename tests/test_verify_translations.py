@@ -24,6 +24,25 @@ class ReplayEvidence(unittest.TestCase):
         replay.compare(self.saved, fresh)
         self.assertEqual(self.saved["compiler"]["version"], version)
 
+    def test_new_compiler_requires_its_own_pin_and_the_same_port_and_observations(self):
+        for fixture in ("translated.json", "go-stdlib.json", "unicode.json"):
+            old = replay.reference(fixture, "0.0.25")
+            latest = replay.reference(fixture, "0.0.26")
+            self.assertTrue(latest["compiler"]["version"].startswith("blood 0.0.26 "))
+            self.assertEqual(old, {**latest, "compiler": old["compiler"]})
+            with self.assertRaisesRegex(SystemExit, "compiler/version"):
+                replay.compare(old, latest)
+            changed = deepcopy(latest)
+            changed["compiler"]["version"] = changed["compiler"]["version"].replace("33f2e756", "00000000")
+            with self.assertRaisesRegex(SystemExit, "compiler/version"):
+                replay.compare(latest, changed)
+            changed = deepcopy(latest)
+            next(iter(changed["results"].values()))["calls"]["wasm"] -= 1
+            with self.assertRaisesRegex(SystemExit, "calls/wasm"):
+                replay.compare(latest, changed)
+        with self.assertRaisesRegex(SystemExit, "unverified compiler version"):
+            replay.reference("translated.json", "9.9.9")
+
     def test_detect_drift_and_name_the_record(self):
         for path, value in [
             ("compiler/sha256", ""), ("compiler/version", "blood 0.0.24 (store vintage #e480e909)"),

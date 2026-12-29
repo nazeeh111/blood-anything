@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      BLOOD_RELEASE: ${{ inputs.measurements && '0.0.25' || '0.0.26' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -50,7 +51,7 @@ jobs:
           node scripts/check_demo.mjs
       - name: Install a pinned compiler and linker in runner scratch
         run: |
-          python3 scripts/toolchain.py --blood-version "${{ inputs.measurements && '0.0.25' || '0.0.26' }}" --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          python3 scripts/toolchain.py --blood-version "$BLOOD_RELEASE" --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
       - name: Collect and independently audit measurements
@@ -96,13 +97,18 @@ jobs:
         run: |
           python3 scripts/check_text.py
           python3 scripts/check_structured.py
-      - name: Check upstream and standard library translations
+      - name: Verify and time both Unicode edit-distance functions
         if: inputs.measurements != true
-        run: |
-          python3 scripts/verify_distance.py --bench
-          python3 scripts/translation_scale.py --check
-          python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
-          python3 scripts/verify_translations.py --go-stdlib --out "$RUNNER_TEMP/translated-go"
+        run: python3 scripts/verify_distance.py --blood-version "$BLOOD_RELEASE" --bench
+      - name: Check the generated Python standard library package
+        if: inputs.measurements != true
+        run: python3 scripts/translation_scale.py --check
+      - name: Replay ten functions from pinned upstream sources
+        if: inputs.measurements != true
+        run: python3 scripts/verify_translations.py --blood-version "$BLOOD_RELEASE" --out "$RUNNER_TEMP/translated-examples"
+      - name: Replay five functions from the Go standard library
+        if: inputs.measurements != true
+        run: python3 scripts/verify_translations.py --blood-version "$BLOOD_RELEASE" --go-stdlib --out "$RUNNER_TEMP/translated-go"
       - name: Verify whole processes and the Pixelmatch repair
         if: inputs.measurements != true
         run: |

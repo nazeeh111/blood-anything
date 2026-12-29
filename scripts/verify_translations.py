@@ -50,6 +50,28 @@ def checksum(obj):
                              ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
+def reference(fixture, version):
+    """Select the requested compiler from a recorded two-build replay, never from the observed run."""
+    saved = json.loads((ROOT / "evidence" / fixture).read_bytes())
+    if version == "0.0.25":
+        return saved
+    if version != "0.0.26":
+        raise SystemExit(f"unverified compiler version: {version}")
+    replay = json.loads((ROOT / "evidence/compilers-0.0.26.json").read_bytes())
+    old, new = replay["runs"]
+    if not (replay["status"] == old["status"] == new["status"] == "sampled"
+            and saved["compiler"] == old["compiler"] and old["recording"] == new["recording"]
+            and old["trace"] == new["trace"] and new["compiler"] == new["build"]["compiler"]
+            and new["compiler"]["version"].startswith(f"blood {version} ")):
+        raise SystemExit("missing a matching reference compiler replay")
+    return {**saved, "compiler": new["compiler"]}
+
+
+def compiler_option(parser):
+    parser.add_argument("--blood-version", choices=["0.0.25", "0.0.26"], default="0.0.26",
+                        help="expected Blood release (default 0.0.26, historical replay 0.0.25)")
+
+
 def compare(saved, current, path="replay"):
     """Require matching typed values and identify the first differing field."""
     if isinstance(saved, dict) and isinstance(current, dict):
@@ -165,13 +187,14 @@ if __name__ == "__main__":
     parser.add_argument("--go-stdlib", action="store_true", help="use Go 1.26.12 standard library sources")
     parser.add_argument("--out", type=Path, required=True, help="new directory for this run")
     parser.add_argument("--cache", type=Path, help="reuse verified upstream sources between runs")
+    compiler_option(parser)
     args = parser.parse_args()
     if args.cache and args.go_stdlib:
         parser.error("--go-stdlib uses the installed Go toolchain instead of a cache")
     folder = args.out.resolve()
     folder.mkdir(parents=True)
     fixture = "go-stdlib.json" if args.go_stdlib else "translated.json"
-    saved = json.loads((ROOT / "evidence" / fixture).read_text())
+    saved = reference(fixture, args.blood_version)
     if args.go_stdlib:
         go_sources(folder / "inputs", saved["files"])
         current = run(folder, folder / "inputs", go_inputs())

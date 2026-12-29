@@ -12,9 +12,9 @@ import sys
 import tempfile
 
 if __package__:
-    from .verify_translations import ROOT, checked_file, checksum, compare, run
+    from .verify_translations import ROOT, checked_file, checksum, compare, compiler_option, reference, run
 else:
-    from verify_translations import ROOT, checked_file, checksum, compare, run
+    from verify_translations import ROOT, checked_file, checksum, compare, compiler_option, reference, run
 
 SOURCE = ROOT / "examples/distance/upstream/levenshtein_distance.py"
 SOURCE_SHA256 = "04cb19784ea8abf20e5b298b8761056cfc834f58489de8017cc45fc738bc0298"
@@ -119,7 +119,7 @@ def probe(folder):
           "One native return per call and no Python fallback.", flush=True)
 
 
-def verify(folder, pairs=0):
+def verify(folder, pairs=0, *, version="0.0.26"):
     source = folder / "inputs"
     source.mkdir()
     copy = source / SOURCE.name
@@ -133,7 +133,7 @@ def verify(folder, pairs=0):
         if report["results"][name]["outputs_sha256"] != expected:
             raise SystemExit(f"{name} disagrees with the independent edit distances")
 
-    compare(json.loads((ROOT / "evidence/unicode.json").read_bytes()), report)
+    compare(reference("unicode.json", version), report)
     probe(folder)
     if pairs:
         measure(folder, pairs)
@@ -144,11 +144,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="retain the source, generated port and evidence in a new directory")
     parser.add_argument("--bench", action="store_true", help="include 11 process pairs for each size and target")
+    compiler_option(parser)
     args = parser.parse_args()
     pairs = 11 if args.bench else 0
     if args.out:
         args.out.mkdir(parents=True)
-        verify(args.out.resolve(), pairs)
+        verify(args.out.resolve(), pairs, version=args.blood_version)
     else:
         with tempfile.TemporaryDirectory(prefix="ba-distance-") as tmp:
-            verify(Path(tmp).resolve(), pairs)
+            verify(Path(tmp).resolve(), pairs, version=args.blood_version)

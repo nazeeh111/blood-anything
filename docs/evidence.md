@@ -35,7 +35,13 @@ at [68a60f4](https://github.com/nazeeh111/blood-anything/tree/68a60f4e8eab95f2e4
 | imageproc | `number_of_haar_features` | 128 |
 | Ryu | `div5`, `div10`, `div100` | 384 |
 
-Use Python 3.14, Node 24, Rust and the [Blood 0.0.25 toolchain](install.md#compile-ports).
+Use Python 3.14, Node 24, Rust and the [Blood toolchain](install.md#compile-ports).
+The three upstream replay commands below expect 0.0.26 by default. For the
+original 0.0.25 runs, put that release on PATH and add `--blood-version 0.0.25`
+to each command. The newer reference takes its compiler identity from the
+[separate compiler replay](../evidence/compilers-0.0.26.json). Both versions must
+match the same sources, generated code, call counts and response digests.
+
 Run from the repository root with a new output directory. The [replay script](../scripts/verify_translations.py)
 downloads [pinned sources](../scripts/translation-inputs.json), checks their SHA-256 digests,
 then runs the originals and both compiled targets. It checks the input and output digests
