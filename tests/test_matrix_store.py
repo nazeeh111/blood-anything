@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.build import compiler_session
-from blood_anything.core import Problem, open_seal
-from blood_anything.matrix import compare_compilers
+from blood_anything.core import Problem, key, open_seal
+from blood_anything.matrix import CompilerPair, audit_pair, compare_compilers
 from blood_anything.session import Session
 
 
@@ -75,6 +75,49 @@ class CompilerStores(unittest.TestCase):
         self.assertNotEqual(self.stores[self.old], self.stores[self.new])
         self.assertTrue(all(not db.parent.exists() for db in self.stores.values()))
         self.assertEqual(os.environ["BLOOD_DB"], "user-store")
+
+    def test_shared_builds_keep_per_caller_inputs_and_require_both_artifacts(self):
+        other = Session(self.root, {**self.session.plan, "cases": ["different"]}, tag="sibling")
+        pair = CompilerPair(self.root, str(self.old), str(self.new))
+        first, current = pair.verify(self.session, seed=None, fresh=None, budget=0)
+        second, latest = pair.verify(other, seed=None, fresh=None, budget=0)
+        self.assertEqual([r["directory"] for r in first["runs"]], [r["directory"] for r in second["runs"]])
+        self.assertNotEqual(first["runs"][0]["trace"], second["runs"][0]["trace"])
+        self.assertEqual(len(list((self.session.work / "builds").iterdir())), 2)
+        self.assertEqual(audit_pair(self.session, current, key(first)), ["blood 0.0.1", "blood 0.0.2"])
+        with self.assertRaisesRegex(Problem, "changed"):
+            audit_pair(other, latest, key(first))
+        original = self.root / first["runs"][0]["directory"] / "app.wasm"
+        original.write_bytes(b"damaged old artifact")
+        self.assertEqual(other.audit()["status"], "sampled")
+        with self.assertRaisesRegex(Problem, "artifact"):
+            audit_pair(other, latest, key(second))
+
+    def test_bad_selection_does_not_erase_the_previous_verdict(self):
+        self.compare(managed=False)
+        evidence = self.session.work / "compilers.json"
+        previous = evidence.read_bytes(), self.session.latest.read_bytes()
+        with self.assertRaisesRegex(Problem, "identical"):
+            compare_compilers(self.session, str(self.new), str(self.new), seed=None, fresh=None, budget=0)
+        self.assertEqual(previous, (evidence.read_bytes(), self.session.latest.read_bytes()))
+
+    def test_comparison_retry_preserves_the_pair_and_only_applicable_sampling_flags(self):
+        from blood_anything.agent import response
+        from blood_anything.cli import parser
+        failure = dict(status="mismatch", target="native", regression="regressions/ba-one.json",
+                       reduced=dict(before_bytes=2, after_bytes=1, difference={"path": "/stdout"}),
+                       compiler_comparison=dict(status="reference-failed", runs=[
+                           {"compiler": {"version": "blood 0.0.1"}}]))
+        options = ["verify", "draft", "--against", "previous", "--budget", "0", "--seed", "8"]
+        for extra in ([], ["--fresh", "3"]):
+            args = parser().parse_args(options + extra)
+            report = response(args, failure, 1)
+            self.assertEqual(report["compiler"], "blood 0.0.1")
+            self.assertEqual(report["stage"], "reference-failed")
+            self.assertTrue(report["next"]["runs_code"])
+            retry = parser().parse_args(report["next"]["argv"][1:])
+            self.assertEqual((retry.against, retry.budget, retry.draft), ("previous", 0, Path("draft")))
+            self.assertEqual((retry.seed, retry.fresh), (8, 3) if extra else (None, None))
 
     def test_managed_default_uses_distinct_stores_for_each_compiler(self):
         self.assertEqual(self.compare(managed=True)["status"], "sampled")

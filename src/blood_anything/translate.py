@@ -548,7 +548,8 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
         graph = cargo_graph(base, report["files"])
         rust_cache = {}
     for rec, exports in selected:
-        tag = "caller" if len(selected) == 1 else "caller_" + key(rec["path"])[:12]
+        from .translate_plans import caller_label
+        tag = caller_label(rec, len(selected) > 1)
         batch = None if custom is None else [b for b in custom if b["function"] in exports]
         _manifest(base, out, rec, exports, label=tag, target=target, custom=batch,
                   count=count, seed=seed, low=low, high=high, node=js and target != "wasm",
@@ -577,25 +578,26 @@ def _draft_sources(out, report, *, preparing=False):
     return base, paths
 
 
-def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
+def _replay(out, report, compiler, budget=40, fresh=None, seed=None, *, pair=None):
     """Verify the editable port in place. A project shares one native and Wasm build."""
     from .session import Session
 
-    selected = [rec for rec in report["files"] if "plan" in rec]
+    from .translate_plans import callers
+
+    selected = callers(out, report)
     app = report.get("kind") == "app"
-    expected = report["files"][:1] if app else [
-        r for r in report["files"] if any(fn.get("exported") for fn in r["functions"])]
-    require(selected and selected == expected, "incomplete caller plans, review the translation report")
     shared = None
     report.update(status="incomplete", verified_samples=0, verified_exports=0, generated_samples=0)
-    for rec in selected:
-        if report.get("kind") == "module":
-            from .rust_project import check_oracle
-            check_oracle(out, rec)
-        session = Session.from_path(within(out, rec["plan"]))
-        evidence = session.verify(compiler=compiler, shared=shared, budget=budget, fresh=fresh, seed=seed)
-        if shared is None:
-            shared = (out / evidence["directory"], evidence["build"])
+    for rec, expected in selected:
+        session = Session.from_path(expected.path)
+        require(session.plan == expected.plan, "caller plan changed during verification")
+        if pair:
+            comparison, evidence = pair.verify(session, budget=budget, fresh=fresh, seed=seed)
+            rec["comparison"] = key(comparison)
+        else:
+            evidence = session.verify(compiler=compiler, shared=shared, budget=budget, fresh=fresh, seed=seed)
+            if shared is None:
+                shared = (out / evidence["directory"], evidence["build"])
         rec["evidence"] = str(session.latest.relative_to(out))
         observations = evidence["observations"]
         if report.get("kind") == "module":
@@ -616,9 +618,15 @@ def _replay(out, report, compiler, budget=40, fresh=None, seed=None):
         report.update(targets=evidence["targets"], compiler=evidence["build"]["compiler"],
                       directory=evidence["directory"], verified_sources=evidence["build"]["sources"])
     # A later module could have changed a dependency of an earlier one.
-    for rec in selected:
-        Session.from_path(within(out, rec["plan"])).audit()
+    for rec, session in callers(out, report):
+        current = session.audit()
+        if pair:
+            from .matrix import audit_pair
+            audit_pair(session, current, rec["comparison"])
     _draft_sources(out, report)
+    report.pop("comparison_pending", None)
+    if pair:
+        report["compilers"] = [info["version"] for _, info in pair.compilers]
     report["status"] = "sampled"
 
 
@@ -652,15 +660,25 @@ def _prepare_plans(base, out, units, report, fresh, options):
             rec["plan_sha256"] = file_hash(out / rec["plan"])
 
 
-def _verify(base, out, units, report, *, compiler, budget=40, fresh=None, **options):
+def _verify(base, out, units, report, *, compiler, budget=40, fresh=None, against=None, **options):
+    # Resolve both binaries before committing a new plan or changing a previous verdict.
+    pair = None
+    if against is not None:
+        from .matrix import CompilerPair
+        pair = CompilerPair(out, against, compiler)
     # Validate all requested cases before changing the draft's saved state.
     if units is not None:
         _prepare_plans(base, out, units, report, fresh, options)
     report["status"] = "incomplete"
     report.pop("difference", None)
+    report.pop("compilers", None)
+    if pair:
+        report["comparison_pending"] = True
+    for rec in report["files"]:
+        rec.pop("comparison", None)
     save(out / "translation.json", report)
     try:
-        _replay(out, report, compiler, budget, fresh, options.get("seed"))
+        _replay(out, report, compiler, budget, fresh, options.get("seed"), pair=pair)
     except Failure as exc:
         report["status"] = "mismatch"
         report["difference"] = exc.report["difference"]
@@ -696,7 +714,7 @@ def _sampling(out, target, inputs, count, seed, low, high):
 
 
 def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, low=None, high=None,
-                 compiler="blood", budget=40, fresh=None):
+                 compiler="blood", budget=40, fresh=None, against=None):
     """Prepare and verify an existing translation without regenerating any Blood files."""
     require(not out.is_symlink(), "expected a translation directory, not a symlink")
     out = out.resolve()
@@ -715,22 +733,22 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     if prepared:
         require(all(v is None for v in (inputs, count, low, high)) and (seed is None or fresh),
                 "this translation already has inputs. Use --fresh N with --seed to add new rows.")
-        for rec in report["files"]:
-            if "plan" in rec:
-                plan_file = within(out, rec["plan"])
-                require(rec.get("plan_sha256") == file_hash(plan_file),
-                        f"plan changed, review before verifying it directly with --plan {plan_file}")
-                plan = load(plan_file)
-                port = plan["port"]
-                require(not fresh or plan.get("domain", {}).get("type") == "calls",
-                        "--fresh needs a library translated with generated inputs and sample bounds")
-                if fresh:
-                    from .session import Session
-                    Session.from_path(plan_file, read_only=True).preflight_fresh(fresh, seed)
-                targets = list(port.get("adapters", port.get("targets", [])))
-                require(target is None or targets == (["native", "wasm"] if target == "both" else [target]),
-                        "this translation already has targets, replay without --target")
-        return _verify(None, out, None, report, compiler=compiler, budget=budget, fresh=fresh, seed=seed)
+        from .translate_plans import callers
+        for _, session in callers(out, report):
+            require(not fresh or session.plan.get("domain", {}).get("type") == "calls",
+                    "--fresh needs a library translated with generated inputs and sample bounds")
+            targets = list(session.port.get("adapters", session.port.get("targets", [])))
+            require(target is None or targets == (["native", "wasm"] if target == "both" else [target]),
+                    "this translation already has targets, replay without --target")
+            # A stale sibling must not cause execution or evidence writes for any other caller.
+            if session.baseline.exists():
+                session._recording()
+            else:
+                session.inputs()
+            session.candidate()
+            session.preflight_fresh(fresh, seed)
+        return _verify(None, out, None, report, compiler=compiler, budget=budget, fresh=fresh, seed=seed,
+                       against=against)
 
     hints = report.get("hints", {})
     require(isinstance(hints, dict) and all(isinstance(t, list) and all(isinstance(k, str) for k in t)
@@ -774,7 +792,7 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     report["sampling"] = _sampling(out, target, inputs, count, seed, low, high)
     return _verify(base, out, units, report, target=target, custom=_batches(inputs),
                    count=count, seed=seed, low=low, high=high,
-                   compiler=compiler, budget=budget, fresh=fresh)
+                   compiler=compiler, budget=budget, fresh=fresh, against=against)
 
 
 def translate(source: Path, out: Path, *, functions=(), languages=None, verify=False, check=False, app=False,
@@ -817,6 +835,8 @@ def describe(report, out):
         extra = f" including {report['generated_samples']} fresh rows" if report.get("generated_samples") else ""
         text.append(f"Matched {report['verified_samples']} inputs{extra} on {', '.join(report['targets'])} "
                     f"through {scope}. Sampled agreement only.")
+        if report.get("compilers"):
+            text.append("Compared  " + " → ".join(report["compilers"]))
     elif report["status"] == "checked":
         text.append("Blood check passed. No source comparison requested.")
     elif report["emitted"]:
@@ -833,7 +853,9 @@ def describe(report, out):
     text.append(f"Report  {out / 'translation.json'}")
     from shlex import quote
     plans = [r["plan"] for r in report["files"] if "plan" in r]
-    if report["status"] == "sampled" and len(plans) == 1:
+    if report["status"] == "sampled" and report.get("compilers"):
+        text.append(f"Inspect both builds   blood-anything status {quote(path_argument(out))}")
+    elif report["status"] == "sampled" and len(plans) == 1:
         text.append(f"Audit   blood-anything audit --plan {quote(path_argument(out / plans[0]))}")
     elif not plans and (report.get("exports") or report.get("kind") == "app"):
         from .agent import verification_command

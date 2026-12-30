@@ -130,7 +130,8 @@ def parser(machine=None):
             a.add_argument("--min", type=int, help="lower sampling bound for a new draft")
             a.add_argument("--max", type=int, help="upper sampling bound for a new draft")
             a.add_argument("--cases", type=Path, help="JSONL batches or application inputs for a new draft")
-            a.add_argument("--against", type=compiler_path, help="compare with another Blood executable using fresh stores")
+            a.add_argument("--against", type=compiler_path, metavar="PATH|previous",
+                           help="replay with another executable or the previous managed compiler")
         if name == "bench":
             a.add_argument("--pairs", type=int, default=11, help="pairs per size (11)")
         if name == "run":
@@ -343,6 +344,8 @@ def dispatch(a):
             lines.append(f"Recheck and show commands   blood-anything audit --acceleration {data['benchmark']}")
         if "verified_samples" in data:
             lines.append(f"Matched {data['verified_samples']} inputs · {', '.join(data.get('targets', []))}")
+        if data.get("compilers"):
+            lines.append("Compared  " + " → ".join(data["compilers"]))
         if data.get("partial"):
             lines.append("Partial translation. Review skipped functions in translation.json.")
         if data["status"] == "empty":
@@ -423,11 +426,10 @@ def dispatch(a):
     if a.action == "verify":
         if a.draft:
             from .translate import describe, verify_draft
-            require(a.plan is None and a.against is None,
-                    "select a translation directory or use --plan with --against")
+            require(a.plan is None, "choose a translation directory or --plan")
             report = verify_draft(a.draft, target=a.target, inputs=a.cases, count=a.count,
                                   seed=a.seed, low=a.min, high=a.max, compiler=a.compiler, budget=a.budget,
-                                  fresh=a.fresh)
+                                  fresh=a.fresh, against=a.against)
             return report, describe(report, a.draft)
         require(all(v is None for v in (a.target, a.cases, a.count, a.min, a.max)),
                 "sampling and target options need a translation directory")
@@ -535,6 +537,9 @@ def main(argv=None):
         message = (f"Mismatch · {data['target']} · {diff['path']}\n"
                    f"Expected {str(diff['expected'])[:100]}, got {str(diff['actual'])[:100]}\n"
                    f"Reduced {reduced['before_bytes']} → {reduced['after_bytes']} bytes · {data['regression']}")
+        if comparison := data.get("compiler_comparison"):
+            failed = comparison["runs"][-1]["compiler"]["version"]
+            message += f"\nComparison  {comparison['status']} · {failed}"
         return _emit(args, data, message, 1)
     except (Problem, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         return _emit(args, {"status": "blocked", "reason": str(exc)}, f"Blocked · {exc}", 2)

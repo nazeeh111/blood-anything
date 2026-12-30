@@ -44,7 +44,7 @@ def verification_command(out, pending):
 
 def _translation(data, out):
     view = {k: data[k] for k in ("status", "kind", "partial", "emitted", "exports", "blocked",
-                                 "unreadable", "verified_samples", "generated_samples", "targets")
+                                 "unreadable", "verified_samples", "generated_samples", "targets", "compilers")
             if k in data}
     view.setdefault("kind", "library")
     failures, outputs, plans = [], [], []
@@ -138,6 +138,25 @@ def response(args, data, code):
             base = session_root(args.plan.resolve())
             report["regression"] = os.path.relpath(base / data["regression"])
             report["next"] = _command("verify", "--plan", args.plan, runs=True)
+        if comparison := data.get("compiler_comparison"):
+            report["stage"] = comparison["status"]
+            report["compiler"] = _short(comparison["runs"][-1]["compiler"]["version"])
+            # Reproduce the same comparison after repair. Do not accidentally
+            # accept a single-compiler retry or substitute the default binary.
+            retry = ["blood-anything", "verify", "--against", args.against]
+            if args.compiler != "blood":
+                retry.extend(["--compiler", args.compiler])
+            if args.seed is not None and (not args.draft or args.fresh):
+                retry.extend(["--seed", str(args.seed)])
+            if args.fresh is not None:
+                retry.extend(["--fresh", str(args.fresh)])
+            if args.budget != 40:
+                retry.extend(["--budget", str(args.budget)])
+            if args.plan:
+                retry.extend(["--plan", path_argument(args.plan)])
+            elif args.draft:
+                retry.append(path_argument(args.draft))
+            report["next"] = dict(argv=[*retry, "--agent"], runs_code=True)
         if data.get("port", {}).get("blood"):
             report["review"] = "Inspect the failing fixture locally. Fix the port and rerun verification."
     elif data.get("status") == "blocked" and "reason" in data and "scope" not in data:
@@ -251,7 +270,9 @@ def response(args, data, code):
     elif name == "build":
         report.update(status="built", directory=str(args.out), files=list(data["artifacts"])[:10])
     elif name == "verify" and args.against:
-        report.update(status="sampled", compilers=[r["compiler"]["version"] for r in data["runs"]])
+        old, new = data["runs"]
+        report.update(status="sampled", compilers=[r["compiler"]["version"] for r in (old, new)],
+                      targets=new["targets"], cases=new["cases"])
     else:
         report.update(status="ok" if code == 0 else "blocked")
         report.update({k: v for k, v in data.items() if k not in report})

@@ -180,13 +180,19 @@ def _prepare(root, release, wasm, current=None):
 
 
 @contextmanager
-def _locked(root):
+def _locked(root, *, read_only=False):
     import fcntl
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = root / "sync.lock"
+    if read_only:
+        require(path.is_file() and not path.is_symlink(), "missing or invalid toolchain lock")
+    else:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(root.is_dir() and not root.is_symlink(), "expected a regular toolchain directory")
-    with os.fdopen(os.open(root / "sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a+b") as lock:
+    flags = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
+    with os.fdopen(os.open(path, flags | os.O_NOFOLLOW, 0o600), "rb" if read_only else "a+b") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Problem("another toolchain update is in progress") from exc
         yield
@@ -307,6 +313,24 @@ def selected(*, refresh=True):
     return _installed(root, state["current"])[0]
 
 
+def previous_compiler(current: Path) -> Path:
+    """Resolve an upgrade pair without refreshing or changing either SDK."""
+    root = home()
+    state = _state(root)
+    active, prior = state["current"], state["previous"]
+    require(active, "--against previous requires an active managed Blood compiler")
+    require(prior and version_key(prior) < version_key(active),
+            "no previous managed compiler. Use --against with an explicit compiler path.")
+    with _locked(root, read_only=True):
+        path, receipt = _installed(root, active)
+        require(path == current and receipt["release"] == state["known"],
+                "current compiler differs from the managed selection")
+        previous, saved = _installed(root, prior)
+        require(saved["test"]["sha256"] != receipt["test"]["sha256"], "the two compiler binaries are identical")
+        require(home() == root and _state(root) == state, "toolchain selection changed during lookup")
+        return previous
+
+
 def describe(info):
     version = info.get("version")
     lines = [f"Active  Blood {version}" if version else "No managed compiler. Use doctor to check PATH."]
@@ -316,6 +340,8 @@ def describe(info):
         check = info["test"]
         lines.append(f"Matched {check['checks']} compatibility cases on {', '.join(check['targets'])}.")
         lines.append("Compiler  " + info["compiler"])
+    if info.get("previous"):
+        lines.append(f"Compare a trusted plan with Blood {info['previous']} using blood-anything verify --against previous.")
     if info["follow"]:
         lines.append("Following official releases. Checks run on compiler use, at most once daily after success.")
     elif version:

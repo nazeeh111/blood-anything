@@ -106,6 +106,76 @@ class ManagedCompiler(unittest.TestCase):
         self.assertIsNone(tools.toolchain("rollback")["version"])
         self.assertIsNone(tools.selected())
 
+    def test_previous_needs_a_managed_upgrade_and_never_changes_state(self):
+        with self.assertRaisesRegex(Problem, "active managed"):
+            tools.previous_compiler(Path(sys.executable))
+        self.assertFalse(self.home.exists())
+        self.fetch.assert_not_called()
+
+        old = tools.toolchain("sync", follow=True)
+        self.assertNotIn("--against previous", tools.describe(old))
+        with self.assertRaisesRegex(Problem, "no previous managed"):
+            tools.previous_compiler(Path(old["compiler"]))
+        self.release("1.5.10")
+        new = tools.toolchain("sync")
+        self.assertIn("verify --against previous", tools.describe(new))
+        self.fetch.side_effect = AssertionError("lookup must not refresh the selection")
+
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.home.rglob("*") if p.is_file()}
+
+        initial = snapshot()
+        for wrong in (Path(sys.executable), Path(old["compiler"])):
+            with self.assertRaisesRegex(Problem, "managed selection"):
+                tools.previous_compiler(wrong)
+        current = Path(new["compiler"])
+        self.assertEqual(tools.previous_compiler(current), Path(old["compiler"]))
+        self.assertEqual(initial, snapshot())
+        tools.toolchain("pin")
+        self.assertEqual(tools.previous_compiler(current), Path(old["compiler"]))
+        rolled = tools.toolchain("rollback")
+        self.assertNotIn("--against previous", tools.describe(rolled))
+        with self.assertRaisesRegex(Problem, "no previous managed"):
+            tools.previous_compiler(Path(old["compiler"]))
+        self.assertEqual(self.gate.call_count, 2)
+
+    def test_previous_blocks_invalid_version_or_damaged_sdk(self):
+        old = tools.toolchain("sync")
+        self.release("1.5.10")
+        current = Path(tools.toolchain("sync")["compiler"])
+        state = tools._state(self.home)
+        for conflict in ("1.5.10", "1.5.11"):
+            with patch.object(tools, "_state", return_value=dict(state, previous=conflict)):
+                with self.assertRaisesRegex(Problem, "no previous managed"):
+                    tools.previous_compiler(current)
+        old_exe = Path(old["compiler"])
+        old_exe.write_bytes(b"altered")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.previous_compiler(current)
+        old_exe.write_bytes(old["version"].encode())
+        receipt = self.home / "1.5.9-linux-x86_64/receipt.json"
+        receipt.write_text("{}")
+        with self.assertRaisesRegex(Problem, "receipt.json"):
+            tools.previous_compiler(current)
+        self.assertEqual(tools.selected(), current)
+
+    def test_previous_rejects_concurrent_update_or_selection_change(self):
+        tools.toolchain("sync")
+        self.release("1.5.10")
+        current = Path(tools.toolchain("sync")["compiler"])
+        state = tools._state(self.home)
+        with tools._locked(self.home):
+            with self.assertRaisesRegex(Problem, "another toolchain update"):
+                tools.previous_compiler(current)
+        with patch.object(tools, "_state", side_effect=[state, dict(state, previous=None)]):
+            with self.assertRaisesRegex(Problem, "selection changed"):
+                tools.previous_compiler(current)
+        lock = self.home / "sync.lock"
+        lock.rename(self.home / "saved.lock")
+        with self.assertRaisesRegex(Problem, "toolchain lock"):
+            tools.previous_compiler(current)
+        self.assertFalse(lock.exists())
+
     def test_rollback_prevention_and_failed_candidate_leave_exact_selection(self):
         old = tools.toolchain("sync")
         state = self.home / "active.json"

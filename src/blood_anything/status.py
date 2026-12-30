@@ -79,6 +79,9 @@ def _plan(root, path, *, record=None, sources=None):
             if record is not None:
                 require(data["build"]["sources"] == sources and port == path.parent / "port",
                         "verified a different package")
+                if "comparison" in record:
+                    from .matrix import audit_pair
+                    result["compilers"] = audit_pair(session, data, record["comparison"])
                 names = {fn["name"] for fn in record["functions"] if fn.get("exported")}
                 if record.get("protocol") == "rust-lines-v1":
                     from .rust_project import coverage, check_oracle
@@ -181,12 +184,9 @@ def _translation(root, folder):
                 except _ERRORS:
                     return dict(result, status="stale", reason="Check options or the cases path are invalid.")
             return dict(result, status="edited" if result["edited"] else data["status"])
-        expected = files[:1] if app else [
-            r for r in files if any(f.get("exported") for f in r["functions"])]
-        require(selected == expected and len({r["plan"] for r in selected}) == len(selected),
-                "missing or duplicate caller plan")
-        checks = [_plan(root, _path(folder, rec["plan"], inside=True), record=rec, sources=actual)
-                  for rec in selected]
+        from .translate_plans import callers
+        checks = [_plan(root, session.path, record=rec, sources=actual)
+                  for rec, session in callers(folder, data)]
         result["plans"] = [c["plan"] for c in checks]
         if len(checks) == 1:
             result["plan"] = checks[0]["plan"]
@@ -202,9 +202,15 @@ def _translation(root, folder):
                     return dict(result, status="stale" if data["status"] == "sampled" else "incomplete",
                                 reason="A caller is missing verification evidence.", plan=failed["plan"])
                 return {**result, **{k: v for k, v in failed.items() if k not in {"scope", "port"}}}
+        if data.get("comparison_pending"):
+            return dict(result, status="incomplete", reason="Compiler comparison did not finish for every caller.")
         targets = checks[0]["targets"]
         require(all(c["status"] == "sampled" and c["targets"] == targets for c in checks),
                 "inconsistent target coverage")
+        if "compilers" in data or any("compilers" in c for c in checks):
+            require(all(c["compilers"] == data["compilers"] for c in checks),
+                    "inconsistent compiler comparison across callers")
+            result["compilers"] = data["compilers"]
         evidence = [c["evidence"] for c in checks]
         return dict(result, status="sampled", targets=targets,
                     verified_samples=sum(c["verified_samples"] for c in checks),

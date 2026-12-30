@@ -157,7 +157,8 @@ def _fixtures(out, report, rec, budget, multiple):
     if "plan" not in rec:
         return
     library = report.get("kind", "library") == "library"
-    label = ("caller_" + key(rec["path"])[:12] if multiple else "caller") if library else ""
+    from .translate_plans import caller_label
+    label = caller_label(rec, multiple) if library else ""
     plan_name = label + ".json" if multiple else "blood-anything.json"
     directory = Path(label) / "regressions"
     folder = _path(out, directory, inside=True)
