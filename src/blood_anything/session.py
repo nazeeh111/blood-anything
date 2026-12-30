@@ -411,7 +411,7 @@ class Session:
     def invalidate(self, reason):
         seal(self.latest, {"status": "incomplete", "reason": reason, "started": time_ns()})
 
-    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood", shared=None):
+    def verify(self, *, seed=None, fresh=None, budget=40, pairs=0, compiler="blood", shared=None, db=None):
         require(self.port, "configure port in the plan first")
         fresh, seed = self._fresh_options(fresh, seed)
         saved = self._saved()
@@ -422,7 +422,7 @@ class Session:
         baseline = self.record() if new else self._recording()
         candidate = self.candidate()
         corpus = self._corpus(baseline, saved, extras, bool(pairs))
-        runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared)
+        runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared, db=db)
         evidence = dict(version=1, engine=__version__, python=platform.python_version(),
                         started_utc=datetime.now(timezone.utc).isoformat(), load_average=list(os.getloadavg()),
                         logical_cpus=os.cpu_count(),

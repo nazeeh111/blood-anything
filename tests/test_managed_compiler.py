@@ -1,4 +1,5 @@
 """Upgrade transactions use synthetic archives and never execute their contents."""
+from contextlib import contextmanager
 import io
 import os
 from pathlib import Path
@@ -76,9 +77,19 @@ class ManagedCompiler(unittest.TestCase):
         self.assertEqual(report["latest"], self.version)
         self.assertFalse(self.home.exists())
 
+    def test_unmanaged_bundled_version_is_available_to_install(self):
+        # An archive pin is not an installation.
+        self.version = tools.DEFAULT
+        result = tools.toolchain("check")
+        self.assertTrue(result["available"])
+        self.assertIn("No managed compiler", tools.describe(result))
+        self.assertFalse(self.home.exists())
+        self.download.assert_not_called()
+
     def test_idempotence_upgrade_rollback_and_offline_pin(self):
         old = tools.toolchain("sync", follow=True)
         exe = Path(old["compiler"])
+        self.assertFalse(tools.toolchain("check")["available"])
         self.assertEqual(exe, tools.selected())
         tools.toolchain("sync")
         self.assertEqual((self.gate.call_count, self.download.call_count), (1, 1))
@@ -132,10 +143,153 @@ class ManagedCompiler(unittest.TestCase):
             self.assertEqual(str(tools.selected(refresh=False)), old["compiler"])
             with patch.dict(os.environ, BA_TOOLCHAIN_OFFLINE="1"):
                 self.assertEqual(str(tools.selected()), old["compiler"])
+            self.assertEqual(tools.selected().read_bytes(), b"1.5.9")
+            self.assertEqual(self.fetch.call_count, 1)
+        with patch.object(tools.time, "time", return_value=100 + 86400 + 3600):
             self.assertEqual(tools.selected().read_bytes(), b"1.6.0")
             self.assertEqual(tools.selected().read_bytes(), b"1.6.0")
         self.assertEqual(self.download.call_count, 2)
         self.assertEqual(self.fetch.call_count, 2)
+
+    def test_failed_wasm_recheck_never_poisons_the_working_native_receipt(self):
+        first = tools.toolchain("sync")
+        receipt = self.home / "1.5.9-linux-x86_64/receipt.json"
+        initial = receipt.read_bytes()
+        self.gate.side_effect = lambda exe, version, **kw: dict(
+            self.check(exe, version, wasm=True), checks=0)
+        with self.assertRaisesRegex(Problem, "compatibility"):
+            tools.toolchain("sync", wasm=True)
+        self.assertEqual(receipt.read_bytes(), initial)
+        self.assertEqual(tools.selected(), Path(first["compiler"]))
+        self.assertEqual(self.download.call_count, 1)
+
+    def test_swapped_compiler_during_metadata_lookup_is_not_probed(self):
+        first = tools.toolchain("sync")
+        active = self.home / "active.json"
+        initial = active.read_bytes()
+        original = Path(first["compiler"])
+
+        def replace(known):
+            moved = original.with_name("relocated")
+            original.rename(moved)
+            original.symlink_to(moved)
+            return self.info()
+
+        self.fetch.side_effect = replace
+        with self.assertRaisesRegex(Problem, "SDK file type"):
+            tools.toolchain("sync", wasm=True)
+        self.assertEqual(self.gate.call_count, 1)
+        self.assertEqual(active.read_bytes(), initial)
+
+    def test_rollback_recovers_from_damaged_current_sdk_offline(self):
+        old = tools.toolchain("sync", follow=True)
+        self.release("1.5.10")
+        new = tools.toolchain("sync", wasm=True)
+        self.fetch.side_effect = AssertionError("rollback must stay offline")
+        current = Path(new["compiler"])
+        current.write_bytes(b"changed")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.selected()
+        self.assertEqual(tools.toolchain("rollback")["compiler"], old["compiler"])
+        self.assertEqual(tools.toolchain("pin")["compiler"], old["compiler"])
+        self.assertEqual(tools.selected(), Path(old["compiler"]))
+        self.assertEqual(current.read_bytes(), b"changed")
+
+    def test_rollback_refuses_damaged_or_linked_destination(self):
+        old = tools.toolchain("sync")
+        self.release("1.5.10")
+        new = tools.toolchain("sync")
+        target = Path(old["compiler"])
+        target.write_bytes(b"changed")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.toolchain("rollback")
+        target.rename(target.with_suffix(".copy"))
+        target.symlink_to(new["compiler"])
+        with self.assertRaisesRegex(Problem, "SDK file type"):
+            tools.toolchain("rollback")
+        self.assertEqual(tools.selected(), Path(new["compiler"]))
+
+    def test_publish_interruption_never_leaves_an_incomplete_sdk(self):
+        first = tools.toolchain("sync")
+        self.release("1.5.10")
+
+        def interrupt(src, dest):
+            self.assertTrue((src / "sdk").is_dir())
+            self.assertTrue((src / "receipt.json").is_file())
+            raise OSError("install interrupted")
+
+        with patch.object(tools.os, "rename", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                tools.toolchain("sync")
+        self.assertFalse((self.home / "1.5.10-linux-x86_64").exists())
+        self.assertEqual(tools.selected(), Path(first["compiler"]))
+        self.assertEqual(tools.toolchain("sync")["version"], "1.5.10")
+
+    def test_retry_after_selection_write_failure_reuses_the_verified_sdk(self):
+        first = tools.toolchain("sync")
+        self.release("1.5.10")
+        original = tools.seal
+
+        def interrupt(path, *args, **kwargs):
+            if path.name == "active.json":
+                raise OSError("no space")
+            return original(path, *args, **kwargs)
+
+        with patch.object(tools, "seal", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "no space"):
+                tools.toolchain("sync")
+        self.assertEqual(tools.selected(), Path(first["compiler"]))
+        self.assertEqual(tools.toolchain("sync")["version"], "1.5.10")
+        self.assertEqual((self.gate.call_count, self.download.call_count), (2, 2))
+
+    def test_explicit_sync_bypasses_failure_cooldown_and_keeps_valid_selection(self):
+        with patch.object(tools.time, "time", return_value=100):
+            first = tools.toolchain("sync", follow=True)
+        active = self.home / "active.json"
+        initial = active.read_bytes()
+        self.release("1.5.10")
+        with patch.object(tools.time, "time", return_value=100 + 86400):
+            with patch.object(tools, "latest", side_effect=Problem("outage")) as failing, \
+                 patch("sys.stderr", new_callable=io.StringIO):
+                for _ in range(3):
+                    self.assertEqual(tools.selected(), Path(first["compiler"]))
+                self.assertEqual(failing.call_count, 1)
+            self.assertEqual(active.read_bytes(), initial)
+            self.assertEqual(tools.toolchain("sync")["version"], "1.5.10")
+            self.assertEqual(tools.selected().read_bytes(), b"1.5.10")
+
+    def test_concurrent_pin_wins_over_a_delayed_automatic_check(self):
+        with patch.object(tools.time, "time", return_value=100):
+            first = tools.toolchain("sync", follow=True)
+        lock = tools._locked
+
+        @contextmanager
+        def pause_before_lock(root):
+            with lock(root):
+                tools.seal(root / "active.json", dict(tools._state(root), follow=False))
+                yield
+
+        self.release("1.5.10")
+        with patch.object(tools, "_locked", pause_before_lock):
+            self.assertEqual(tools.selected(), Path(first["compiler"]))
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertFalse(tools.toolchain("status")["follow"])
+
+    def test_locked_or_symlinked_refresh_never_writes_an_unrelated_file(self):
+        with patch.object(tools.time, "time", return_value=100):
+            first = tools.toolchain("sync", follow=True)
+        self.release("1.5.10")
+        with tools._locked(self.home), patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.assertEqual(tools.selected(), Path(first["compiler"]))
+            self.assertIn("another toolchain update", log.getvalue())
+        sentinel = self.root / "sentinel"
+        sentinel.write_bytes(b"keep")
+        (self.home / "retry.json").symlink_to(sentinel)
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.assertEqual(tools.selected(), Path(first["compiler"]))
+            self.assertIn("symlinked", log.getvalue())
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+        self.assertEqual(self.fetch.call_count, 1)
 
     def test_checksum_before_execution_and_archive_restrictions(self):
         original = self.info()

@@ -1,7 +1,6 @@
 """Check the same original, inputs and port against two actual compiler binaries."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,7 +20,6 @@ def compare_compilers(session, previous, current, *, seed, fresh, budget):
     evidence = {"status": "incomplete", "runs": []}
     source = session.candidate()
     original = session.inputs()
-    previous_db = os.environ.get("BLOOD_DB")
     for exe, compiler in compilers:
         entry = {"compiler": compiler}
         evidence["runs"].append(entry)
@@ -29,8 +27,8 @@ def compare_compilers(session, previous, current, *, seed, fresh, budget):
             session.unchanged(original, source)
             # Never upgrade or reuse the other compiler's store.
             with TemporaryDirectory(prefix="ba-compiler-") as temp:
-                os.environ["BLOOD_DB"] = str(Path(temp) / "store")
-                result = session.verify(seed=seed, fresh=fresh, budget=budget, compiler=str(exe))
+                result = session.verify(seed=seed, fresh=fresh, budget=budget, compiler=str(exe),
+                                        db=Path(temp) / "store")
             require(result["build"]["compiler"] == compiler, "compiler changed while building")
             entry.update(status=result["status"], recording=result["recording"],
                          build=result["build"], directory=result["directory"],
@@ -51,9 +49,5 @@ def compare_compilers(session, previous, current, *, seed, fresh, budget):
                 raise
             raise Problem(f"{evidence['status']} on {compiler['version']}: {exc}. See {path}") from exc
         finally:
-            if previous_db is None:
-                os.environ.pop("BLOOD_DB", None)
-            else:
-                os.environ["BLOOD_DB"] = previous_db
             seal(path, evidence)
     return evidence

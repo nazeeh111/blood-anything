@@ -12,9 +12,10 @@ import tempfile
 import time
 
 from .blood_releases import BLOOD, DEFAULT, latest, url_for, version_key
-from .core import Problem, file_hash, open_seal, require, seal, within
+from .core import Problem, file_hash, key, open_seal, require, seal, within
 
 _INTERVAL = 24 * 60 * 60
+_RETRY = 60 * 60
 _PLATFORMS = {("darwin", "arm64"): "macos-arm64", ("linux", "x86_64"): "linux-x86_64",
               ("linux", "aarch64"): "linux-arm64", ("linux", "arm64"): "linux-arm64"}
 
@@ -42,8 +43,11 @@ def _state(root):
     require(not path.is_symlink(), "refusing a symlinked toolchain selection")
     if not path.exists():
         return dict(schema=1, current=None, previous=None, follow=False, wasm=False, checked=0, known=None)
+    require(path.is_file(), "expected a regular toolchain selection")
     state = open_seal(path)
-    require(state["schema"] == 1 and type(state["checked"]) is int
+    fields = {"schema", "current", "previous", "follow", "wasm", "checked", "known"}
+    require(isinstance(state, dict) and fields <= state.keys()
+            and state["schema"] == 1 and type(state["checked"]) is int
             and type(state["follow"]) is type(state["wasm"]) is bool, "invalid toolchain settings")
     for version in (state["current"], state["previous"]):
         if version is not None:
@@ -61,6 +65,14 @@ def _tree(folder):
     return files
 
 
+def _validate(test, version, binary_hash, wasm=False):
+    require(isinstance(test, dict) and test.get("status") == "sampled"
+            and type(test.get("checks")) is int and test["checks"] > 0
+            and test.get("version") == version and binary_hash and test.get("sha256") == binary_hash
+            and test.get("targets") in (["native"], ["native", "wasm"])
+            and (not wasm or "wasm" in test["targets"]), "compiler compatibility or integrity check failed")
+
+
 def _installed(root, version):
     version_key(version)
     folder = root / (version + "-" + _platform())
@@ -68,18 +80,17 @@ def _installed(root, version):
     require(not folder.is_symlink() and path.is_file() and not path.is_symlink(),
             f"missing receipt for Blood {version}")
     receipt = open_seal(path)
-    report = receipt["test"]
-    src = receipt["release"]
     target = _platform()
-    require(src["version"] == version == report["version"] and receipt["platform"] == target
-            and report["status"] == "sampled" and report["checks"] > 0
-            and "native" in report["targets"], "incorrect toolchain receipt")
+    require(isinstance(receipt, dict) and receipt.get("platform") == target
+            and isinstance(receipt.get("release"), dict) and receipt["release"].get("version") == version
+            and isinstance(receipt.get("binary"), str), "incorrect toolchain receipt")
     if version in BLOOD:
-        require(src["sha256"] == BLOOD[version], "compiler package differs from bundled pins")
+        require(receipt["release"].get("sha256") == BLOOD[version], "compiler package differs from bundled pins")
     files = _tree(folder / "sdk")
     executable = within(folder / "sdk", receipt["binary"])
-    require(files == receipt["files"] and files.get(receipt["binary"]) == report["sha256"]
+    require(files == receipt.get("files") and receipt["binary"] in files
             and executable.name == "blood" and os.access(executable, os.X_OK), "installed SDK changed")
+    _validate(receipt.get("test"), version, files[receipt["binary"]])
     return executable, receipt
 
 
@@ -103,7 +114,7 @@ def _unpack(archive, folder):
             for member in package:
                 validate(member)
             package.extractall(folder, filter="data")
-    except tarfile.TarError as exc:
+    except (tarfile.TarError, EOFError) as exc:
         raise Problem("invalid Blood archive") from exc
     matches = [p for p in folder.rglob("blood") if p.is_file() and os.access(p, os.X_OK)]
     require(len(matches) == 1, "expected exactly one Blood compiler in the official package")
@@ -130,39 +141,42 @@ def _download(target, release, path):
     return path
 
 
-def _prepare(root, release, wasm):
+def _prepare(root, release, wasm, current=None):
     from .compatibility import check_release
     target, version = _platform(), release["version"]
     dest = root / (version + "-" + target)
-    if dest.exists() or dest.is_symlink():
-        exe, saved = _installed(root, version)
+    if current or dest.exists() or dest.is_symlink():
+        exe, saved = current or _installed(root, version)
         require(saved["release"] == release, "release metadata changed for the installed SDK")
         if wasm and "wasm" not in saved["test"]["targets"]:
+            if current:
+                # Selection was inspected before the release query. Ensure the
+                # executable is still that exact file before a new probe.
+                require(_installed(root, version) == current, "installed SDK changed during release lookup")
             result = check_release(exe, version, wasm=True)
-            require(result["sha256"] == saved["test"]["sha256"] and "wasm" in result["targets"],
-                    "Wasm compatibility gate failed")
+            _validate(result, version, saved["test"]["sha256"], wasm=True)
+            require(_installed(root, version) == (exe, saved), "installed SDK changed during the Wasm check")
             seal(dest / "receipt.json", {**saved, "test": result})
         return
     with tempfile.TemporaryDirectory(dir=root, prefix=".install-") as tmp:
-        stage = Path(tmp)
-        archive = _download(target, release, stage / "compiler.tar.gz")
+        stage = Path(tmp) / "ready"
+        stage.mkdir(mode=0o700)
+        archive = _download(target, release, Path(tmp) / "compiler.tar.gz")
         sdk = stage / "sdk"
         exe = _unpack(archive, sdk)
-        if archive.parent == stage:
+        if archive.parent == Path(tmp):
             archive.unlink()
         files = _tree(sdk)
         test = check_release(exe, version, wasm=wasm)
         name = exe.relative_to(sdk).as_posix()
-        require(test["status"] == "sampled" and test["checks"] > 0 and test["version"] == version
-                and test["sha256"] == files[name] and "native" in test["targets"]
-                and (not wasm or "wasm" in test["targets"]) and _tree(sdk) == files,
-                "compiler compatibility or integrity check failed")
+        _validate(test, version, files[name], wasm)
+        require(_tree(sdk) == files, "SDK changed during compatibility check")
         receipt = dict(platform=target, release=release, test=test, files=files, binary=name)
         seal(stage / "receipt.json", receipt, new=True)
-        # Reserve the version before moving anything. Another installer cannot be overwritten.
-        dest.mkdir(mode=0o700)
-        os.rename(sdk, dest / "sdk")
-        os.rename(stage / "receipt.json", dest / "receipt.json")
+        # Under the updater lock, publish SDK and receipt in one same-filesystem
+        # rename. A failed selection write leaves a complete, reusable SDK.
+        require(not dest.exists() and not dest.is_symlink(), "toolchain directory appeared during update")
+        os.rename(stage, dest)
 
 
 @contextmanager
@@ -184,14 +198,40 @@ def _view(root, state, status, release=None):
                 checked=state["checked"], source="managed" if active else "PATH", bundled=DEFAULT)
     if active:
         path, receipt = _installed(root, active)
+        if release and status == "synced":
+            require(receipt["release"] == release, "compiler release changed before activation")
+            require(not state["wasm"] or "wasm" in receipt["test"]["targets"], "missing Wasm verification")
         info.update(compiler=str(path), test=receipt["test"])
     if release:
         info.update(latest=release["version"], release=release["url"],
-                    available=version_key(release["version"]) > version_key(active or DEFAULT))
+                    available=active is None or version_key(release["version"]) > version_key(active))
     return info
 
 
+def _activate(root, state, updated, status, release=None):
+    result = _view(root, updated, status, release)
+    require(_state(root) == state, "selection changed before activation")
+    seal(root / "active.json", updated)
+    require(_state(root) == updated, "could not confirm toolchain selection")
+    return result
+
+
+def _sync(root, state, follow=None, wasm=None):
+    current = state["current"]
+    installed = _installed(root, current) if current else None
+    release = latest(known=state["known"])
+    version = release["version"]
+    require(not current or version_key(version) >= version_key(current), "refusing a compiler downgrade")
+    wasm = state["wasm"] if wasm is None else wasm
+    _prepare(root, release, wasm, installed if version == current else None)
+    updated = dict(state, current=version, previous=current if version != current else state["previous"],
+                   checked=int(time.time()), known=release, wasm=wasm,
+                   follow=state["follow"] if follow is None else follow)
+    return _activate(root, state, updated, "synced", release)
+
+
 def toolchain(action, *, follow=None, wasm=None):
+    require(all(v is None or type(v) is bool for v in (follow, wasm)), "invalid toolchain options")
     root = home()
     initial = _state(root)
     if action == "status":
@@ -203,32 +243,46 @@ def toolchain(action, *, follow=None, wasm=None):
     with _locked(root):
         state = _state(root)
         require(state == initial, "toolchain selection changed, check status first")
-        current = state["current"]
-        if current:
-            _installed(root, current)
-        release = None
         if action == "sync":
-            release = latest(known=state["known"])
-            version = release["version"]
-            require(not current or version_key(version) >= version_key(current), "refusing a compiler downgrade")
-            wasm = state["wasm"] if wasm is None else wasm
-            _prepare(root, release, wasm)
-            next_state = dict(state, current=version, previous=current if version != current else state["previous"],
-                              checked=int(time.time()), known=release, wasm=wasm,
-                              follow=state["follow"] if follow is None else follow)
-        elif action == "pin":
-            require(current, "no managed compiler to pin")
-            next_state = dict(state, follow=False)
-        else:
-            require(current, "no managed compiler to roll back")
-            next_state = dict(state, current=state["previous"], previous=None, follow=False)
-        result = _view(root, next_state, {"sync": "synced", "pin": "pinned", "rollback": "rolled_back"}[action], release)
-        require(next_state["current"] is None or not next_state["wasm"] or "wasm" in result["test"]["targets"]
-                or action == "rollback", "selected compiler lacks a Wasm replay")
-        require(_state(root) == state, "selection changed before activation")
-        seal(root / "active.json", next_state)
-        require(_state(root) == next_state, "could not confirm toolchain selection")
-        return result
+            return _sync(root, state, follow, wasm)
+        if action == "pin":
+            require(state["current"], "no managed compiler to pin")
+            return _activate(root, state, dict(state, follow=False), "pinned")
+        require(state["current"], "no managed compiler to roll back")
+        # Verify the destination. A damaged active SDK must not block recovery.
+        updated = dict(state, current=state["previous"], previous=None, follow=False)
+        return _activate(root, state, updated, "rolled_back")
+
+
+def _due(root, state):
+    now = time.time()
+    if 0 <= now - state["checked"] < _INTERVAL:
+        return False
+    retry = root / "retry.json"
+    require(not retry.is_symlink(), "refusing a symlinked toolchain retry record")
+    if retry.exists():
+        require(retry.is_file(), "expected a regular toolchain retry record")
+        last = open_seal(retry)
+        require(isinstance(last, dict) and set(last) == {"selection", "attempted"}
+                and type(last["attempted"]) is int, "invalid retry record")
+        if last.get("selection") == key(state) and 0 <= now - last["attempted"] < _RETRY:
+            return False
+    return True
+
+
+def _refresh(root, state):
+    with _locked(root):
+        # Another process may have synced, pinned or rolled back since the
+        # initial read. Never overwrite its choice with an automatic action.
+        if _state(root) != state or not _due(root, state):
+            return
+        try:
+            return _sync(root, state)
+        except (OSError, Problem, ValueError):
+            # Preserve active.json even if the automatic check fails.
+            if _state(root) == state:
+                seal(root / "retry.json", dict(selection=key(state), attempted=int(time.time())))
+            raise
 
 
 def selected(*, refresh=True):
@@ -238,21 +292,24 @@ def selected(*, refresh=True):
     if not state["current"]:
         return None
     if refresh and state["follow"] and not os.environ.get("BA_TOOLCHAIN_OFFLINE"):
-        age = time.time() - state["checked"]
-        if age >= _INTERVAL or age < 0:
-            try:
-                report = toolchain("sync")
-                return Path(report["compiler"])
-            except (OSError, Problem, ValueError) as exc:
-                # A failed refresh is visible, and the previous bytes must still validate.
-                print(f"Blood update unavailable. Keeping {state['current']}. {str(exc).splitlines()[0][:220]}",
-                      file=sys.stderr)
+        try:
+            if _due(root, state):
+                if report := _refresh(root, state):
+                    return Path(report["compiler"])
+                state = _state(root)
+        except (OSError, Problem, ValueError) as exc:
+            state = _state(root)
+            reason = str(exc).splitlines() or ["update failed"]
+            print(f"Blood update unavailable. Keeping {state['current'] or 'PATH'}. {reason[0][:220]}",
+                  file=sys.stderr)
+        if not state["current"]:
+            return None
     return _installed(root, state["current"])[0]
 
 
 def describe(info):
     version = info.get("version")
-    lines = [f"Active  Blood {version}" if version else "Using blood on PATH"]
+    lines = [f"Active  Blood {version}" if version else "No managed compiler. Use doctor to check PATH."]
     if "latest" in info:
         lines.append(f"Latest official release  {info['latest']}  {info['release']}")
     if "test" in info:

@@ -66,8 +66,9 @@ reviewed plans before discarding local state.
 
 ## Compile ports
 
-The installer defaults to Blood 0.0.26. The [native challenge](comparison.md) and
-published timing studies use [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
+The installer and [application benchmarks](benchmarks.md) use Blood 0.0.26.
+The [native challenge](comparison.md) and [earlier timing studies](evidence.md)
+use [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 We tested the CLI on Apple silicon with Python 3.14.7, Node 24.14.0, Apple Clang 21
 and wasm-ld 23.1.6. The upstream compiler is pre-alpha and the exported ABI may
 change. Windows is outside the tested process model.
@@ -95,7 +96,9 @@ change. Windows is outside the tested process model.
 
 The CLI uses `blood` on `PATH` until you install a managed compiler. Check
 the official [anomalyco/blood releases](https://github.com/anomalyco/blood/releases)
-without downloading a compiler, or opt in to updates.
+without downloading a compiler, or opt in to updates. In JSON, `available`
+means there is a managed compiler to install or upgrade. The check does
+not execute or identify an external compiler on `PATH`. Use `doctor` for that.
 
 ```sh
 blood-anything toolchain check
@@ -121,7 +124,10 @@ version and replays 12 arithmetic and Unicode cases per selected target.
 It checks the executable and artifacts against the resulting evidence. These
 are compatibility probes for the toolkit. Run your own trusted verification
 before relying on an update in your application. A failed automatic update
-reports a warning and keeps the previous intact SDK. An altered SDK blocks use.
+reports a warning and keeps the previous intact SDK. Automatic checks retry
+after an hour. An explicit `toolchain sync` retries immediately. An altered
+SDK blocks use. You can still roll back to a previously verified installation
+without fetching anything.
 
 ```sh
 blood-anything toolchain pin       # Pause following and retain this compiler
