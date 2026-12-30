@@ -60,14 +60,21 @@ _selection = ContextVar("blood_cli_selection", default=None)
 
 
 @contextmanager
-def compiler_session(*, refresh=True):
+def compiler_session(*, refresh=True, trial=None):
     """Resolve once per CLI call, only if it actually needs the default compiler."""
     with ExitStack() as cleanup:
-        token = _selection.set({"refresh": refresh, "cleanup": cleanup, "stores": {}})
+        token = _selection.set({"refresh": refresh, "cleanup": cleanup, "stores": {}, "trial": trial})
         try:
             yield
         finally:
             _selection.reset(token)
+
+
+def bind_trial(*inputs):
+    """Bind an automatic upgrade to the work about to run, before compiler selection."""
+    context = _selection.get()
+    if context and (trial := context.get("trial")) and trial.event is None:
+        trial.bind(*inputs)
 
 
 def _compiler_env(db, workspace=None):
@@ -96,7 +103,7 @@ def compiler_info(compiler="blood", cwd=None, *, db=None):
     if compiler == "blood" and context is not None:
         if "managed" not in context:
             from .toolchains import selected
-            context["managed"] = selected(refresh=context["refresh"])
+            context["managed"] = selected(refresh=context["refresh"], trial=context["trial"])
         compiler = str(context["managed"] or compiler)
     path = executable([compiler], cwd or Path.cwd())
     version = checked([str(path), "--version"], cwd or Path.cwd(), timeout=15, env=_compiler_env(db))

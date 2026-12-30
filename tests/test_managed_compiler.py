@@ -221,6 +221,191 @@ class ManagedCompiler(unittest.TestCase):
         self.assertEqual(self.download.call_count, 2)
         self.assertEqual(self.fetch.call_count, 2)
 
+    def preview(self):
+        with patch.object(tools.time, "time", return_value=100):
+            first = tools.toolchain("sync", follow=True, wasm=True)
+        active = (self.home / "active.json").read_bytes()
+        self.release("1.6.0")
+        trial = tools.UpgradeTrial(self.root / "draft")
+        compiler = tools.selected(trial=trial)
+        self.assertEqual(compiler.read_bytes(), b"1.6.0")
+        self.assertEqual((self.home / "active.json").read_bytes(), active)
+        self.assertEqual(trial.event, dict(status="not_activated", previous="1.5.9", candidate="1.6.0"))
+        self.assertNotIn(str(self.root), (self.home / "replay.json").read_text())
+        return trial, Path(first["compiler"]), compiler
+
+    def test_failed_replay_cannot_be_overridden_by_watch_or_another_project(self):
+        trial, old, candidate = self.preview()
+        trial.finish(dict(status="mismatch"))
+        report = tools.toolchain("status")
+        self.assertEqual((report["version"], report["pending_replay"]), ("1.5.9", "1.6.0"))
+        self.assertIn("original verify run", tools.describe(report))
+        with patch("blood_anything.blood_releases.ReleaseFeed") as feed:
+            feed.return_value.poll.return_value = self.info()
+            event = next(tools.watch())
+            self.assertEqual((event["status"], event["version"]), ("deferred", "1.5.9"))
+        self.fetch.side_effect = AssertionError("the candidate has already been staged")
+        with patch.object(tools.time, "time", return_value=tools.time.time() + 86400):
+            self.assertEqual(tools.selected(), old)
+            other = tools.UpgradeTrial(self.root / "other")
+            self.assertEqual(tools.selected(trial=other), old)
+            self.assertEqual(other.event["status"], "pending")
+        retry = tools.UpgradeTrial(self.root / "draft")
+        with patch.dict(os.environ, BA_TOOLCHAIN_OFFLINE="1"):
+            self.assertEqual(tools.selected(trial=retry), old)
+        self.assertEqual(tools.selected(trial=retry), candidate)
+        retry.finish(dict(status="sampled", compiler=dict(sha256=file_hash(candidate))))
+        self.assertEqual(retry.event["status"], "activated")
+        report = tools.toolchain("status")
+        self.assertNotIn("pending_replay", report)
+        self.assertEqual((report["version"], report["previous"]), ("1.6.0", "1.5.9"))
+        self.assertEqual(self.download.call_count, 2)
+        self.assertEqual(tools.toolchain("rollback")["compiler"], str(old))
+
+    def test_reduced_plan_or_missing_benchmark_cannot_release_an_update(self):
+        from blood_anything.build import bind_trial, compiler_session
+        with patch.object(tools.time, "time", return_value=100):
+            old = tools.toolchain("sync", follow=True)
+        self.release("1.6.0")
+
+        def attempt(operation="bench", pairs=11, cases=5):
+            trial = tools.UpgradeTrial(self.root / "run.json", operation)
+            with compiler_session(trial=trial):
+                bind_trial(dict(inputs="private sample"), dict(cases=cases), 2, 123, pairs)
+                return trial, tools.selected(trial=trial)
+
+        first, candidate = attempt()
+        first.finish(dict(status="mismatch"))
+        self.assertNotIn("private sample", (self.home / "replay.json").read_text())
+        success = dict(status="sampled", build=dict(compiler=dict(sha256=file_hash(candidate))))
+        for trial, used in (attempt("verify", 0), attempt(cases=1), attempt(pairs=1)):
+            self.assertEqual(used, Path(old["compiler"]))
+            trial.finish(success)
+            self.assertEqual(trial.event, dict(status="pending", previous="1.5.9",
+                                               candidate="1.6.0", requires="bench"))
+        final, used = attempt()
+        self.assertEqual(used, candidate)
+        final.finish(success)
+        self.assertEqual(tools.toolchain("status")["version"], self.version)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_only_a_complete_replay_with_the_staged_compiler_can_activate(self):
+        trial, old, candidate = self.preview()
+        built = dict(compiler=dict(sha256=file_hash(candidate)))
+        for result in (dict(status="sampled", partial=True), dict(status="sampled", missing=["x"]),
+                       dict(status="kept"), dict(status="checked"), dict(status="blocked")):
+            trial.finish({**result, **built})
+            self.assertEqual(tools.selected(), old)
+        with self.assertRaisesRegex(Problem, "different compiler"):
+            trial.finish(dict(status="sampled", compiler=dict(sha256=file_hash(old))))
+        trial.finish(dict(status="sampled", build=built))
+        self.assertEqual(tools.selected(), candidate)
+        self.assertEqual(trial.event["status"], "activated")
+
+    def test_pin_and_later_replays_supersede_a_delayed_success(self):
+        trial, old, candidate = self.preview()
+        success = dict(status="prepared", benchmark="timings.json", compiler=dict(sha256=file_hash(candidate)))
+        newer = tools.UpgradeTrial(self.root / "draft")
+        self.assertEqual(tools.selected(trial=newer), candidate)
+        trial.finish(success)
+        self.assertEqual(trial.event["status"], "superseded")
+        self.assertEqual(tools.selected(), old)
+        tools.toolchain("pin")
+        newer.finish(success)
+        self.assertEqual(newer.event["status"], "superseded")
+        self.assertEqual(tools.selected(), old)
+        self.assertNotIn("pending_replay", tools.toolchain("status"))
+        self.assertEqual(tools.toolchain("sync")["version"], "1.6.0")
+
+    def test_changed_candidate_after_replay_cannot_be_selected(self):
+        trial, old, candidate = self.preview()
+        success = dict(status="sampled", compiler=dict(sha256=file_hash(candidate)))
+        (candidate.parent / "std-store/data").write_bytes(b"changed")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            trial.finish(success)
+        self.assertEqual(tools.selected(), old)
+        self.assertEqual(tools.toolchain("status")["pending_replay"], "1.6.0")
+        with self.assertRaisesRegex(Problem, "SDK changed"):
+            tools.selected(trial=tools.UpgradeTrial(self.root / "draft"))
+
+    def test_watch_cannot_publish_a_candidate_staged_during_a_poll(self):
+        with patch("blood_anything.blood_releases.ReleaseFeed") as feed:
+            with patch.object(tools.time, "time", return_value=100):
+                first = tools.toolchain("sync", follow=True)
+            self.release("1.6.0")
+
+            def during_poll(*, known):
+                tools.selected(trial=tools.UpgradeTrial(self.root / "draft"))
+                return self.info()
+
+            feed.return_value.poll.side_effect = during_poll
+            event = next(tools.watch())
+            self.assertEqual((event["status"], event["version"]), ("deferred", first["version"]))
+            self.assertEqual(tools.toolchain("status")["pending_replay"], self.version)
+
+    def test_replay_staged_during_lookup_cannot_be_skipped(self):
+        with patch.object(tools.time, "time", return_value=100):
+            tools.toolchain("sync", follow=True)
+        self.release("1.6.0")
+        draft = self.root / "draft"
+
+        def during_lookup(known):
+            with patch.object(tools, "latest", return_value=self.info()):
+                earlier = tools.UpgradeTrial(draft)
+                tools.selected(trial=earlier)
+                earlier.finish(dict(status="mismatch"))
+            return self.info()
+
+        self.fetch.side_effect = during_lookup
+        retry = tools.UpgradeTrial(draft)
+        self.assertEqual(tools.selected(trial=retry).read_bytes(), b"1.6.0")
+        self.assertEqual(retry.event["status"], "not_activated")
+        self.assertEqual(tools.toolchain("status")["version"], "1.5.9")
+
+    def test_pin_during_compatibility_probes_prevents_activation(self):
+        first = tools.toolchain("sync", follow=True)
+        self.release("1.6.0")
+
+        def during_probe(*args, **kwargs):
+            self.assertFalse(tools.toolchain("pin")["follow"])
+            return self.check(*args, **kwargs)
+
+        self.gate.side_effect = during_probe
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll", return_value=self.info()):
+            self.assertEqual(next(tools.watch())["status"], "paused")
+        self.assertEqual(tools.selected(), Path(first["compiler"]))
+        self.assertEqual(tools.toolchain("sync")["version"], self.version)
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_no_switch_or_fallback_claim_when_rollback_sdk_changes(self):
+        with patch.object(tools.time, "time", return_value=100):
+            first = tools.toolchain("sync", follow=True)
+        old_selection = (self.home / "active.json").read_bytes()
+        self.release("1.6.0")
+
+        def during_probe(*args, **kwargs):
+            Path(first["compiler"]).write_bytes(b"corrupt")
+            return self.check(*args, **kwargs)
+
+        self.gate.side_effect = during_probe
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll", return_value=self.info()):
+            with self.assertRaisesRegex(Problem, "SDK changed"):
+                next(tools.watch())
+        self.assertEqual((self.home / "active.json").read_bytes(), old_selection)
+        self.fetch.side_effect = Problem("network down")
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            with self.assertRaisesRegex(Problem, "SDK changed"):
+                tools.selected()
+        self.assertNotIn("Keeping", log.getvalue())
+
+    def test_same_release_never_creates_a_replay(self):
+        with patch.object(tools.time, "time", return_value=100):
+            old = tools.toolchain("sync", follow=True)
+        trial = tools.UpgradeTrial(self.root / "draft")
+        self.assertEqual(tools.selected(trial=trial), Path(old["compiler"]))
+        self.assertIsNone(trial.event)
+        self.assertFalse((self.home / "replay.json").exists())
+
     def test_failed_wasm_recheck_never_poisons_the_working_native_receipt(self):
         first = tools.toolchain("sync")
         receipt = self.home / "1.5.9-linux-x86_64/receipt.json"

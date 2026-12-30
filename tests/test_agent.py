@@ -34,6 +34,13 @@ class Client(unittest.TestCase):
                     data=app.encode(), code=2)
         self.assertFalse(list(self.cwd.iterdir()))
 
+    def test_blank_compiler_or_comparison_is_rejected_before_replay(self):
+        for option, value in (("--against", ""), ("--against", "  "), ("--compiler", "")):
+            result = self.invoke("verify", "--plan", "never-opened.json", option, value, "--agent", code=2)
+            self.assertIn("nonempty compiler path", result["reason"])
+            self.assertIn(option, result["reason"])
+        self.assertFalse(list(self.cwd.iterdir()))
+
     def test_helpful_errors_and_untouched_files(self):
         self.assertEqual(self.invoke("--agent", "status")["status"], "empty")
         self.assertFalse(list(self.cwd.iterdir()))

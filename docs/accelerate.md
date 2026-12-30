@@ -106,6 +106,13 @@ plan separately, use `status --plan .blood-anything/plan.json`. For an agent,
 `status --agent` returns a bounded summary and an audit command without the
 workload arguments or stdin.
 
+If you edit a generated port, review the changes and run
+`blood-anything verify .blood-anything/draft`. Then repeat the same
+`go --accelerate` command. It checks the edited source against the saved
+evidence before profiling and reruns the workload before timing. A partial
+translation can accelerate a supported function while leaving other code
+in place. It cannot approve a pending compiler upgrade.
+
 The default is 11 pairs of fresh processes, alternating which side runs first.
 Speedup is the original time divided by candidate time for each pair.
 The full 95% sign-test interval for the median must exceed `1.10×`. Adjust

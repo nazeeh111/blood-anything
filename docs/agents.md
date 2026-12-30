@@ -65,7 +65,17 @@ failures, timeouts and traps are inconclusive. Use `--json` for each outcome.
 
 For [live release events](install.md#follow-the-release-feed-while-idle), consume
 `blood-anything toolchain watch --agent` as JSON Lines after opting in with
-`toolchain sync --follow`. A compiler update does not verify your project.
+`toolchain sync --follow`. The watcher runs SDK probes only.
+
+If verification itself discovers a release, read `toolchain_update` in the
+reply. It names `previous` and `candidate`. Only `status: activated` means
+this run switched compilers. For `not_activated`, repair the port and
+repeat the original check. A `pending` result used the active compiler
+because the project, plan, sampling or timing settings differed. Repeat
+the operation in `requires` with the original settings. For `superseded`,
+check the current selection. `toolchain status --agent` reports
+`pending_replay` while an update is held. Avoid `toolchain sync` during
+repair because it bypasses the project replay.
 
 Run `blood-anything toolchain status --agent` first. When `previous` is set,
 `blood-anything verify PORT --against previous --agent` replays the whole

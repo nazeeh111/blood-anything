@@ -101,7 +101,9 @@ def _evidence(data):
 def acceleration_summary(data):
     report = {}
     # Keep application arguments, stdin and raw per-run observations local.
-    for field in ("status", "plan", "draft", "kind", "samples", "calls", "pairs", "speedup",
+    if data.get("missing"):
+        report["missing_count"] = len(data["missing"])
+    for field in ("status", "plan", "draft", "kind", "partial", "samples", "calls", "pairs", "speedup",
                   "interval", "threshold", "launcher", "benchmark"):
         if field in data:
             report[field] = data[field]
@@ -118,10 +120,35 @@ def acceleration_summary(data):
     return report
 
 
+def _retry(args, directory):
+    """Retain the compiler, comparison, fresh inputs and benchmark sizes on repair."""
+    argv = ["blood-anything", "bench" if args.action == "bench" else "verify"]
+    if getattr(args, "against", None):
+        argv.extend(["--against", args.against])
+    if args.compiler != "blood":
+        argv.extend(["--compiler", args.compiler])
+    if args.action in ("verify", "bench"):
+        if args.seed is not None and (not directory or args.fresh):
+            argv.extend(["--seed", str(args.seed)])
+        if args.fresh is not None:
+            argv.extend(["--fresh", str(args.fresh)])
+        if args.budget != 40:
+            argv.extend(["--budget", str(args.budget)])
+        if args.action == "bench":
+            argv.extend(["--pairs", str(args.pairs)])
+        if args.plan:
+            argv.extend(["--plan", path_argument(args.plan)])
+    if directory:
+        argv.append(path_argument(directory))
+    return dict(argv=[*argv, "--agent"], runs_code=True)
+
+
 def response(args, data, code):
     """Bound lists, preserve outcome paths and distinguish running trusted code from inspection."""
     name = args.action
     report = {"version": 1, "command": name, "exit": code}
+    if "toolchain_update" in data:
+        report["toolchain_update"] = data["toolchain_update"]
     if code == 130:
         return {**report, **data}
     if data.get("status") == "mismatch" and "reduced" in data:
@@ -129,34 +156,21 @@ def response(args, data, code):
         report.update(status="mismatch", target=data["target"], path=result["difference"]["path"],
                       before_bytes=result["before_bytes"], after_bytes=result["after_bytes"],
                       regression=data["regression"])
-        if (name == "verify" and args.draft) or name == "translate":
-            directory = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
-            report["regression"] = str(directory / data["regression"])
-            report["next"] = _command("verify", directory, runs=True)
-        elif getattr(args, "plan", None):
-            from .session import session_root
-            base = session_root(args.plan.resolve())
-            report["regression"] = os.path.relpath(base / data["regression"])
-            report["next"] = _command("verify", "--plan", args.plan, runs=True)
         if comparison := data.get("compiler_comparison"):
             report["stage"] = comparison["status"]
             report["compiler"] = _short(comparison["runs"][-1]["compiler"]["version"])
-            # Reproduce the same comparison after repair. Do not accidentally
-            # accept a single-compiler retry or substitute the default binary.
-            retry = ["blood-anything", "verify", "--against", args.against]
-            if args.compiler != "blood":
-                retry.extend(["--compiler", args.compiler])
-            if args.seed is not None and (not args.draft or args.fresh):
-                retry.extend(["--seed", str(args.seed)])
-            if args.fresh is not None:
-                retry.extend(["--fresh", str(args.fresh)])
-            if args.budget != 40:
-                retry.extend(["--budget", str(args.budget)])
-            if args.plan:
-                retry.extend(["--plan", path_argument(args.plan)])
-            elif args.draft:
-                retry.append(path_argument(args.draft))
-            report["next"] = dict(argv=[*retry, "--agent"], runs_code=True)
+        if name in {"verify", "bench", "translate", "sync"}:
+            directory = getattr(args, "draft", None)
+            if name == "translate":
+                directory = args.out or args.destination or Path("blood-port")
+            if name == "sync":
+                directory = args.out  # The diagnostic already includes the new directory.
+            elif directory:
+                report["regression"] = str(directory / data["regression"])
+            elif args.plan:
+                from .session import session_root
+                report["regression"] = os.path.relpath(session_root(args.plan.resolve()) / data["regression"])
+            report["next"] = _retry(args, directory)
         if data.get("port", {}).get("blood"):
             report["review"] = "Inspect the failing fixture locally. Fix the port and rerun verification."
     elif data.get("status") == "blocked" and "reason" in data and "scope" not in data:

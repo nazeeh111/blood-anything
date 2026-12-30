@@ -142,6 +142,16 @@ class Acceleration(unittest.TestCase):
         self.assertEqual(json.loads(response)["status"], "kept")
         self.assertNotIn(command[1].encode(), response)
 
+    def test_incomplete_source_coverage_is_visible_without_exporting_names(self):
+        from blood_anything.accelerate import _coverage
+        from blood_anything.agent import acceleration_summary
+        translation = {"partial": True, "missing": ["sensitive_function"]}
+        report = _coverage(translation, {"build": {"compiler": {"version": "blood 1.2.3"}}})
+        summary = acceleration_summary(dict(status="kept", **report))
+        self.assertTrue(summary["partial"])
+        self.assertEqual(summary["missing_count"], 1)
+        self.assertNotIn("sensitive_function", json.dumps(summary))
+
     def test_edited_port_and_stale_recording_stop_before_profile(self):
         args = SimpleNamespace(cases=None, stdin=None, timeout=15, kernel=4, boundary_us=1.0,
                                plain=True, profile_only=False, pairs=0)

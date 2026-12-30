@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from .bench import audit_timings, crossovers, measure
+from .build import bind_trial
 from .command import go
 from .core import (STATE, Failure, argv as command_line, atomic, blood_sources, digest,
                    executable, file_hash, key, load, open_seal, require, seal, within)
@@ -70,9 +71,13 @@ def _check_draft(draft):
     report = load(path)
     require(isinstance(report, dict) and report.get("version") == 1, "invalid translation report")
     if report.get("emitted"):
-        require(not (draft / "port").is_symlink() and
-                blood_sources(draft / "port") == report.get("sources"),
-                "kept edited Blood. Use verify and bench after reviewing your edits.")
+        require(not (draft / "port").is_symlink(), "unexpected symlink in the Blood draft")
+        sources = blood_sources(draft / "port")
+        if sources != report.get("sources"):
+            from .status import inspect_status
+            require(report.get("verified_sources") == sources
+                    and inspect_status(draft.parent.parent, draft)["status"] == "sampled",
+                    f"kept edited Blood. Review it, run blood-anything verify {STATE}/draft, then retry acceleration.")
         _draft_sources(draft, report)
     return report
 
@@ -337,6 +342,7 @@ def audit_acceleration(path):
     candidates = list(_candidates(session, draft, data, tasks))
     _confirm(session, data, record, candidates)
     report = _summarize(root, path, session.latest, record, tasks)
+    report.update(_coverage(translation, data))
     for row, (script, _, _) in zip(report.get("workloads", [report]), candidates, strict=True):
         if row["launcher"]:
             launcher = root / row["launcher"]
@@ -345,7 +351,12 @@ def audit_acceleration(path):
     return report
 
 
-def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, threshold, boundary):
+def _coverage(translation, data):
+    return dict(compiler=data["build"]["compiler"], partial=translation["partial"],
+                missing=translation.get("missing", []))
+
+
+def _time(base, session, draft, tasks, workloads, data, tested, translation, pairs, threshold, boundary):
     root = session.root
     candidates = list(_candidates(session, draft, data, tasks))
     path = base.work / f"acceleration-{key(data)[:12]}.json"
@@ -374,7 +385,8 @@ def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, 
         stats["results"]["native"] = dict(buckets=buckets, first_winning_intervals=crossovers(buckets))
         record = dict(version=1, command=tasks[0].command, stdin=tasks[0].stdin,
                       workloads=os.path.relpath(workloads, root) if workloads else None,
-                      kind=session.port["kind"], samples=samples, evidence=key(data), draft_evidence=key(tested),
+                      kind=session.port["kind"], samples=translation["verified_samples"],
+                      evidence=key(data), draft_evidence=key(tested),
                       boundary=boundary,
                       calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
                       threshold=threshold, benchmark=stats)
@@ -385,6 +397,7 @@ def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, 
         seal(path, record, new=True)
         require(path.stat().st_size <= decision.stat().st_size, "timing report exceeded the measured size")
         summary = _summarize(root, path, session.latest, record, tasks)
+        summary.update(_coverage(translation, data))
         for row, temp in zip(summary.get("workloads", [summary]), executables, strict=True):
             if row["launcher"]:
                 # Use the exact executable we timed. Never replace an earlier integration.
@@ -417,6 +430,7 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
         return dict(status="kept", reason="Use go without --accelerate to profile this command.",
                     launcher=None, rollback=command, stdin=stdin, launch=None)
     tasks, files = read_workloads(root, workloads, command, stdin)
+    bind_trial(command, stdin, files, pairs, threshold)
     args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
                            boundary_us=boundary_us, plain=plain, profile_only=False,
                            pairs=0, defer_verify=True)
@@ -449,7 +463,7 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
     try:
         check_crossings(boundary, data)
         base.check_first(base.cases[0], data["observations"][0]["expected"])
-        return _time(base, session, prepared, tasks, workloads, data, tested, translation["verified_samples"],
+        return _time(base, session, prepared, tasks, workloads, data, tested, translation,
                      pairs, threshold, boundary)
     except BaseException:
         session.invalidate("acceleration incomplete. Recheck before switching.")

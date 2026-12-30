@@ -11,6 +11,8 @@ from .core import (LIMIT, STATE, Failure, Problem, b64, require, un64, wire)
 
 
 def compiler_path(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("expected a nonempty compiler path")
     return str(Path(value).absolute()) if "/" in value else value
 
 
@@ -292,6 +294,7 @@ def dispatch(a):
         except (Problem, OSError, ValueError) as exc:
             raise Problem(f"Kept the new draft at {a.out}. Verification stopped. {exc}") from exc
         result.update(status="sampled", verify=None, targets=verified["targets"],
+                      partial=verified.get("partial", False), compiler=verified["compiler"],
                       verified_samples=verified["verified_samples"])
         return result, "Synced " + str(a.draft) + " → " + str(a.out) + "\n" + describe(verified, a.out)
     if a.action == "prove":
@@ -466,7 +469,7 @@ def dispatch(a):
     if a.action == "record":
         data = session.record(refresh=a.refresh)
         return data, f"Recorded {len(data['cases'])} stable inputs · {session.baseline}"
-    if a.action == "verify" and a.against:
+    if a.action == "verify" and a.against is not None:
         from .matrix import compare_compilers
         data = compare_compilers(session, a.against, a.compiler, seed=a.seed,
                                  fresh=a.fresh, budget=a.budget)
@@ -484,7 +487,33 @@ def dispatch(a):
     return data, _verdict(data) + f"\nEvidence  {session.latest}"
 
 
+def _project_replay(args):
+    """Identify the draft or plan being replayed, including after an edit."""
+    if args.action == "translate" and args.verify:
+        return args.out or args.destination or Path("blood-port")
+    if args.action == "sync" and args.verify:
+        return args.out
+    if args.action == "go" and args.accelerate:
+        return Path(STATE) / "acceleration"
+    if args.action == "verify" and args.draft:
+        return args.draft
+    if args.action in ("verify", "bench", "go"):
+        from .session import plan_path
+        return getattr(args, "plan", None) or plan_path(Path.cwd())
+
+
 def _emit(a, result, message, code=0):
+    trial = getattr(a, "upgrade_trial", None)
+    if trial and trial.event:
+        # The CLI result and the saved comparison have separate lifetimes.
+        result = dict(result, toolchain_update=trial.event)
+        before, version = trial.event["previous"], trial.event["candidate"]
+        if trial.event["status"] == "pending":
+            message += f"\nUsing Blood {before}. {version} is waiting for the original {trial.event['requires']} run."
+        else:
+            outcome = {"activated": "activated after replay", "superseded": "selection changed during replay",
+                       "not_activated": "not activated by this run"}[trial.event["status"]]
+            message += f"\nBlood {before} → {version} · {outcome}"
     if getattr(a, "agent", False):
         from .agent import response
         print(wire(response(a, result, code)).decode())
@@ -527,8 +556,17 @@ def main(argv=None):
         if args.action in {"doctor", "verify", "bench", "go", "mutate", "lift", "build"} or (
                 args.action == "translate" and (args.verify or args.check)) or (args.action == "sync" and args.verify):
             from .build import compiler_session
-            with compiler_session(refresh=args.action != "doctor" and not getattr(args, "against", None)):
+            refresh = args.action != "doctor" and getattr(args, "against", None) is None
+            trial = None
+            if refresh and (project := _project_replay(args)):
+                from .toolchains import UpgradeTrial
+                operation = ("go --accelerate" if args.action == "go" and args.accelerate else
+                             "bench" if args.action == "bench" or getattr(args, "pairs", 0) else "verify")
+                args.upgrade_trial = trial = UpgradeTrial(project, operation)
+            with compiler_session(refresh=refresh, trial=trial):
                 result, message = dispatch(args)
+            if trial:
+                trial.finish(result.get("evidence", {}) if args.action == "go" and not args.accelerate else result)
         else:
             result, message = dispatch(args)
         code = 0

@@ -184,9 +184,9 @@ def _prepare(root, release, wasm, current=None):
 
 
 @contextmanager
-def _locked(root, *, read_only=False):
+def _locked(root, *, read_only=False, preparing=False):
     import fcntl
-    path = root / "sync.lock"
+    path = root / ("prepare.lock" if preparing else "sync.lock")
     if read_only:
         require(path.is_file() and not path.is_symlink(), "missing or invalid toolchain lock")
     else:
@@ -218,27 +218,117 @@ def _view(root, state, status, release=None):
     return info
 
 
-def _activate(root, state, updated, status, release=None):
+def _activate(root, state, updated, status, release=None, *, expected_sha=None):
     result = _view(root, updated, status, release)
+    if expected_sha:
+        require(result["test"]["sha256"] == expected_sha, "candidate changed during project replay")
+    if status == "synced" and state["current"] and state["current"] != updated["current"]:
+        _installed(root, state["current"])  # The rollback destination must still work.
     require(_state(root) == state, "selection changed before activation")
     seal(root / "active.json", updated)
     require(_state(root) == updated, "could not confirm toolchain selection")
     return result
 
 
-def _sync(root, state, follow=None, wasm=None, *, release=None):
-    current = state["current"]
-    installed = _installed(root, current) if current else None
-    if release is None:
-        release = latest(known=state["known"])
-    version = release["version"]
-    require(not current or version_key(version) >= version_key(current), "refusing a compiler downgrade")
-    wasm = state["wasm"] if wasm is None else wasm
-    _prepare(root, release, wasm, installed if version == current else None)
-    updated = dict(state, current=version, previous=current if version != current else state["previous"],
-                   checked=int(time.time()), known=release, wasm=wasm,
-                   follow=state["follow"] if follow is None else follow)
-    return _activate(root, state, updated, "synced", release)
+def _pending(root, state):
+    """Only the selection that discovered a candidate can finish its replay."""
+    path = root / "replay.json"
+    require(not path.is_symlink(), "refusing a symlinked compiler replay")
+    if path.exists():
+        require(path.is_file(), "expected a regular compiler replay")
+        saved = open_seal(path)
+        require(isinstance(saved, dict) and isinstance(saved.get("release"), dict)
+                and isinstance(saved.get("project"), str) and isinstance(saved.get("sha256"), str)
+                and saved.get("operation") in ("verify", "bench", "go --accelerate")
+                and isinstance(saved.get("selection"), str), "invalid compiler replay")
+        if saved["selection"] == key(state):
+            require(version_key(saved["release"].get("version")) > version_key(state["current"]),
+                    "invalid compiler replay version")
+            return saved
+
+
+class UpgradeTrial:
+    """Stage an automatically discovered SDK until a project replay succeeds."""
+
+    def __init__(self, project, operation="verify"):
+        self.operation = operation
+        self.project = key([operation, str(project.resolve())])
+        self.event = None
+
+    def bind(self, *inputs):
+        self.project = key([self.project, *inputs])
+
+    def stage(self, root, state, updated, pending=None):
+        release = updated["known"]
+        info = _view(root, updated, "synced", release)
+        digest = info["test"]["sha256"]
+        if pending:
+            require(pending["sha256"] == digest, "candidate changed since the last replay")
+        # A crash, failed port or concurrent watch must leave the old SDK
+        # active. Only the most recent attempt on this project can commit.
+        self.record = dict(selection=key(state), project=self.project, operation=self.operation,
+                           release=release, sha256=digest, started=time.time_ns())
+        seal(root / "replay.json", self.record)
+        self.root, self.state, self.updated = root, state, updated
+        self.event = dict(previous=state["current"], candidate=updated["current"], status="not_activated")
+        return info
+
+    def resume(self, root, state, pending):
+        with _locked(root):
+            require(_state(root) == state and _pending(root, state) == pending,
+                    "compiler selection or pending replay changed, retry verification")
+            release = pending["release"]
+            updated = dict(state, current=release["version"], previous=state["current"],
+                           known=release, checked=int(time.time()))
+            return Path(self.stage(root, state, updated, pending)["compiler"])
+
+    def finish(self, result):
+        if not self.event or self.event["status"] != "not_activated" or result.get("partial") or result.get("missing"):
+            return
+        if result.get("status") != "sampled" and not (
+                result.get("status") in ("prepared", "kept") and result.get("benchmark")):
+            return
+        compiler = result.get("compiler") or (result.get("build") or {}).get("compiler")
+        require(compiler and compiler["sha256"] == self.record["sha256"], "replay used a different compiler")
+        with _locked(self.root):
+            if (home() != self.root or _state(self.root) != self.state
+                    or _pending(self.root, self.state) != self.record):
+                self.event["status"] = "superseded"
+                return
+            _activate(self.root, self.state, self.updated, "synced", self.updated["known"],
+                      expected_sha=self.record["sha256"])
+            self.event["status"] = "activated"
+
+
+def _sync(root, state, follow=None, wasm=None, *, release=None, trial=None):
+    automatic = release is not None
+
+    def recheck():
+        require(home() == root and _state(root) == state, "toolchain selection changed, check status first")
+        if automatic:
+            require(not _pending(root, state), "Project replay pending. Rerun the original verification.")
+
+    # Serialize expensive work separately. A pin or rollback can take
+    # effect during a download or compatibility probe.
+    with _locked(root, preparing=True):
+        recheck()
+        current = state["current"]
+        installed = _installed(root, current) if current else None
+        if release is None:
+            release = latest(known=state["known"])
+            recheck()
+        version = release["version"]
+        require(not current or version_key(version) >= version_key(current), "refusing a compiler downgrade")
+        wasm = state["wasm"] if wasm is None else wasm
+        _prepare(root, release, wasm, installed if version == current else None)
+        with _locked(root):
+            recheck()
+            updated = dict(state, current=version, previous=current if version != current else state["previous"],
+                           checked=int(time.time()), known=release, wasm=wasm,
+                           follow=state["follow"] if follow is None else follow)
+            if trial is not None and version != current:
+                return trial.stage(root, state, updated)
+            return _activate(root, state, updated, "synced", release)
 
 
 def toolchain(action, *, follow=None, wasm=None):
@@ -246,16 +336,19 @@ def toolchain(action, *, follow=None, wasm=None):
     root = home()
     initial = _state(root)
     if action == "status":
-        return _view(root, initial, "current" if initial["current"] else "unmanaged")
+        info = _view(root, initial, "current" if initial["current"] else "unmanaged")
+        if initial["follow"] and (pending := _pending(root, initial)):
+            info.update(pending_replay=pending["release"]["version"], requires=pending["operation"])
+        return info
     if action == "check":
         return _view(root, initial, "checked", latest(known=initial["known"]))
     require(action in ("sync", "rollback", "pin"), "invalid compiler operation")
     _platform()
+    if action == "sync":
+        return _sync(root, initial, follow, wasm)
     with _locked(root):
         state = _state(root)
         require(state == initial, "toolchain selection changed, check status first")
-        if action == "sync":
-            return _sync(root, state, follow, wasm)
         if action == "pin":
             require(state["current"], "no managed compiler to pin")
             return _activate(root, state, dict(state, follow=False), "pinned")
@@ -281,45 +374,53 @@ def _due(root, state):
     return True
 
 
-def _refresh(root, state):
+def _refresh(root, state, trial=None):
     with _locked(root):
-        if _state(root) != state or not _due(root, state):
+        if _state(root) != state or _pending(root, state) or not _due(root, state):
             return
     # A slow metadata request cannot prevent the user from pinning or
     # rolling back. Resolve conflicts only after reacquiring the lock.
     try:
         release = latest(known=state["known"])
         with _locked(root):
-            if _state(root) != state or not _due(root, state):
+            if _state(root) != state or _pending(root, state) or not _due(root, state):
                 return
-            return _sync(root, state, release=release)
+        return _sync(root, state, release=release, trial=trial)
     except (OSError, Problem, ValueError):
         with _locked(root):
-            if _state(root) == state:
+            if _state(root) == state and not _pending(root, state):
                 seal(root / "retry.json", dict(selection=key(state), attempted=int(time.time())))
         raise
 
 
-def selected(*, refresh=True):
+def selected(*, refresh=True, trial=None):
     """Resolve at most once per compiler-using CLI invocation. Static tools stay offline."""
     root = home()
     state = _state(root)
     if not state["current"]:
         return None
+    warning = None
     if refresh and state["follow"] and not os.environ.get("BA_TOOLCHAIN_OFFLINE"):
         try:
-            if _due(root, state):
-                if report := _refresh(root, state):
+            if not _pending(root, state) and _due(root, state):
+                if report := _refresh(root, state, trial):
                     return Path(report["compiler"])
-                state = _state(root)
         except (OSError, Problem, ValueError) as exc:
-            state = _state(root)
-            reason = str(exc).splitlines() or ["update failed"]
-            print(f"Blood update unavailable. Keeping {state['current'] or 'PATH'}. {reason[0][:220]}",
-                  file=sys.stderr)
+            warning = (str(exc).splitlines() or ["update failed"])[0][:220]
+        # A concurrent verification may have staged an update during lookup.
+        # Never substitute the old compiler for a pending project replay.
+        state = _state(root)
         if not state["current"]:
             return None
-    return _installed(root, state["current"])[0]
+        if trial and state["follow"] and (pending := _pending(root, state)):
+            if pending["project"] == trial.project:
+                return trial.resume(root, state, pending)
+            trial.event = dict(previous=state["current"], candidate=pending["release"]["version"],
+                               status="pending", requires=pending["operation"])
+    path = _installed(root, state["current"])[0]
+    if warning:
+        print(f"Blood update unavailable. Keeping {state['current']}. {warning}", file=sys.stderr)
+    return path
 
 
 def previous_compiler(current: Path) -> Path:
@@ -360,6 +461,8 @@ def watch(*, interval=900):
             return
         delay = interval
         try:
+            waiting = "Project replay pending. Rerun the original verification."
+            require(not _pending(root, state), waiting)
             # Network waits must not block a local pin or rollback.
             release = feed.poll(known=state["known"])
             if _state(root) != state:
@@ -372,10 +475,7 @@ def watch(*, interval=900):
                     continue
                 info = dict(status="unchanged", version=state["current"], follow=True)
             else:
-                with _locked(root):
-                    if _state(root) != state:
-                        continue
-                    info = _sync(root, state, release=release)
+                info = _sync(root, state, release=release)
                 info["status"] = "updated"
         except (OSError, Problem, ValueError) as exc:
             live = _state(root)
@@ -414,7 +514,9 @@ def describe(info):
         lines.append("Compiler  " + info["compiler"])
     if info.get("previous"):
         lines.append(f"Compare a trusted plan with Blood {info['previous']} using blood-anything verify --against previous.")
-    if info["follow"]:
+    if info.get("pending_replay"):
+        lines.append(f"Blood {info['pending_replay']} is waiting. Repeat the original {info['requires']} run.")
+    elif info["follow"]:
         lines.append("Following anomalyco/blood. Compiler use checks hourly. Use blood-anything toolchain watch for live checks.")
     elif version:
         lines.append("Pinned. Use blood-anything toolchain sync --follow to check for updates on compiler use.")

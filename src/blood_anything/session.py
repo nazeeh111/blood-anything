@@ -11,7 +11,7 @@ from time import time_ns
 
 from . import __version__
 from .bench import audit_timings, measure
-from .build import blood_sources, check_build, targets
+from .build import bind_trial, blood_sources, check_build, targets
 from .cases import generate, shrink, valid
 from .core import (STATE, Failure, Problem, argv, difference, digest, executable, file_hash, key, language_files,
                    load, mkdir, open_seal, parse, require, seal, state, wire, within)
@@ -422,6 +422,10 @@ class Session:
         baseline = self.record() if new else self._recording()
         candidate = self.candidate()
         corpus = self._corpus(baseline, saved, extras, bool(pairs))
+        if compiler == "blood" and shared is None:
+            # New regressions are welcome on retry. A smaller plan or a
+            # run omitting the benchmark sizes cannot clear a failed replay.
+            bind_trial(baseline["identity"], candidate["plan"], fresh, seed if fresh else None, pairs)
         runners, out, abi = targets(self.root, self.port, compiler=compiler, shared=shared, db=db)
         evidence = dict(version=1, engine=__version__, python=platform.python_version(),
                         started_utc=datetime.now(timezone.utc).isoformat(), load_average=list(os.getloadavg()),

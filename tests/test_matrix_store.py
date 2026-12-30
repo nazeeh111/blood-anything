@@ -101,6 +101,27 @@ class CompilerStores(unittest.TestCase):
             compare_compilers(self.session, str(self.new), str(self.new), seed=None, fresh=None, budget=0)
         self.assertEqual(previous, (evidence.read_bytes(), self.session.latest.read_bytes()))
 
+    def test_agent_retry_preserves_benchmark_inputs_and_new_sync_destination(self):
+        from blood_anything.agent import response
+        from blood_anything.cli import parser
+        failure = dict(status="mismatch", target="native", regression="next/regressions/ba-one.json",
+                       reduced=dict(before_bytes=2, after_bytes=1, difference={"path": "/stdout"}),
+                       toolchain_update=dict(status="not_activated", previous="1.0.0", candidate="1.1.0"))
+        cli = parser()
+        for options in (["bench", "--pairs", "17", "--seed", "32", "--fresh", "9", "--budget", "1"],
+                        ["verify", "draft", "--seed", "40", "--fresh", "18", "--compiler", "./mine"],
+                        ["sync", "old", "--out", "next", "--verify"]):
+            args = cli.parse_args(options)
+            result = response(args, failure, 1)
+            self.assertEqual(result["toolchain_update"], failure["toolchain_update"])
+            retry = cli.parse_args(result["next"]["argv"][1:])
+            if args.action == "sync":
+                self.assertEqual((retry.action, retry.draft), ("verify", Path("next")))
+                self.assertEqual(result["regression"], failure["regression"])
+            else:
+                for name in ("action", "seed", "fresh", "budget", "compiler", "pairs"):
+                    self.assertEqual(getattr(args, name, None), getattr(retry, name, None))
+
     def test_comparison_retry_preserves_the_pair_and_only_applicable_sampling_flags(self):
         from blood_anything.agent import response
         from blood_anything.cli import parser

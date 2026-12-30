@@ -2,7 +2,9 @@
 
 ## 0.1.0
 
-- Follow official compiler releases on use or with a live foreground watcher. Verify archives and replay probes before switching.
+- Follow official Blood releases on use or with a foreground watcher. Verify archives and replay probes before switching.
+- When a verification run discovers an upgrade, try it on that project first. Keep the active SDK after a failed or partial replay.
+- Resume acceleration with a reviewed, verified Blood edit. Preserve benchmark settings and compiler comparisons in agent retries.
 - Catch wrong intermediate returns hidden by the final output. Carry failing inputs across syncs and record fresh answers.
 - Resume the latest audited acceleration with `status` and invalidate stale launchers after regression changes.
 - Reuse unaffected Python and independent Rust functions on live edits. Compare [raw paired timings](docs/benchmarks.md) across Linux and macOS.

@@ -42,6 +42,8 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
 - To diagnose compiler drift, use `toolchain status --agent`, then `doctor`.
   With automatic updates enabled, `toolchain watch --agent` streams official
   release checks until stopped. Honor `pin`, rollback and offline mode.
+  If `pending_replay` is set, repair and recheck the same draft or plan.
+  An explicit `toolchain sync` bypasses that check.
   For a trusted draft after a managed upgrade use `verify PORT --against previous --agent`.
   For an explicit binary use `verify --plan FILE --against /path/to/older/blood`.
   Keep both compiler versions and targets with the result. Never infer application

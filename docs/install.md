@@ -122,13 +122,28 @@ path takes precedence. Reproducible CI can still use the pinned installer below.
 Before a switch, the CLI cross-checks release assets and `SHA256SUMS.txt`,
 verifies the downloaded bytes, stages a private SDK, checks its reported
 version and replays 12 arithmetic and Unicode cases per selected target.
-It checks the executable and artifacts against the resulting evidence. These
-are compatibility probes for the toolkit. Run your own trusted verification
-before relying on an update in your application. A failed automatic update
-reports a warning and keeps the previous intact SDK. Automatic checks retry
-after an hour. An explicit `toolchain sync` retries immediately. An altered
-SDK blocks use. You can still roll back to a previously verified installation
-without fetching anything.
+If discovery, download or a probe fails, the CLI warns and keeps the intact SDK.
+It retries after an hour. Altered SDK files block use. You can still roll back
+to a verified installation offline.
+
+**When a project discovers an update**, the CLI tries the new compiler in
+that run. This applies to `verify`, `bench`, `translate --verify`, `sync --verify`
+and `go` when it verifies a port or benchmarks a candidate with `--accelerate`.
+The selection changes only after a complete sampled replay with the staged
+compiler. Timing can still favor the original application.
+
+If a replay fails or stops halfway, `toolchain status` shows the waiting
+release. Repair the port and repeat the same check with the original plan,
+inputs and sampling settings. Use `verify DRAFT` for a failed translation
+or source sync. For a benchmark, repeat the original command with the same
+workloads and pair count. The CLI reuses the staged SDK immediately.
+Other projects and a running watch keep the previous selection.
+A concurrent pin or rollback wins.
+
+An explicit `toolchain sync` overrides a pending replay. It checks the SDK
+without running your application. The same SDK checks apply when a watch
+or a build without project verification discovers a release first. To test
+your application after that switch, [compare both compilers](#compare-your-application-after-an-upgrade).
 
 ```sh
 blood-anything toolchain pin       # Pause following and retain this compiler
