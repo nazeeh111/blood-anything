@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem, blood_sources, file_hash, key, load, save
 from blood_anything.mutation import _replay, mutate
 from blood_anything.session import Session
+from blood_anything.translate import _prepare
 
 BODY = "fn port_fee(x: i32) -> i32 { return x + 1 - 2 }\r\n"
 
@@ -67,28 +68,28 @@ class Mutation(unittest.TestCase):
     def verify(self, names=("fee",), body=BODY, app=False):
         self.body = body.encode()
         (self.port / "body.blood").write_bytes(self.body)
-        records = []
+        units, records, cases = [], [], []
         for name in names:
             source = self.root / (name + ".py")
-            source.write_text("def " + name + "(x): return x - 1\n")
-            plan = name + ".json"
-            records.append({"path": source.name, "language": "python", "sha256": file_hash(source), "plan": plan,
-                                "functions": [{"status": "emitted", "exported": not app, "name": name,
-                                                "symbol": "port_" + name}]})
-            if app:
-                port = {"kind": "app", "dir": "port", "entry": "main", "targets": ["native", "wasm"]}
-                cases = ["private app input"]
-            else:
-                port = {"kind": "library", "dir": "port", "entry": "test", "calls": "inputs",
-                            "adapters": {t: ["/bin/cat", name] for t in ("native", "wasm")}}
-                cases = [{"function": name, "inputs": [[1], ["private request"]]}]
-            save(self.out / plan, {"version": 1, "original": ["/bin/cat"], "port": port,
-                                       "protocol": "stdio" if app else "json", "cases": cases})
-            records[-1]["plan_sha256"] = file_hash(self.out / plan)
-            Session.from_path(self.out / plan).verify()
+            source.write_text(f"def {name}(text): return len(text) - 1\n")
+            record = {"path": source.name, "language": "python", "sha256": file_hash(source),
+                      "functions": [{"status": "emitted", "exported": not app, "name": name,
+                                     "symbol": "port_" + name}]}
+            records.append(record)
+            exports = {name: dict(origin=name, symbol="port_" + name, params=["str"], result="i32")}
+            units.append((record, [], exports))
+            cases.append({"function": name, "inputs": [["a"], ["private request"]]})
         report = {"version": 1, "status": "sampled", "files": records, "source_root": "..", "blocked": 0,
-                      "emitted": len(names), "exports": 0 if app else len(names), "kind": port["kind"],
-                      "sources": blood_sources(self.port)}
+                  "emitted": len(names), "exports": 0 if app else len(names), "kind": "app" if app else "library",
+                  "sources": blood_sources(self.port)}
+        # Use the actual caller layout and source bindings, even with the in-process bridge.
+        _prepare(self.root, self.out, units, report, target="both", count=2, low=-1, high=2, seed=0,
+                 custom=["private app input"] if app else cases)
+        self.plans = [r["plan"] for r in records]
+        for record in records:
+            plan = self.out / record["plan"]
+            record["plan_sha256"] = file_hash(plan)
+            Session.from_path(plan).verify()
         save(self.out / "translation.json", report)
         self.calls.clear()
 
@@ -156,7 +157,7 @@ class Mutation(unittest.TestCase):
         self.assertNotIn("private", json.dumps(report))
         rows = report["mutants"][0]["witnesses"]
         self.assertEqual({(w["plan"], w["target"]) for w in rows},
-                         {(p + ".json", t) for p in ("fee", "tax") for t in ("native", "wasm")})
+                         {(plan, t) for plan in self.plans for t in ("native", "wasm")})
         self.assertTrue(all(w["path"] == "/stdout/1" and w["sample"] == 2 for w in rows))
 
     def test_failed_build_or_incomplete_replay_never_scores(self):
