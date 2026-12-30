@@ -1,137 +1,176 @@
 # Blood Anything benchmarks
 
-**Which rewrite should you ship?** In one Python program, switching a single
-function to Blood saved time on large inputs and cost time on small ones.
-The middle workload won on Linux and lost on macOS. An agent using only the
-fastest case would have recommended the wrong switch on both hosts.
+**Did the application get faster?** On the largest Python workload, yes.
+On a short input the same change tripled the cost of running the program.
+In the middle, a 6% median gain on Linux fell short of the 10% margin.
+Blood Anything kept Python for both smaller workloads on both hosts.
 
 [Raw pairs and output hashes](../evidence/trials.json) ·
-[Hosted run](https://github.com/nazeeh111/blood-anything/actions/runs/52587951284) ·
-[Exact source](https://github.com/nazeeh111/blood-anything/tree/fea3d0567bfc5b17c7e4df46c4b019fcde660665) ·
+[Hosted run](https://github.com/nazeeh111/blood-anything/actions/runs/52797719563) ·
+[Exact source](https://github.com/nazeeh111/blood-anything/tree/28922e5a9beb990451d7d7138d3afaee41ad8c21) ·
 [Offline audit](../scripts/audit_trials.py)
 
 ## Can translating Python to Blood make an application faster?
 
-The [driver](../scripts/bench_application.py) calls an unmodified
+The [driver](../scripts/bench_application.py) imports an unmodified
 [Levenshtein function from TheAlgorithms/Python](https://github.com/TheAlgorithms/Python/blob/9059f70e80e3be3c987b9e7c20d63f5053b0d440/strings/levenshtein_distance.py).
-The script builds two Unicode strings with disjoint alphabets, so we can
-independently check the exact sum. The driver contains no Blood-specific code.
-The trial profiles the large case, translates one function and replays its
-three distinct real inputs alongside generated cases. It checks bridge
-receipts, times complete launches and tests the original after a source edit.
+It compares Unicode strings with disjoint alphabets, so the correct distance
+is the string length. The driver contains no Blood-specific code. The trial
+profiles the large workload, translates one function and checks the three
+distinct calls observed at runtime alongside generated inputs.
 
 | Workload per process | Linux x64 | macOS arm64 |
 | --- | ---: | ---: |
-| 8 characters, 1 call | 0.27× [0.26, 0.27] | 0.27× [0.24, 0.35] |
-| 128 characters, 32 calls | **1.16× [1.16, 1.18]** | 0.87× [0.77, 1.00] |
-| 384 characters, 16 calls | **4.87× [4.74, 4.91]** | **2.54× [1.77, 3.60]** |
+| 8 characters, 1 call | 0.27× [0.26, 0.28] | 0.30× [0.27, 0.34] |
+| 128 characters, 32 calls | 1.06× [1.05, 1.08] | 0.85× [0.59, 0.94] |
+| 384 characters, 16 calls | **4.56× [4.46, 4.64]** | **2.96× [2.89, 3.71]** |
 
-Bold means the launcher cleared the default 1.10× threshold. Ratios below
-one favor Python. On the large case, original and launcher median times were
-271 and 56 ms on Linux, 436 and 153 ms on macOS. The speedup is the median
-of the paired ratios, which can differ from the ratio of those two medians.
+Bold means the whole interval cleared the default 1.10× threshold. Below
+1×, Python won. On the largest workload the median runtime went from 211 to
+46 ms on Linux and from 307 to 101 ms on macOS. Speedup is the median of
+paired ratios, which can differ from the ratio of the two medians.
 
-Each cell includes startup, Python argument conversion, bridge calls, native
-execution, result handling and the launcher checks at the recorded revision.
-Translation, compilation and preflight verification are one-time setup and
-excluded from steady use. The pinned revision predates additional checks on
-the final decision file and new regression files. Re-run [the trial](accelerate.md)
-for the cost of your installed version and your own inputs.
+Each pair times fresh processes including interpreter startup, argument
+conversion, bridge calls, native execution, result handling and the
+[launcher checks](accelerate.md#understand-the-decision). Translation,
+compilation and initial verification are one-time setup costs excluded from
+the per-run times. The trial verifies the actual number of Blood calls,
+rejects a changed input and checks rollback after editing the original.
 
-The brackets are 95% sign-test intervals for the median across 11 pairs of
-fresh processes. Each pair alternates which side starts first. A diagnostic
-warmup is excluded. These are separate intervals, conditional on the host,
-workload and independent pairs. They do not measure variation across machines.
-The raw data includes wall time, CPU time, bridge timing and OS peak RSS. Peak
-RSS can include inherited pages and child-process accounting. The Linux
-samples often share a floor. We make no claim of memory savings.
+The [earlier 0.0.26 trial](https://github.com/nazeeh111/blood-anything/blob/ee6b1da7621b6583cab7cc527b764b7cb1d9c9a9/docs/benchmarks.md)
+cleared the threshold for the medium Linux workload. That revision had fewer
+launcher checks. The machines, runtime and compiler changed as well. Re-run
+the trial on your own inputs before making a switch.
 
 ## How fast is translation for a coding agent?
 
-[`blood-anything serve`](agents.md#persistent-translator) translates a stream
-of inline requests without a new Python process for each edit. Each independent
-pair compares a fresh CLI per request against one new worker for all five
-requests. Both sides used the same Python installation and a primed bytecode
-cache. All 105 replies per host matched, including file contents and refusals.
+[`blood-anything serve`](agents.md#persistent-translator) accepts a stream of
+source edits. Each independent pair compares a fresh CLI per request against
+one new worker for five requests. Both used the same Python installation and
+a primed bytecode cache. All 105 replies per host matched.
 
-| Request | Linux fresh → worker | macOS fresh → worker |
+| Python request | Linux fresh → worker | macOS fresh → worker |
 | --- | ---: | ---: |
-| Startup through first response | 49.10 → 49.04 ms | 79.92 → 75.96 ms |
-| Different single function | 49.27 → 0.65 ms | 77.03 → 0.49 ms |
-| Exact repeat | 49.14 → 0.27 ms | 76.91 → 0.08 ms |
-| New 12-function module | 50.69 → 1.68 ms | 88.80 → 1.50 ms |
-| One function edited in that module | 50.65 → 1.61 ms | 85.29 → 1.44 ms |
-| **All five, including shutdown** | **287.82 → 61.34 ms** | **453.68 → 90.95 ms** |
+| Startup through first response | 42.28 → 42.45 ms | 69.10 → 67.48 ms |
+| Different single function | 41.87 → 0.43 ms | 68.85 → 0.45 ms |
+| Exact repeat | 41.66 → 0.06 ms | 68.45 → 0.08 ms |
+| New 12-function module | 43.33 → 1.67 ms | 72.19 → 1.65 ms |
+| One function edited in that module | 43.32 → 0.66 ms | 68.73 → 0.64 ms |
+| **All five, including shutdown** | **240.42 → 51.14 ms** | **377.06 → 78.39 ms** |
 
-Median speedup for the full session was **4.68× [4.64, 4.75]** on Linux and
-**5.09× [4.03, 5.49]** on macOS over 21 pairs. For a changed single
-function it was 76.55× [73.12, 79.84] and 143.31× [116.26, 205.55].
-The first response had no clear advantage. Only the exact repeat exercised
-the response cache. This run resubmitted the entire module on each edit and
-predates per-function reuse. These numbers measure source generation.
-Compilation and application execution are separate measurements.
+Median speedup for the full session was **4.69× [4.62, 4.80]** on Linux and
+**5.00× [4.62, 5.43]** on macOS over 21 pairs. Startup had no clear advantage.
+Only the exact repeat exercised the full-response cache.
+
+### Editing a 2,201-line Rust module
+
+The worker receives the entire document after each change. We edited one
+different function at a time in a 200-function numeric fixture. Each edit
+built on the last. All 11 replies on each host matched full translation
+byte for byte. Each edit changed the generated Blood.
+
+| Host | Full translation | Reuse unchanged functions | Paired speedup |
+| --- | ---: | ---: | ---: |
+| Linux x64 | 70.83 ms | 1.53 ms | **46.60× [43.84, 47.78]** |
+| macOS arm64 | 77.69 ms | 2.05 ms | **35.63× [32.93, 41.26]** |
+
+This is a comparison within Blood Anything. Both paths use the JSON request
+handler in an existing process with an empty whole-response cache. They
+include decoding and encoding. The first document is recorded separately.
+Transport, compilation and runtime are excluded. Reuse is limited to
+[eligible modules](agents.md#persistent-translator). This fixture consists
+of independent functions and is favorable to reuse.
 
 ## Blood Anything vs rust2blood
 
-Both translators emitted and compiled **15 of 15 operations** in
-[rust2blood's medium_module.rs](https://github.com/cinderflaer/rust2blood/blob/362834160a326b07b8e6e0236941572eba807b42/benches/medium_module.rs).
-Both matched Rust on **386 of 386 native calls on each host**. The cases
-include every byte classification, signed division, wrapping arithmetic,
-enum discriminants and post-call state of the mutable accumulator.
+Both translators emitted and compiled all **223 operations** across
+[three fixtures from rust2blood v0.1.11](https://github.com/cinderflaer/rust2blood/tree/ef7584defa0b665c38a2b7e78c8cb57676433dba/benches).
+Each matched the original on **1,010 of 1,010 native calls on each host**.
+Most functions are synthetic. The 200-function file is one module, with no
+workspace dependency graph. This result measures three fixtures.
 
-| Median fresh-process package generation | Linux x64 | macOS arm64 |
+| Rust input | Functions | Native calls | What the driver checks |
+| --- | ---: | ---: | --- |
+| Small numeric | 8 | 24 | Signed, unsigned and floating-point results by bits |
+| Medium module | 15 | 386 | Methods, all byte classifications, enums, wrapping and mutable receiver state |
+| Generated numeric | 200 | 600 | Three argument pairs per function and all returned values |
+
+**rust2blood generated fresh packages faster on every fixture.** Times below
+include process startup and file writes. Compilation and replay ran separately.
+The tools use different output formats. Blood Anything also writes a provenance
+report and, for the medium module, a command adapter.
+
+| Input and tool | Linux x64 | macOS arm64 |
 | --- | ---: | ---: |
-| rust2blood | 1.87 ms [1.71, 2.10] | 9.70 ms [8.15, 13.64] |
-| Blood Anything | 78.16 ms [77.53, 79.09] | 119.89 ms [104.88, 128.67] |
+| Small · rust2blood | 2.11 ms [2.03, 2.41] | 6.03 ms [5.33, 6.98] |
+| Small · Blood Anything | 62.54 ms [62.17, 63.35] | 68.72 ms [67.43, 72.09] |
+| Medium · rust2blood | 2.73 ms [2.42, 2.86] | 6.79 ms [5.90, 7.47] |
+| Medium · Blood Anything | 70.36 ms [69.39, 71.15] | 78.84 ms [77.06, 80.82] |
+| Large · rust2blood | 4.91 ms [4.56, 5.16] | 9.43 ms [9.11, 10.80] |
+| Large · Blood Anything | 137.87 ms [132.72, 150.71] | 136.95 ms [131.15, 155.03] |
 
-**rust2blood generated packages faster.** The median paired ratio was 42.43×
-[37.35, 45.65] on Linux and 11.34× [8.17, 14.33] on macOS. Each tool wrote
-its normal package to a fresh directory. Blood Anything also emits the
-command adapter and provenance report. We alternated order across 11 pairs
-after two warmups. Compiler checks and replay ran separately. The two tools
-have different implementation languages and output formats.
+The separate **in-process** comparison also favored rust2blood. It ran five
+full translations per timed block without launching a fresh process for
+each translation. Blood Anything used `lower_snippet` with no reuse and
+rust2blood used its own `bench` timer. These measure different internal
+pipelines. The Rust edit test above measures a different operation.
 
-The [shared driver](../scripts/bench_rust_peer.py) adapts names, method syntax
-and byte widths for the peer. It leaves translated bodies untouched and checks
-typed observations against `rustc`. We wrote the cases after studying the
-fixture. They are public, targeted probes. The comparison covers one known module. General workspace performance remains open. The peer's separate `--verify` command covered six
-functions and 192 samples on Linux. That command exited nonzero on macOS,
-where the shared native replay still passed. We do not know the cause.
-The [separate 12-task comparison](comparison.md) measures automatic
-verification by each CLI using different fixtures.
+| Median per full translation | Linux, BA / rust2blood | macOS, BA / rust2blood |
+| --- | ---: | ---: |
+| Small | 1.477 / 0.075 ms | 1.265 / 0.072 ms |
+| Large | 73.233 / 2.336 ms | 78.089 / 3.815 ms |
+
+The [medium driver](../scripts/bench_rust_peer.py) adapts symbol names, method
+syntax and byte widths. The [numeric driver](../scripts/bench_scale.py) adds
+a stdout observer to a separate copy of each package, granting that copy
+stdio if the manifest explicitly lists no capabilities. The unmodified packages
+must pass `blood check` first. No translated function body is changed.
+Numeric results must match both `rustc` and independent calculations.
+
+The peer's own `--verify` command separately checked 13 functions and 416 samples
+on Linux. It exited nonzero on macOS. The shared native driver passed there.
+We did not establish why the peer's standalone command failed. The
+[12-task comparison](comparison.md) measures automatic verification on
+different inputs. None of these probes establishes universal equivalence.
 
 ## Reproduce and audit
 
-The project maintains these benchmarks. GitHub-hosted jobs used Blood 0.0.26
-on Ubuntu 24.04 x64 and macOS 26 arm64. Python was 3.14.10 and 3.14.11,
-respectively. Each machine ran both sides. Check the toolchain identities,
-process order, input hashes and all raw pairs in [trials.json](../evidence/trials.json).
-Reruns due to unavailable macOS capacity did not run a benchmark on the
-cancelled machines. No timed pairs were discarded for being slow.
+GitHub-hosted jobs ran on Ubuntu 24.04 x64 and macOS 26 arm64 with Python
+3.14.10 and 3.14.11, respectively. The project maintains the benchmarks.
+Each host ran both sides with Blood 0.0.28. The peer's manifest declares
+0.0.26. The benchmark overrides toolchain selection for a matched run.
+All raw pairs, build and observation hashes, CPU times and OS peak RSS
+are in [trials.json](../evidence/trials.json). RSS can include inherited
+pages and child accounting. We make no memory savings claim.
 
-Audit the published data offline from the repository root with Python 3.11+.
+Brackets give per-experiment 95% sign-test intervals for the median,
+conditional on the host, workload and independent pairs. They do not measure
+variation across machines. The trials alternate order, using 11 timed pairs
+except for the five-request Python test, which uses 21. Fresh package timings
+exclude two warmups. The other series exclude an initial run. No timed pair
+was discarded for being slow.
+
+Check the published numbers offline with Python 3.11+.
 
 ```sh
 python3 scripts/audit_trials.py
 ```
 
-To repeat the historical experiment, use a clean checkout at
-`fea3d0567bfc5b17c7e4df46c4b019fcde660665`. Use
+To repeat the experiment, use a clean checkout of Blood Anything at
+`28922e5a9beb990451d7d7138d3afaee41ad8c21`. Run
 [the workflow](../.github/workflows/benchmarks.yml) or install the
-[toolchain](install.md#compile-ports), Python, Node 24, Git and Rust, then run
-the following commands on a disposable host. Review third-party code first.
-The Rust comparison builds and executes an external repository.
+[toolchain](install.md#compile-ports), Python, Node 24, Git and Rust.
+Review the third-party code before running on a disposable host.
+The Rust trial runs the peer compiler and its pinned input generator.
 
 ```sh
 scratch=$(mktemp -d)
 git clone https://github.com/cinderflaer/rust2blood.git "$scratch/peer"
-git -C "$scratch/peer" checkout --detach 362834160a326b07b8e6e0236941572eba807b42
+git -C "$scratch/peer" checkout --detach ef7584defa0b665c38a2b7e78c8cb57676433dba
 python3 scripts/bench_engine.py --pairs 21 --out "$scratch/engine.json"
 python3 scripts/bench_application.py --pairs 11 --out "$scratch/application.json"
-python3 scripts/bench_rust_peer.py --paired --runs 11 --checkout "$scratch/peer" --out "$scratch/rust.json"
+python3 scripts/bench_rust_peer.py --paired --scale --runs 11 --checkout "$scratch/peer" --out "$scratch/rust.json"
 ```
 
-Offline audit recomputes the summaries and checks recorded observation
-digests. It cannot establish that an experiment ran honestly. A clean rerun
-is the independent check. Neither these timings nor sampled agreement
-establishes a best tool for all repositories.
+Offline audit checks recorded observations and recomputes the summaries.
+A clean rerun is the independent check.

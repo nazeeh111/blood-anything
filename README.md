@@ -21,12 +21,12 @@ blood-anything go --accelerate -- python3 workload.py
 
 One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including the bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
 
-**One Python function. Three different decisions.** On an [unmodified edit-distance algorithm](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster), the same port won on both hosts for large batches, only on Linux for medium batches and on neither for one short call.
+**Where does Blood pay off?** We translated [one Python edit-distance function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) and measured three workloads. Only the largest cleared the 10% margin on both hosts.
 
 | Workload | Linux x64 | macOS arm64 |
 | --- | ---: | ---: |
-| 384 characters × 16 | **4.87× faster** | **2.54× faster** |
-| 128 characters × 32 | **1.16× faster** | Keep Python |
+| 384 characters × 16 | **4.56× faster** | **2.96× faster** |
+| 128 characters × 32 | Keep Python | Keep Python |
 | 8 characters × 1 | Keep Python | Keep Python |
 
 [Reproduce all 66 pairs](docs/benchmarks.md#reproduce-and-audit) · [Raw data](evidence/trials.json) · [12/12 automatic native migrations](docs/comparison.md) · [Rust head-to-head](docs/benchmarks.md#blood-anything-vs-rust2blood)
@@ -67,6 +67,8 @@ blood-anything status --agent
 printf 'def fee(n): return 3 * n + 7\n' |
   blood-anything translate - --language python --agent
 ```
+
+Editing one function in a 2,201-line Rust file took **1.53 ms on Linux** and **2.05 ms on macOS** in the persistent worker. [Every edited reply matched full translation](docs/benchmarks.md#editing-a-2201-line-rust-module). These are median translation times for independent numeric functions.
 
 [Persistent translation](docs/agents.md#persistent-translator) · [Agent quickstart](docs/agents.md) · [Machine contract](docs/agents.md#machine-contract) · [Portable skill](src/blood_anything/skills/blood-anything/SKILL.md)
 

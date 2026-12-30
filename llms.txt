@@ -34,7 +34,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 
 ## Verify
 
-- [Benchmarks and limitations](docs/benchmarks.md) — Application speedups and rejections, persistent translator latency, rust2blood head-to-head, 386 native calls and both host records.
+- [Benchmarks and limitations](docs/benchmarks.md) — Application speedups and rejections, persistent translator latency, rust2blood head-to-head, 1,010 native calls per host and incremental Rust edits.
 
 - [Native comparison](docs/comparison.md) — Compare 12 source-to-Blood tasks against vincentkoc v0.3.0. [Two-host results](evidence/comparison.json) and [offline audit](scripts/audit_comparison.py).
 - [Translation results](docs/evidence.md#automatic-translation-of-upstream-functions) — Reproduce 4,886 calls per target from seven upstream projects. [Five projects](evidence/translated.json), [Go](evidence/go-stdlib.json) and [Unicode edit distance](evidence/unicode.json).

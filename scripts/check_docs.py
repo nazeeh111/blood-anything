@@ -109,11 +109,30 @@ if __name__ == "__main__":
             v = host["engine"]["summary"][name]
             check(f"{v['fresh_ns']/1e6:.2f} → {v['serve_ns']/1e6:.2f} ms" in results_page,
                   f"persistent worker measurement drift {name}")
-        for tool in ("blood-anything", "rust2blood"):
-            v = host["rust"]["translation"]["summary"][tool]
-            low, high = v["interval_ns"]
-            check(f"{v['median_ns']/1e6:.2f} ms [{low/1e6:.2f}, {high/1e6:.2f}]" in results_page,
-                  "Rust comparison drift")
+        rust = host["rust"]
+        scale = rust["scale"]
+        edits = scale["edits"]["summary"]
+        system = "Linux" if host["application"]["system"] == "Linux" else "macOS"
+        reuse = f"{edits['reuse_ns']/1e6:.2f} ms"
+        check(f"{reuse} on {system}" in readme and reuse in results_page
+              and f"{edits['ratio']:.2f}× [{edits['interval'][0]:.2f}, {edits['interval'][1]:.2f}]" in results_page,
+              "Rust incremental comparison drift")
+        for fixture in (rust, scale["small_numeric"], scale["large_numeric"]):
+            for tool in ("blood-anything", "rust2blood"):
+                v = fixture["translation"]["summary"][tool]
+                low, high = v["interval_ns"]
+                check(f"{v['median_ns']/1e6:.2f} ms [{low/1e6:.2f}, {high/1e6:.2f}]" in results_page,
+                      "Rust comparison drift")
+            if "in_process" in fixture:
+                v = fixture["in_process"]["summary"]
+                check(f"{v['ours_ns']/1e6:.3f} / {v['peer_ns']/1e6:.3f} ms" in results_page,
+                      "Rust warm comparison drift")
+                check(all(v["status"] == "sampled" for v in fixture["replay"]["tools"].values()),
+                      "numeric replay drift")
+        calls = rust["shared_native_replay"]["calls"] + sum(scale[k]["replay"]["calls"]
+                                                           for k in ("small_numeric", "large_numeric"))
+        check(rust["shared_native_replay"]["status"] == "sampled" and rust["peer"] in results_page
+              and f"{calls:,} of {calls:,} native calls" in results_page, "shared Rust claim changed")
     comparison = (ROOT/"docs/comparison.md").read_text()
     challenge = json.loads((ROOT/"evidence/comparison.json").read_bytes(), object_pairs_hook=unique)
     results = audit(challenge)
