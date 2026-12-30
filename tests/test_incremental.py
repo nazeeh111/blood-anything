@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything import engine, translate, translate_py
 from blood_anything.core import parse, wire
-from blood_anything.incremental import MAX_FUNCTIONS, PythonEdits
+from blood_anything.incremental import MAX_FUNCTIONS, ModuleEdits
 from blood_anything.snippet import snippet
 
 
@@ -22,7 +22,7 @@ def stable(x): return x % 9
 
 class Incremental(unittest.TestCase):
     def setUp(self):
-        self.cache = PythonEdits()
+        self.cache = ModuleEdits()
 
     def same(self, source, **options):
         args = dict(language="python", source=source, **options)
@@ -97,7 +97,7 @@ class Incremental(unittest.TestCase):
             answer = parse(engine._reply(frame, OrderedDict(), self.cache))
             self.assertTrue(answer["ok"])
             lower.assert_not_called()
-        other = PythonEdits()
+        other = ModuleEdits()
         many = "".join(f"def cost{i}(n): return n + {i}\n" for i in range(MAX_FUNCTIONS + 1))
         frame = wire(dict(id=1, language="python", source=many))
         self.assertTrue(parse(engine._reply(frame, OrderedDict(), other))["ok"])
@@ -109,7 +109,7 @@ class Incremental(unittest.TestCase):
             source = BASE.replace("x * 7", "-" * depth + "x")
             frame = wire(dict(id=1, language="python", source=source))
             expected = engine._reply(frame, OrderedDict())
-            for edits in (PythonEdits(), self.cache):
+            for edits in (ModuleEdits(), self.cache):
                 self.assertEqual(engine._reply(frame, OrderedDict(), edits), expected, depth)
             return not parse(expected)["result"]["partial"]
 

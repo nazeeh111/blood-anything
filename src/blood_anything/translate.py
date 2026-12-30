@@ -118,9 +118,9 @@ def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust
 
 
 def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=False, inline=None,
-                   track_bodies=True, primary=None):
+                   track_bodies=True, primary=None, prepared=None):
     """Select a transitive set of real bodies. Never leave unresolved stubs."""
-    records, parsed, links = _read_modules(paths, base, hints, entry_file if node else None, inline=inline)
+    records, parsed, links = prepared or _read_modules(paths, base, hints, entry_file if node else None, inline=inline)
     return _emit_modules(records, parsed, links, wanted, entry_file, hints,
                          track_bodies=track_bodies, primary=primary)
 
@@ -323,12 +323,11 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
             wanted = {entry}
             if "str" in params:
                 hints = {entry: params}
-    if rust_input is not None:
-        records, units = _emit_modules(*rust_input[0], wanted, entry_file, hints,
-                                       track_bodies=inline is None, primary=primary)
-    else:
-        records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
-                                        inline=inline, track_bodies=inline is None, primary=primary)
+    # The Rust lookahead also sees comments. Whether it ran must not change
+    # the stack depth available to the emitter for the same scalar expression.
+    records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
+                                    inline=inline, track_bodies=inline is None, primary=primary,
+                                    prepared=rust_input[0] if rust_input is not None else None)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),

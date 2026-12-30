@@ -30,7 +30,7 @@ def translate(args, *, edits=None):
             "Supply source and language. Only functions, app and examples are optional.")
     require("examples" not in args or args["examples"] is not None,
             "examples must be a nonempty list of call batches")
-    if edits is not None and args["language"] == "python":
+    if edits is not None and args["language"] in ("python", "rust"):
         return _translate(**args, _edits=edits)
     return _translate(**args)
 
@@ -73,8 +73,8 @@ def _reply(line, cache, edits=None):
 
 def serve() -> int:
     """One ordered reply per request. Only this client's stdio lifetime owns the cache."""
-    from .incremental import PythonEdits
-    edits = PythonEdits()
+    from .incremental import ModuleEdits
+    edits = ModuleEdits()
     incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer
     cache = OrderedDict()
     while (line := read_frame(incoming)) is not None:
