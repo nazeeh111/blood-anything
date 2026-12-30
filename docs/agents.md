@@ -72,9 +72,17 @@ blood-anything sync draft --out draft-next --agent
 ```
 
 Check `affected_exports`, `preserved`, `conflicts` and `blockers`. A clean `--out`
-writes an **unverified** draft to a new directory. The old directory stays
-intact. Resolve conflicting edits manually. Review the suggested verification
-command and replay important regressions before switching callers.
+writes an **unverified** draft to a new directory. Resolve conflicting edits
+manually. For a trusted project, combine regeneration and verification.
+
+```sh
+blood-anything sync draft --out reviewed --verify --agent
+```
+
+This keeps the previous draft intact, carries compatible minimized inputs into
+the new draft and asks the updated original for fresh answers. Check
+`replay_inputs` and warnings for any gaps. The draft keeps the saved
+verification options. Inspect behavior changes before switching callers.
 
 ## Measure the application
 
@@ -135,7 +143,12 @@ Supply a string or integer `id`. `version` defaults to `1`. Match replies by
 inspect `emitted`, `partial`, `missing` and `files` inside `result` before
 using `result.code["port.blood"]`. A valid request can yield zero translated bodies.
 The worker keeps up to 16 translations in memory for its lifetime. Use a
-separate worker per client.
+separate worker per client. For modules of 3–256 public Python `i32` functions,
+the worker can also reuse unaffected bodies on edits. It checks the complete
+syntax tree and invalidates connected callers and dependencies. It falls back
+to ordinary translation if the selection, types or source structure require it.
+[Matched cold and persistent measurements](benchmarks.md#how-fast-is-translation-for-a-coding-agent)
+include both a changed function and a full-session comparison.
 
 ## Optional MCP server
 

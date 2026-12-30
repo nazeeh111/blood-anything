@@ -6,6 +6,7 @@ For a migration decision, start with the artifact you need.
 | --- | --- |
 | Speed up an existing Python workload and keep a way back | [Profile and measure a guarded launcher](accelerate.md) |
 | Translate Rust methods or selected Cargo dependencies | [Rust examples and limits](rust.md) |
+| Compare Rust module translation with rust2blood | [Shared native outcomes and cold latency](benchmarks.md#blood-anything-vs-rust2blood) |
 | Check automatic translation against the same inputs | [12-task native comparison](comparison.md) |
 | Compare native and Wasm with the original application | [Two-host timings and full replays](evidence.md) |
 | Port a language outside the translation subsets | [Executable comparison protocol](protocol.md) |

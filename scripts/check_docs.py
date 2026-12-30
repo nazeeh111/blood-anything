@@ -85,6 +85,35 @@ if __name__ == "__main__":
     runs = [json.loads((ROOT/"evidence"/file).read_text())["hosts"]
             for file in ("hosted.json", "repeat.json")]
     readme = (ROOT/"README.md").read_text()
+    trials = json.loads((ROOT / "evidence/trials.json").read_bytes(), object_pairs_hook=unique)
+    results_page = (ROOT / "docs/benchmarks.md").read_text()
+    systems = {h["application"]["system"]: h["application"] for h in trials["hosts"]}
+    for label, row in systems["Linux"]["outputs"].items():
+        cells = []
+        for system in ("Linux", "Darwin"):
+            app = systems[system]
+            check(app["outputs"][label]["length"] == row["length"]
+                  and app["outputs"][label]["calls"] == row["calls"], "application workload drift")
+            stats = next(b for b in app["timings"]["results"]["native"]["buckets"] if b["label"] == label)
+            cells.append(f"**{stats['speedup']:.2f}× faster**" if stats["decision"] == "migrate" else "Keep Python")
+        check(f"| {row['length']} characters × {row['calls']} | {cells[0]} | {cells[1]} |" in readme,
+              f"application decision drift for {label}")
+    for host in trials["hosts"]:
+        check(host["revision"] in results_page and f"actions/runs/{host['run']}" in results_page,
+              "benchmark attribution changed")
+        for row in host["application"]["timings"]["results"]["native"]["buckets"]:
+            speedup = f"{row['speedup']:.2f}×"
+            lo, hi = row["interval"]
+            check(f"{speedup} [{lo:.2f}, {hi:.2f}]" in results_page, "application measurement drift")
+        for name in host["engine"]["labels"] + ["batch"]:
+            v = host["engine"]["summary"][name]
+            check(f"{v['fresh_ns']/1e6:.2f} → {v['serve_ns']/1e6:.2f} ms" in results_page,
+                  f"persistent worker measurement drift {name}")
+        for tool in ("blood-anything", "rust2blood"):
+            v = host["rust"]["translation"]["summary"][tool]
+            low, high = v["interval_ns"]
+            check(f"{v['median_ns']/1e6:.2f} ms [{low/1e6:.2f}, {high/1e6:.2f}]" in results_page,
+                  "Rust comparison drift")
     comparison = (ROOT/"docs/comparison.md").read_text()
     challenge = json.loads((ROOT/"evidence/comparison.json").read_bytes(), object_pairs_hook=unique)
     results = audit(challenge)

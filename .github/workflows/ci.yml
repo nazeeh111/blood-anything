@@ -47,6 +47,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests
           python3 scripts/audit.py
+          python3 scripts/audit_trials.py
           python3 scripts/check_docs.py
           node scripts/check_demo.mjs
       - name: Install a pinned compiler and linker in runner scratch

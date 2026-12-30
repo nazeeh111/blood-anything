@@ -3,6 +3,9 @@
 ## 0.1.0
 
 - Follow official compiler releases with checksum checks, isolated compatibility tests and rollback.
+- Catch wrong intermediate returns hidden by the final output. Carry failing inputs across syncs and record fresh answers.
+- Resume the latest audited acceleration with `status` and invalidate stale launchers after regression changes.
+- Reuse unaffected Python functions on live edits. Compare [raw paired timings](docs/benchmarks.md) across Linux and macOS.
 
 - Time reversible workload launchers and keep the original for cases without a clear win.
 - Translate concrete Rust data modules, local Cargo path dependencies, Python text searches and Bash arithmetic.

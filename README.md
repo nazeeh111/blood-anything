@@ -13,20 +13,25 @@
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
 
-**Blood Anything** is an open-source [Blood](https://github.com/anomalyco/blood) transpiler and migration CLI. Translate supported code from Python, JavaScript, TypeScript, Rust, Go, C, C++, Ruby and Bash. Check native and WebAssembly builds against the original. Use the CLI or MCP with your coding agent. No AI account required.
+**Blood Anything** is an open-source [Blood](https://github.com/anomalyco/blood) transpiler and migration CLI for Python, JavaScript, TypeScript, Rust, Go, C, C++, Ruby and Bash. Generate editable Blood and check native and WebAssembly builds against the original. Works locally with or without a coding agent.
 
 ```sh
-blood-anything go -- python3 workload.py             # Find the hot path
-blood-anything go --accelerate -- python3 workload.py # Test a reversible switch
+blood-anything go --accelerate -- python3 workload.py
 ```
 
-On a trusted [supported workload](docs/accelerate.md), one command profiles the app, translates a candidate, checks its behavior and times the **whole command**, including the bridge. You get a launcher only when the measured gain clears the threshold. Your source stays untouched. Run the original command to switch back.
+One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including the bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
 
-**A matching final answer can hide a bug.** Blood Anything can [replay the actual calls to a Python function](docs/accelerate.md#start-with-a-command), catching a bad return value even when the final output matches.
+**One Python function. Three different decisions.** On an [unmodified edit-distance algorithm](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster), the same port won on both hosts for large batches, only on Linux for medium batches and on neither for one short call.
 
-**How much has been checked?** Native and Wasm builds each matched [4,886 calls across 17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions). The [native translation challenge](docs/comparison.md) verified 12/12 automatic migrations on Linux and macOS.
+| Workload | Linux x64 | macOS arm64 |
+| --- | ---: | ---: |
+| 384 characters × 16 | **4.87× faster** | **2.54× faster** |
+| 128 characters × 32 | **1.16× faster** | Keep Python |
+| 8 characters × 1 | Keep Python | Keep Python |
 
-[Install](#install) · [Accelerate](docs/accelerate.md) · [Agents](#bring-your-coding-agent) · [Translate](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](#is-blood-faster) · [Docs](llms.txt)
+[Reproduce all 66 pairs](docs/benchmarks.md#reproduce-and-audit) · [Raw data](evidence/trials.json) · [12/12 automatic native migrations](docs/comparison.md) · [Rust head-to-head](docs/benchmarks.md#blood-anything-vs-rust2blood)
+
+[Install](#install) · [Accelerate](docs/accelerate.md) · [Agents](#bring-your-coding-agent) · [Translate](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](docs/benchmarks.md) · [Docs](llms.txt)
 
 ## Install
 
@@ -103,7 +108,7 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 | Bash | [Integer functions](docs/languages.md#bash-to-blood) with local variables and decimal output |
 | Any executable | Compare arguments or stdin, stdout, errors and declared file effects |
 
-Replay [608 calls across 19 exports](scripts/translations.py), [164 Unicode and arithmetic cases](scripts/check_text.py) and [47 checks of lists and tagged results](scripts/check_structured.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
+Native and Wasm builds each matched [4,886 calls across 17 functions from seven open-source projects](docs/evidence.md#automatic-translation-of-upstream-functions). Replay [608 calls across 19 exports](scripts/translations.py), [164 Unicode and arithmetic cases](scripts/check_text.py) and [47 checks of lists and tagged results](scripts/check_structured.py) on native and Wasm. See [both Python edit-distance functions](docs/evidence.md#automatic-unicode-edit-distance) translated without edits, and the [Go standard-library replay](evidence/go-stdlib.json).
 
 ## Try the offline demo
 
@@ -124,6 +129,8 @@ Profile a representative workload from your project root.
 ```sh
 blood-anything go -- python3 workload.py
 ```
+
+A final answer can hide a wrong intermediate value. [See how replay caught a change from 42 to 43](docs/accelerate.md#start-with-a-command) when both programs printed `True`.
 
 Open `.blood-anything/TASK.md` for the ranking and `.blood-anything/draft/port/` for editable Blood. Use [`--workloads`](docs/accelerate.md#try-several-input-sizes) to test small and large inputs separately. A win on a large batch can hide a slowdown on a single call.
 
@@ -166,7 +173,7 @@ blood-anything compare --cases inputs.jsonl -- ./original ::: ./candidate
 | Translate a directory offline | `blood-anything translate src draft --agent` |
 | Check a bounded arithmetic identity | [`blood-anything prove draft`](docs/agents.md) |
 | Test whether the checks catch a changed operator | `blood-anything mutate draft --limit 1` |
-| Update a draft after upstream edits | `blood-anything sync draft --out next` |
+| Recheck trusted upstream edits | [`blood-anything sync draft --out next --verify`](docs/agents.md#resume-after-a-change) |
 | Copy a verified binary or library | [`blood-anything export draft bundle`](docs/accelerate.md#export-the-verified-build) |
 | Record the original | `blood-anything record` |
 | Replay inputs and regressions | `blood-anything verify` |
