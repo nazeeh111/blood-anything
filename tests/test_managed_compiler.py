@@ -400,6 +400,31 @@ class ManagedCompiler(unittest.TestCase):
             self.assertEqual(poll.call_count, 3)
             sleep.assert_called_with(300)
 
+    def test_pin_during_automatic_lookup_interrupts_update_before_download(self):
+        with patch.object(tools.time, "time", return_value=100):
+            current = tools.toolchain("sync", follow=True)
+
+        def pin_while_checking(known):
+            self.assertEqual(tools.toolchain("pin")["status"], "pinned")
+            return self.info()
+
+        self.release("1.6.0")
+        self.fetch.side_effect = pin_while_checking
+        with patch.object(tools.time, "time", return_value=4000):
+            self.assertEqual(tools.selected(), Path(current["compiler"]))
+        self.assertFalse(tools.toolchain("status")["follow"])
+        self.assertEqual(self.download.call_count, 1)
+
+    def test_unchanged_upstream_cannot_hide_local_sdk_damage(self):
+        current = tools.toolchain("sync", follow=True)
+
+        def damage(*, known):
+            Path(current["compiler"]).write_bytes(b"corrupt")
+
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll", side_effect=damage):
+            with self.assertRaisesRegex(Problem, "SDK changed"):
+                next(tools.watch())
+
     def test_pin_during_poll_prevents_activation(self):
         tools.toolchain("sync", follow=True)
         self.release("1.6.0")

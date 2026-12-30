@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -34,6 +35,19 @@ def replay(folder):
 
 
 def promote(*, apply):
+    # Lock the stable checkout directory. The registry itself is atomically
+    # replaced, so a lock on its old inode could let another writer through.
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _promote(apply)
+    finally:
+        os.close(fd)
+
+
+def _promote(apply):
+    require(load(REGISTRY) == BLOOD and not REGISTRY.is_symlink(), "release pins changed, retry")
+    original = REGISTRY.read_bytes()
     active = toolchain("status")
     require(active["version"] and active["test"]["targets"] == ["native", "wasm"],
             "first run blood-anything toolchain sync --follow --wasm")
@@ -76,12 +90,20 @@ def promote(*, apply):
         return
     if not evidence.exists():
         save(evidence, fresh, new=True)
+    proof = evidence.read_bytes()
     for path, (old_bytes, new_bytes) in edits.items():
         require(path.read_bytes() == old_bytes, f"{path.name} changed during replay")
         if old_bytes != new_bytes:
             atomic(path, new_bytes)
     # Write the registry last. A retry accepts already-written, verified companions.
     pins = {**BLOOD, version: release["sha256"]}
+    require(all(not p.is_symlink() and p.read_bytes() == new for p, (_, new) in edits.items()),
+            "compiler labels changed during promotion")
+    require(active == toolchain("status") and not evidence.is_symlink()
+            and evidence.read_bytes() == proof and _link(evidence, previous, version, anchor) == compiler,
+            "active compiler or replay changed during promotion")
+    require(not REGISTRY.is_symlink() and REGISTRY.read_bytes() == original,
+            "release pins changed during promotion")
     save(REGISTRY, pins)
     require(load(REGISTRY) == pins, "could not confirm compiler pins")
     print(f"Prepared Blood {version}. Review the diff and run CI before release.")

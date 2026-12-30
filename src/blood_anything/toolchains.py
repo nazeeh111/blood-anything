@@ -283,17 +283,21 @@ def _due(root, state):
 
 def _refresh(root, state):
     with _locked(root):
-        # Another process may have synced, pinned or rolled back since the
-        # initial read. Never overwrite its choice with an automatic action.
         if _state(root) != state or not _due(root, state):
             return
-        try:
-            return _sync(root, state)
-        except (OSError, Problem, ValueError):
-            # Preserve active.json even if the automatic check fails.
+    # A slow metadata request cannot prevent the user from pinning or
+    # rolling back. Resolve conflicts only after reacquiring the lock.
+    try:
+        release = latest(known=state["known"])
+        with _locked(root):
+            if _state(root) != state or not _due(root, state):
+                return
+            return _sync(root, state, release=release)
+    except (OSError, Problem, ValueError):
+        with _locked(root):
             if _state(root) == state:
                 seal(root / "retry.json", dict(selection=key(state), attempted=int(time.time())))
-            raise
+        raise
 
 
 def selected(*, refresh=True):
@@ -361,6 +365,11 @@ def watch(*, interval=900):
             if _state(root) != state:
                 continue
             if release is None:
+                # A conditional response only confirms the upstream release.
+                # It says nothing about bytes that changed on this machine.
+                _installed(root, state["current"])
+                if _state(root) != state:
+                    continue
                 info = dict(status="unchanged", version=state["current"], follow=True)
             else:
                 with _locked(root):
@@ -372,6 +381,8 @@ def watch(*, interval=900):
             live = _state(root)
             if live != state:
                 continue
+            # Only promise a fallback if the previous SDK is actually usable.
+            _installed(root, live["current"])
             delay = max(interval, _RETRY, getattr(exc, "retry_after", 0))
             reason = str(exc).splitlines() or ["update failed"]
             info = dict(status="deferred", version=state["current"], follow=True, reason=reason[0][:220])

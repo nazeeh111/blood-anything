@@ -59,6 +59,30 @@ class Promotion(unittest.TestCase):
             pin.promote(apply=True)
         self.assertEqual(before, self.snapshot())
 
+    def test_stale_writer_never_overwrites_a_newer_registry_or_damaged_evidence(self):
+        from blood_anything.core import atomic as write
+
+        def concurrent(path, data):
+            write(path, data)
+            if path == self.readme:
+                save(self.registry, {"newer": "keep me"})
+                save(self.destination, {"status": "incomplete"})
+
+        with patch.object(pin, "atomic", side_effect=concurrent), self.assertRaisesRegex(Problem, "changed"):
+            pin.promote(apply=True)
+        self.assertEqual(load(self.registry), {"newer": "keep me"})
+        self.assertEqual(load(self.destination), {"status": "incomplete"})
+
+    def test_concurrent_promotions_are_serialized(self):
+        def replay(_folder):
+            with self.assertRaises(BlockingIOError):
+                pin.promote(apply=True)
+            return self.record
+
+        pin.replay.side_effect = replay
+        pin.promote(apply=True)
+        self.assertEqual(load(self.destination), self.record)
+
     def test_existing_edits_are_never_overwritten(self):
         self.readme.write_text("Edited")
         before = self.snapshot()
