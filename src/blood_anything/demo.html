@@ -1741,19 +1741,20 @@ function validate(signature, args) {
 }
 
 export function bind(abi, wasm, receipt, native) {
-  let e;
   const load = () => {
-    e = new WebAssembly.Instance(wasm, {}).exports;
-    e.__wasm_call_ctors?.();
+    const exports = new WebAssembly.Instance(wasm, {}).exports;
+    exports.__wasm_call_ctors?.();
+    return exports;
   };
-  if (!native) load();
+  let e = native ? null : load();
   return Object.fromEntries(Object.entries(abi.exports).map(([name, spec]) => {
     const call = (...args) => {
       const start = receipt?.detail && ticks();
       const checked = validate(spec.args, args);
       const flat = [], allocated = [], pending = [];
-      let result, before, after, failed = false;
+      let result, before, after;
       try {
+        if (!native && !e) e = load();
         for (const [i, arg] of checked.entries()) {
           if (!spec.args[i].endsWith("bytes")) {
             flat.push(arg);
@@ -1777,15 +1778,19 @@ export function bind(abi, wasm, receipt, native) {
         before = receipt?.detail && ticks();
         result = (native || e)[name](...flat);
         after = receipt?.detail && ticks();
-        for (const [dst, source] of pending)
-          dst.set(native ? source : new Uint8Array(e.memory.buffer, source, dst.byteLength));
+        if (!native) {
+          // Copy out before freeing memory. Publish only after every free succeeds.
+          for (const item of pending)
+            item[1] = new Uint8Array(e.memory.buffer, item[1], item[0].byteLength).slice();
+          for (const [p, n] of allocated.reverse()) e.blood_free(p, n);
+        }
+        for (const [dst, source] of pending) dst.set(source);
       } catch (error) {
-        failed = true;
+        // A trap retires the entire instance, even when cleanup itself traps.
+        // Recreate it on the next call so a failed restart cannot mask this error.
+        if (!native) e = null;
         if (receipt) receipt.traps++;
-        if (!native) load();
         throw error;
-      } finally {
-        if (!failed) for (const [p, n] of allocated.reverse()) e.blood_free(p, n);
       }
       if (receipt) receipt.calls++;
       if (receipt?.detail) {
