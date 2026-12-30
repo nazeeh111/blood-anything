@@ -795,7 +795,7 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     from .process import checked
     try:
         exe, report["compiler"] = compiler_info(compiler, out)
-        checked([str(exe), "check"], out / "port", timeout=1200, env=_compiler_env(None))
+        checked([str(exe), "check"], out / "port", timeout=1200, env=_compiler_env(None, out / "port"))
         require(blood_sources(out / "port") == report["sources"], "generated files changed")
         report["status"] = "checked"
     except Exception:

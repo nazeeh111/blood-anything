@@ -50,6 +50,21 @@ class CompilerStores(unittest.TestCase):
             Path(cmd[cmd.index("-o") + 1]).write_text("checked artifact")
         return ""
 
+    def test_managed_store_lasts_one_invocation_and_never_crosses_projects(self):
+        from blood_anything.build import _compiler_env, compiler_info
+        with compiler_session(), patch("blood_anything.toolchains.selected", return_value=self.new):
+            compiler_info()
+            self.session.verify()
+            store = self.stores[self.new]
+            self.assertTrue(store.parent.is_dir())
+            self.assertEqual(_compiler_env(None, self.root / "port")["BLOOD_DB"], str(store))
+            other = Path(_compiler_env(None, self.root / "sibling")["BLOOD_DB"])
+            self.assertNotEqual(store, other)
+            self.assertEqual(os.environ["BLOOD_DB"], "user-store")
+            self.assertNotIn("BLOOD_DB", _compiler_env(None))
+        self.assertFalse(store.parent.exists())
+        self.assertFalse(other.parent.exists())
+
     def compare(self, *, managed):
         with compiler_session(refresh=False), patch("blood_anything.toolchains.selected", return_value=self.new):
             return compare_compilers(self.session, str(self.old), "blood" if managed else str(self.new),

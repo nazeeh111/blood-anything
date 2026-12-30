@@ -1,7 +1,7 @@
 """Build real Blood releases. Parse the compiler's C header, never guess a layout."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import os
 from pathlib import Path
@@ -62,20 +62,29 @@ _selection = ContextVar("blood_cli_selection", default=None)
 @contextmanager
 def compiler_session(*, refresh=True):
     """Resolve once per CLI call, only if it actually needs the default compiler."""
-    context = {"refresh": refresh}
-    token = _selection.set(context)
-    try:
-        yield
-    finally:
-        _selection.reset(token)
+    with ExitStack() as cleanup:
+        token = _selection.set({"refresh": refresh, "cleanup": cleanup, "stores": {}})
+        try:
+            yield
+        finally:
+            _selection.reset(token)
 
 
-def _compiler_env(db):
+def _compiler_env(db, workspace=None):
     context = _selection.get()
     if context and context.get("managed"):
         env = {k: v for k, v in os.environ.items()
                if k not in {"BLOOD_DB", "BLOOD_STD_STORE", "BLOOD_CACHE_DIR"}}
         env["BLOOD_TOOLCHAIN"] = "local"
+        if db is None and workspace is not None:
+            # A release may change the store format. Share check/lint/build
+            # within this invocation but leave the user's existing stores alone.
+            stores = context["stores"]
+            workspace = workspace.resolve()
+            if workspace not in stores:
+                temp = context["cleanup"].enter_context(tempfile.TemporaryDirectory(prefix="ba-store-"))
+                stores[workspace] = Path(temp) / "store"
+            db = stores[workspace]
         if db is not None:
             env["BLOOD_DB"] = str(db)
         return env
@@ -166,7 +175,7 @@ def build(root, config, *, compiler="blood", destination=None, db=None):
         require(targets in (["native"], ["native", "wasm"]), "app targets must be native or native and wasm")
     before = blood_sources(folder)
     exe, tool = compiler_info(compiler, root, db=db)
-    env = _compiler_env(db)
+    env = _compiler_env(db, folder)
     if destination is None:
         builds = mkdir(state(root) / "builds")
         out = Path(tempfile.mkdtemp(prefix="port-", dir=builds))
