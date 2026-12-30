@@ -13,6 +13,7 @@
 - Translate concrete Rust data modules, local Cargo path dependencies, Python text searches and Bash arithmetic.
 - Add a persistent inline translator, bounded polynomial proofs, mutation checks and edit-preserving sync.
 - Export verified binaries and libraries with a digest and inspect the detached files offline.
+- Package a verified Wasm library for npm with `export --npm NAME@VERSION --license-file PATH`. Include its TypeScript declarations and your license. Publish it yourself.
 
 - Test Blood 0.0.28 and preserve older pins for replaying published experiments.
 - Discard a Wasm instance on any trap, including cleanup. Publish mutable byte outputs only after cleanup succeeds.
