@@ -66,18 +66,19 @@ reviewed plans before discarding local state.
 
 ## Compile ports
 
-The installer and [application benchmarks](benchmarks.md) use Blood 0.0.26.
+The installer defaults to Blood 0.0.27. The [application benchmarks](benchmarks.md)
+were recorded on Blood 0.0.26.
 The [native challenge](comparison.md) and [earlier timing studies](evidence.md)
 use [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 We tested the CLI on Apple silicon with Python 3.14.7, Node 24.14.0, Apple Clang 21
 and wasm-ld 23.1.6. The upstream compiler is pre-alpha and the exported ABI may
 change. Windows is outside the tested process model.
 
-- Use the official [compiler release](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+- Use the official [compiler release](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
   and keep its sibling std-store. Check the archive's SHA-256. Read the bundled
   share/skill/SKILL.md for guidance tied to that compiler.
 - Native builds need Clang and a system linker. On macOS, install the Xcode command-line tools.
-  Consult the [matching upstream instructions](https://github.com/anomalyco/blood/tree/v0.0.26)
+  Consult the [matching upstream instructions](https://github.com/anomalyco/blood/tree/v0.0.27)
   for supported host architectures and runtime requirements.
 - For Wasm, use a Clang build with a wasm32 backend and set BLOOD_WASM_LD to wasm-ld.
   The [WASI SDK 35 release](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35)
@@ -140,6 +141,13 @@ installed versions under `~/.local/share/blood-anything/toolchains`. Set
 Point `BA_TOOLCHAIN_CACHE` at an absolute directory with previously downloaded official archives to reuse them read-only. A new archive is removed as soon as it has been unpacked. Sync reuses a
 previously verified SDK when the release and platform match.
 
+On pushes, [CI](../.github/workflows/ci.yml) checks the official release alongside
+the pinned compiler. When they differ, it also replays binary line counting
+and Unicode edit distance with both binaries. The stable pin advances with
+a reviewed [compiler replay](evidence.md#automatic-translation-of-upstream-functions).
+Check the [0.0.27 upgrade notes](https://github.com/anomalyco/blood/releases/download/v0.0.27/UPGRADE.md)
+before porting existing Blood code. Use separate stores for different versions.
+
 ### Optional project-local compiler download
 
 The [installer](../scripts/toolchain.py) contains the pinned archive digests. It downloads
@@ -161,7 +169,11 @@ your shell profile alone. It reuses verified downloads in
 
 ### When a second port cannot build
 
-Leave `BLOOD_DB` unset so Blood can choose a store per workspace. If you set it
+Managed builds use a temporary store per workspace. Check, lint and build
+reuse it during the command. Updating a managed compiler leaves your existing
+workspace databases intact.
+
+For a compiler on PATH, leave `BLOOD_DB` unset so Blood can choose a store per workspace. If you set it
 explicitly, give each port and compiler version a separate store. When Blood
 reports that the store belongs to another workspace, keep the existing store
 intact. Retry just that command without the override.

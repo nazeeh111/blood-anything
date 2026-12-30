@@ -12,9 +12,9 @@ import sys
 import tempfile
 
 if __package__:
-    from .verify_translations import ROOT, checked_file, checksum, compare, compiler_option, reference, run
+    from .verify_translations import DEFAULT, ROOT, checked_file, checksum, compare, compiler_option, reference, run
 else:
-    from verify_translations import ROOT, checked_file, checksum, compare, compiler_option, reference, run
+    from verify_translations import DEFAULT, ROOT, checked_file, checksum, compare, compiler_option, reference, run
 
 SOURCE = ROOT / "examples/distance/upstream/levenshtein_distance.py"
 SOURCE_SHA256 = "04cb19784ea8abf20e5b298b8761056cfc834f58489de8017cc45fc738bc0298"
@@ -119,7 +119,8 @@ def probe(folder):
           "One native return per call and no Python fallback.", flush=True)
 
 
-def verify(folder, pairs=0, *, version="0.0.26"):
+def verify(folder, pairs=0, *, version=DEFAULT):
+    saved = reference("unicode.json", version)
     source = folder / "inputs"
     source.mkdir()
     copy = source / SOURCE.name
@@ -133,7 +134,7 @@ def verify(folder, pairs=0, *, version="0.0.26"):
         if report["results"][name]["outputs_sha256"] != expected:
             raise SystemExit(f"{name} disagrees with the independent edit distances")
 
-    compare(reference("unicode.json", version), report)
+    compare(saved, report)
     probe(folder)
     if pairs:
         measure(folder, pairs)

@@ -12,7 +12,8 @@
 - Add a persistent inline translator, bounded polynomial proofs, mutation checks and edit-preserving sync.
 - Export verified binaries and libraries with a digest and inspect the detached files offline.
 
-- Test Blood 0.0.26 and retain 0.0.25 for reproducing published benchmarks.
+- Test Blood 0.0.27 and keep 0.0.25 and 0.0.26 available for replaying published benchmarks.
+- Discard a Wasm instance on any trap, including cleanup. Publish mutable byte outputs only after cleanup succeeds.
 - Keep agent verification choices across sessions and check source hashes before replaying a saved plan.
 - Replay the full failing challenge as well as its reduction. Reject exhausted samples before running a workload.
 - Detect shadowed Rust variants, conflicting Python encoding declarations and unsupported JavaScript filter wrappers.

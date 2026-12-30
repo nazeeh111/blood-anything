@@ -11,9 +11,15 @@ from pathlib import Path
 from random import Random
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from blood_anything.blood_releases import BLOOD, DEFAULT, version_key
+from blood_anything.core import Problem, parse, require
+
+_BASE = "0.0.25"  # The original upstream observations were recorded on this release.
 
 
 def inputs():
@@ -50,26 +56,59 @@ def checksum(obj):
                              ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
+def _versions():
+    return sorted((v for v in BLOOD if version_key(v) >= version_key(_BASE)), key=version_key)
+
+
+def _link(path, compiler, version, anchor):
+    link = parse(path.read_bytes(), path.name)
+    old, new = link["runs"]
+    require(link["status"] == old["status"] == new["status"] == "sampled"
+            and old["compiler"] == compiler and old["recording"] == new["recording"]
+            and re.fullmatch("[0-9a-f]{64}", old["recording"])
+            and new["compiler"]["version"].startswith(f"blood {version} ")
+            and old["compiler"]["sha256"] != new["compiler"]["sha256"], "wrong reference compiler pair")
+    for row in (old, new):
+        build = row["build"]
+        require(row["compiler"] == build["compiler"] and re.fullmatch("[0-9a-f]{64}", row["compiler"]["sha256"])
+                and row["targets"] == ["native", "wasm"] and type(row["cases"]) is int
+                and row["cases"] == anchor["cases"] and row["trace"] == anchor["trace"]
+                and build["sources"] == anchor["build"]["sources"], "compiler replay changed")
+        for target in row["targets"]:
+            item = build[target]
+            require(item["sha256"] == build["artifacts"][item["file"]]
+                    and re.fullmatch("[0-9a-f]{64}", item["sha256"]), "compiler artifact changed")
+    return new["compiler"]
+
+
 def reference(fixture, version):
-    """Select the requested compiler from a recorded two-build replay, never from the observed run."""
-    saved = json.loads((ROOT / "evidence" / fixture).read_bytes())
-    if version == "0.0.25":
-        return saved
-    if version != "0.0.26":
+    """Carry the original observations forward only through consecutive, pinned replays."""
+    versions = _versions()
+    if version not in versions or _BASE not in versions:
         raise SystemExit(f"unverified compiler version: {version}")
-    replay = json.loads((ROOT / "evidence/compilers-0.0.26.json").read_bytes())
-    old, new = replay["runs"]
-    if not (replay["status"] == old["status"] == new["status"] == "sampled"
-            and saved["compiler"] == old["compiler"] and old["recording"] == new["recording"]
-            and old["trace"] == new["trace"] and new["compiler"] == new["build"]["compiler"]
-            and new["compiler"]["version"].startswith(f"blood {version} ")):
-        raise SystemExit("missing a matching reference compiler replay")
-    return {**saved, "compiler": new["compiler"]}
+    path = ROOT / "evidence" / fixture
+    try:
+        saved = parse(path.read_bytes(), fixture)
+        compiler = saved["compiler"]
+        require(compiler["version"].startswith(f"blood {_BASE} "), "unexpected baseline compiler")
+        if version == _BASE:
+            return saved
+        path = ROOT / "evidence/compilers.json"
+        anchor = parse(path.read_bytes(), path.name)["runs"][-1]
+        require(anchor["compiler"] == compiler and anchor["status"] == "sampled"
+                and anchor["cases"] > 0 and re.fullmatch("[0-9a-f]{64}", anchor["trace"]),
+                "unexpected compiler baseline")
+        for step in versions[1:versions.index(version) + 1]:
+            path = ROOT / "evidence" / f"compilers-{step}.json"
+            compiler = _link(path, compiler, step, anchor)
+        return {**saved, "compiler": compiler}
+    except (OSError, Problem, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise SystemExit(f"invalid reference compiler replay in {path.name}: {exc}") from exc
 
 
 def compiler_option(parser):
-    parser.add_argument("--blood-version", choices=["0.0.25", "0.0.26"], default="0.0.26",
-                        help="expected Blood release (default 0.0.26, historical replay 0.0.25)")
+    parser.add_argument("--blood-version", choices=_versions(), default=DEFAULT,
+                        help=f"expected Blood release (default {DEFAULT}, historical replay {_BASE})")
 
 
 def compare(saved, current, path="replay"):
@@ -192,9 +231,9 @@ if __name__ == "__main__":
     if args.cache and args.go_stdlib:
         parser.error("--go-stdlib uses the installed Go toolchain instead of a cache")
     folder = args.out.resolve()
-    folder.mkdir(parents=True)
     fixture = "go-stdlib.json" if args.go_stdlib else "translated.json"
     saved = reference(fixture, args.blood_version)
+    folder.mkdir(parents=True)
     if args.go_stdlib:
         go_sources(folder / "inputs", saved["files"])
         current = run(folder, folder / "inputs", go_inputs())

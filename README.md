@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on main"></a>
-  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.26"></a>
+  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.27"></a>
   <a href="evidence/upstream.tap"><img src="docs/assets/pixelmatch.svg" alt="Pixelmatch upstream suite, 26 of 26 on native and Wasm"></a>
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>

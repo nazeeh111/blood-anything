@@ -27,7 +27,6 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      BLOOD_RELEASE: ${{ inputs.measurements && '0.0.25' || '0.0.26' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -52,7 +51,10 @@ jobs:
           node scripts/check_demo.mjs
       - name: Install a pinned compiler and linker in runner scratch
         run: |
-          python3 scripts/toolchain.py --blood-version "$BLOOD_RELEASE" --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          # Ordinary checks and the upstream replays share the installer's pin.
+          # The historical measurements have a separate, fixed compiler.
+          python3 scripts/toolchain.py ${{ inputs.measurements && '--blood-version 0.0.25' || '' }} \
+            --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"
       - name: Test the latest official release without changing the pinned toolchain
@@ -63,7 +65,17 @@ jobs:
           BA_TOOLCHAIN_CACHE: ${{ runner.temp }}/archives
         run: |
           ./bin/blood-anything toolchain sync --follow --wasm
+          unset BA_RELEASE_TOKEN
+          export BA_TOOLCHAIN_OFFLINE=1
           ./bin/blood-anything toolchain status --agent
+          candidate=$(./bin/blood-anything toolchain status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["compiler"])')
+          if ! cmp -s "$candidate" "$BLOOD_BIN/blood"; then
+            for example in cli distance; do
+              trial="$RUNNER_TEMP/upgrade-$example"
+              cp -R "examples/$example" "$trial"
+              ./bin/blood-anything verify --plan "$trial/blood-anything.json" --against "$BLOOD_BIN/blood"
+            done
+          fi
           ./bin/blood-anything toolchain pin
           ./bin/blood-anything toolchain rollback
       - name: Collect and independently audit measurements
@@ -117,16 +129,16 @@ jobs:
           python3 scripts/check_boundary.py
       - name: Verify and time both Unicode edit-distance functions
         if: inputs.measurements != true
-        run: python3 scripts/verify_distance.py --blood-version "$BLOOD_RELEASE" --bench
+        run: python3 scripts/verify_distance.py --bench
       - name: Check the generated Python standard library package
         if: inputs.measurements != true
         run: python3 scripts/translation_scale.py --check
       - name: Replay ten functions from pinned upstream sources
         if: inputs.measurements != true
-        run: python3 scripts/verify_translations.py --blood-version "$BLOOD_RELEASE" --out "$RUNNER_TEMP/translated-examples"
+        run: python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
       - name: Replay five functions from the Go standard library
         if: inputs.measurements != true
-        run: python3 scripts/verify_translations.py --blood-version "$BLOOD_RELEASE" --go-stdlib --out "$RUNNER_TEMP/translated-go"
+        run: python3 scripts/verify_translations.py --go-stdlib --out "$RUNNER_TEMP/translated-go"
       - name: Verify whole processes and the Pixelmatch repair
         if: inputs.measurements != true
         run: |

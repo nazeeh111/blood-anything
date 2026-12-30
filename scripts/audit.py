@@ -183,9 +183,14 @@ def audit_compilers():
         trace.append([value, {"exit": 0, "files": {}, "stderr": "",
                               "stdout": base64.b64encode(answer).decode()}])
     check(len(trace) == 5, "compiler corpus drift")
-    reports = [document(EVIDENCE / f) for f in ("compilers.json", "compilers-0.0.26.json")]
+    # Derive the recorded release sequence from the artifacts alone.
+    links = {p.stem.removeprefix("compilers-"): p for p in EVIDENCE.glob("compilers-*.json")}
+    check({"0.0.26", "0.0.27"} <= links.keys(), "missing compiler replay")
+    chain = ["0.0.24", "0.0.25", *sorted(links, key=lambda v: tuple(map(int, v.split("."))))]
     previous = None
-    for report, versions in zip(reports, [("0.0.24", "0.0.25"), ("0.0.25", "0.0.26")]):
+    for prior, current in zip(chain, chain[1:]):
+        versions = prior, current
+        report = document(links[current] if previous else EVIDENCE / "compilers.json")
         a, b = report["runs"]
         check(report["status"] == a["status"] == b["status"] == "sampled", "compiler pass required")
         check(a["compiler"]["sha256"] != b["compiler"]["sha256"], "same compiler")
@@ -203,7 +208,7 @@ def audit_compilers():
                 item = build[target]
                 check(item["sha256"] == build["artifacts"][item["file"]], "compiler artifact changed")
         previous = b
-    print("Compiler replay   0.0.24, 0.0.25 and 0.0.26, five line counts on native and WASI")
+    print(f"Compiler replay   {', '.join(chain)}, five line counts on native and WASI")
 
 
 def audit_translations():

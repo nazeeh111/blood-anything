@@ -13,6 +13,11 @@ from .core import Problem, digest, parse, require
 
 # Official compiler archives by platform. Published experiments keep their pins.
 BLOOD = {
+    "0.0.27": {
+        "macos-arm64": "cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a",
+        "linux-x86_64": "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a",
+        "linux-arm64": "ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8",
+    },
     "0.0.26": {
         "macos-arm64": "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028",
         "linux-x86_64": "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6",
@@ -24,7 +29,7 @@ BLOOD = {
         "linux-arm64": "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249",
     },
 }
-DEFAULT = "0.0.26"
+DEFAULT = "0.0.27"
 _API = "https://api.github.com/repos/anomalyco/blood/releases"
 _RELEASES = "https://github.com/anomalyco/blood/releases"
 _SUMS = "SHA256SUMS.txt"
