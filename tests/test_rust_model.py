@@ -14,6 +14,56 @@ def methods(source):
 
 
 class RustModel(unittest.TestCase):
+    def test_record_updates_inherit_in_order_from_the_right_binding(self):
+        fns = methods("""
+            pub struct State { pub hits: i64, pub visits: u64, pub active: bool }
+            impl State {
+                pub fn bump(self, delta: i64) -> Self {
+                    Self { hits: self.hits.wrapping_add(delta), ..self }
+                }
+                pub fn disable(&self) -> Self { Self { active: false, ..*self } }
+            }
+            pub fn update(old: State, visits: u64) -> State { State { visits, ..old } }
+            fn reset(old: State) -> State {
+                let old = State { active: true, ..old };
+                State { visits: 0, hits: 2, ..old }
+            }
+        """)
+        self.assertEqual([f.reason for f in fns.values()], [""] * 4)
+        self.assertIn("hits: (v_self.hits).wrapping_add(v_delta), visits: v_self.visits, active: v_self.active",
+                      fns["State__bump"].code)
+        self.assertIn("State { active: false, hits: v_self.hits, visits: v_self.visits }",
+                      fns["State__disable"].code)
+        self.assertIn("State { visits: v_visits, hits: v_old.hits, active: v_old.active }", fns["update"].code)
+        self.assertIn("State { visits: 0u64, hits: 2i64, active: v_old_2.active }", fns["reset"].code)
+
+    def test_record_updates_refuse_effects_wrong_types_and_borrowed_moves(self):
+        fns = methods("""
+            struct Point { x: i64, y: i64 }
+            struct Pair { x: i64, y: i64 }
+            struct Boxed { point: Point, flag: bool }
+            impl Boxed {
+                fn duplicate(&self) -> Self { Self { flag: true, ..*self } }
+            }
+            impl Point {
+                fn borrowed(&self) -> Self { Self { x: 0, ..self } }
+                fn mutable(&mut self) -> Self { Self { x: 0, ..*self } }
+            }
+            fn wrong(old: Pair) -> Point { Point { x: 1, ..old } }
+            fn unknown(old: Point) -> Point { Point { z: 1, ..old } }
+            fn computed(old: Point) -> Point { Point { x: 1, ..make(old) } }
+            fn trailing(old: Point) -> Point { Point { ..old, x: 1 } }
+            fn repeated(old: Point) -> Point { Point { x: 1, x: 2, ..old } }
+            fn deref(old: Point) -> Point { Point { x: 1, ..*old } }
+            fn caller(old: Pair) -> Point { wrong(old) }
+            fn valid(old: Boxed) -> Boxed { Boxed { flag: false, ..old } }
+        """)
+        self.assertEqual([name for name, fn in fns.items() if fn.code], ["valid"])
+        self.assertEqual(len(fns), 11)
+        self.assertIn("inherited scalar", fns["Boxed__duplicate"].reason)
+        self.assertIn("dependency", fns["caller"].reason)
+        self.assertIn("point: v_old.point", fns["valid"].code)
+
     def test_struct_paths_fields_and_forward_calls(self):
         source = """
             pub fn sample(a: f64, b: f64) -> f64 { Ray::from(a, b).energy() }

@@ -206,6 +206,8 @@ class _Path(ast.expr):
 class _Record(ast.expr):
     kind: str
     fields: dict[str, ast.expr]
+    base: str = ""
+    deref: bool = False
 
 
 @dataclass
@@ -264,6 +266,12 @@ class _Body(Cursor):
             self.take("{")
             fields = {}
             while not self.accept("}"):
+                if self.accept(".."):
+                    deref = self.accept("*")
+                    base = self.identifier()
+                    if not self.accept("}"):
+                        raise self.error("expected a named Rust update base as the final field")
+                    return _Record(kind, fields, base, deref)
                 key = self.identifier()
                 require(key not in fields, f"duplicate field {kind}.{key}")
                 fields[key] = self.expr() if self.accept(":") else ast.Name(key, ast.Load())
@@ -408,10 +416,21 @@ class _Emit(Emitter):
             return Value(f"{node.owner}.{node.member}", node.owner)
         if isinstance(node, _Record):
             fields = self.model.records.get(node.kind)
-            require(fields and fields.keys() == node.fields.keys(),
+            require(fields and node.fields.keys() <= fields.keys()
+                    and (node.base or len(fields) == len(node.fields)),
                     f"expected all declared fields of {node.kind} exactly once")
             # Keep source evaluation order even when the declaration order differs.
             values = [f"{k}: {self.expr(v, fields[k]).code}" for k, v in node.fields.items()]
+            if node.base:
+                base = self.env.get(node.base)
+                require(base and base.kind == node.kind and base.code not in self.mutable,
+                        f"expected an immutable {node.kind} binding for the Rust update base")
+                inherited = [k for k in fields if k not in node.fields]
+                # A borrowed receiver can supply Copy fields without moving the record.
+                borrowed = node.base == "self" and self.receiver == "&self"
+                require(node.deref == borrowed and (not borrowed or all(fields[k] in SCALAR for k in inherited)),
+                        "borrowed Rust updates require ..*self and inherited scalar fields")
+                values.extend(f"{k}: {base.code}.{k}" for k in inherited)
             return Value(f"{node.kind} {{ {', '.join(values)} }}", node.kind)
         if isinstance(node, _Match):
             source, enum = self.expr(node.subject)

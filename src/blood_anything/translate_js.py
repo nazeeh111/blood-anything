@@ -154,6 +154,13 @@ class _TextComparisons(ast.NodeTransformer):
         return ast.UnaryOp(ast.Not(), call) if isinstance(node.ops[0], ast.NotEq) else call
 
 
+def _predicate(node):
+    # Avoid implicit numeric truthiness, in particular NaN from division.
+    return (isinstance(node, ast.Compare)
+            or isinstance(node, ast.BoolOp) and all(_predicate(v) for v in node.values)
+            or isinstance(node, ast.Constant) and type(node.value) is bool)
+
+
 class _JS(Cursor):
     def __init__(self, tokens, language, bindings, constants):
         super().__init__(tokens, language)
@@ -168,7 +175,7 @@ class _JS(Cursor):
         self.text_inputs = set()
         self.literals = {}
         self.references = set()
-        self.reductions = 0
+        self.callbacks = 0
 
     def annotation(self):
         if not self.ts or not self.accept(":"):
@@ -272,20 +279,26 @@ class _JS(Cursor):
             node.end_lineno = self.tokens[self.i - 1].line
         return statements
 
-    def reducer(self):
+    def byte_callback(self, method):
         """Parse a pure arrow callback in its own lexical scope."""
-        self.take("(")
+        reducing = method == "reduce"
         params = []
-        while self.peek() != ")":
-            name = self.identifier()
-            if name in params or self.annotation() not in {None, "i32"}:
-                raise self.error("expected distinct numeric reducer parameters")
-            params.append(name)
-            if not self.accept(","):
-                break
-        self.take(")")
-        if len(params) not in (2, 3) or self.annotation() not in {None, "i32"} or self.newline():
-            raise self.error("expected (accumulator, byte[, index]) => expression")
+        if self.accept("("):
+            while self.peek() != ")":
+                name = self.identifier()
+                if name in params or self.annotation() not in {None, "i32"}:
+                    raise self.error("expected distinct numeric callback parameters")
+                params.append(name)
+                if not self.accept(","):
+                    break
+            self.take(")")
+            if self.annotation() not in {None, "i32" if reducing else "bool"}:
+                raise self.error(f"unexpected {method} callback return type")
+        else:
+            params.append(self.identifier())
+        if len(params) not in ((2, 3) if reducing else (1, 2)) or self.newline():
+            expected = "accumulator, byte[, index]" if reducing else "byte[, index]"
+            raise self.error(f"expected ({expected}) => expression")
         self.take("=>")
         outer = self.locals
         self.locals = {**outer, **dict.fromkeys(params, False)}
@@ -300,32 +313,40 @@ class _JS(Cursor):
             self.take("}")
         self.locals = outer
         # Callback names can shadow the source array, a helper or the initial value.
-        # Keep them private to this loop, even across consecutive reductions.
-        self.reductions += 1
-        names = {name: f"{name}#{self.reductions}" for name in params}
+        # Keep them private to this loop, even across consecutive callbacks.
+        self.callbacks += 1
+        names = {name: f"{name}#{self.callbacks}" for name in params}
         for node in ast.walk(update):
             if isinstance(node, ast.Name) and node.id in names and not getattr(node, "builtin", False):
                 node.id = names[node.id]
         return list(names.values()), update
 
     def initializer(self, statements):
-        """Lower a whole byte-array reduction in a return or local initializer."""
-        if self.peek(1) != "." or self.peek(2) != "reduce":
+        """Lower one byte-array method in a return or local initializer."""
+        if self.peek(1) != "." or self.peek(2) not in {"reduce", "some", "every"}:
             return self.expr()
         data = self.identifier()
         if data not in self.locals:
             raise self.error("expected a local byte array")
         self.byte_inputs.add(data)
         self.take(".")
-        self.take("reduce")
-        if self.ts and self.accept("<"):
+        method = self.take()
+        if method == "reduce" and self.ts and self.accept("<"):
             self.take("number")
             self.take(">")
         self.take("(")
-        (acc, item, *index), update = self.reducer()
-        if not self.accept(","):
-            raise self.error("provide an initial value for empty byte arrays")
-        initial = self.expr()
+        params, update = self.byte_callback(method)
+        if method == "reduce":
+            acc, item, *index = params
+            if not self.accept(","):
+                raise self.error("provide an initial value for empty byte arrays")
+            initial = self.expr()
+        else:
+            if not _predicate(update):
+                raise self.error(f"use an explicit comparison in the {method} callback")
+            item, *index = params
+            acc = f"#matched#{self.callbacks}"
+            initial = ast.Constant(method == "every")
         self.accept(",")
         self.take(")")
 
@@ -339,7 +360,13 @@ class _JS(Cursor):
             source = ast.Call(ast.Name("range", ast.Load()), [size], [])
             size.func.builtin = source.func.builtin = True
             item = index[0]
-        body.append(ast.Assign([ast.Name(acc, ast.Store())], update))
+        if method == "reduce":
+            body.append(ast.Assign([ast.Name(acc, ast.Store())], update))
+        else:
+            # some stops at the first match, every at the first failure.
+            test = update if method == "some" else ast.UnaryOp(ast.Not(), update)
+            result = ast.Assign([ast.Name(acc, ast.Store())], ast.Constant(method == "some"))
+            body.append(ast.If(test, [result, ast.Break()], []))
         statements.append(ast.For(ast.Name(item, ast.Store()), source, body, []))
         return ast.Name(acc, ast.Load())
 

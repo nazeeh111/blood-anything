@@ -20,6 +20,7 @@ from .translate_types import resolve_results
 _TYPES = {"int": "i32", "float": "f64", "bool": "bool", "bytes": "bytes", "str": "str",
           "i32": "i32", "u32": "u32", "i64": "i64", "u64": "u64", "f64": "f64"}
 _BUILTINS = {"abs", "min", "max", "len", "range", "int", "float", "bool"}
+_REDUCTIONS = {"sum", "any", "all"}
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _TEXT_METHODS = {"startswith": "__text_starts", "endswith": "__text_ends",
                  "find": "__text_find", "count": "__text_count"}
@@ -74,15 +75,15 @@ def _bindings(module):
     return names, constants
 
 
-class _Sums(ast.NodeTransformer):
-    """Expand a whole-statement sum before validating the resulting scalar loop."""
+class _Reductions(ast.NodeTransformer):
+    """Expand direct reductions before validating the resulting scalar loop."""
 
-    def __init__(self, fn, params):
+    def __init__(self, fn, params, names):
         self.params = dict(params)
         referenced = [n for n in ast.walk(fn) if isinstance(n, ast.Name)]
         self.taken = set(self.params) | {n.id for n in referenced}
-        self.shadowed = "sum" in self.params or any(
-            n.id == "sum" and isinstance(n.ctx, ast.Store) for n in referenced)
+        self.builtins = _REDUCTIONS - names.keys()
+        self.shadowed = set(self.params) | {n.id for n in referenced if isinstance(n.ctx, ast.Store)}
 
     def fresh(self, stem):
         name, n = stem, 1
@@ -94,42 +95,60 @@ class _Sums(ast.NodeTransformer):
 
     def expand(self, stmt):
         call = stmt.value
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "sum"):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in self.builtins):
             return stmt
+        name = call.func.id
         prefix = f"line {call.lineno}: "
-        require(not self.shadowed, prefix + "shadowed sum builtin")
-        require(len(call.args) == 1 and not call.keywords, prefix + "sum expects one iterable without a start")
+        require(name not in self.shadowed, prefix + f"shadowed {name} builtin")
+        require(len(call.args) == 1 and not call.keywords,
+                prefix + f"{name} expects one iterable" + (" without a start" if name == "sum" else ""))
         source = call.args[0]
-        item, total = self.fresh("sum_item"), self.fresh("subtotal")
+        item = self.fresh(f"{name}_item")
+        total = self.fresh("subtotal" if name == "sum" else f"{name}_result")
         value, filters = ast.Name(item, ast.Load()), []
+        text = False
         if isinstance(source, ast.GeneratorExp):
-            require(len(source.generators) == 1, prefix + "sum expects one generator loop")
+            require(len(source.generators) == 1, prefix + f"{name} expects one generator loop")
             loop = source.generators[0]
             require(not loop.is_async and isinstance(loop.target, ast.Name),
-                    prefix + "sum needs a synchronous loop with one variable")
+                    prefix + f"{name} needs a synchronous loop with one variable")
             value, filters, source = source.elt, loop.ifs, loop.iter
+            text = name != "sum" and isinstance(source, ast.Name) and self.params.get(source.id) == "str"
             # A comprehension has its own scope. Keep its binding out of the
             # enclosing function, including inside the iterable expression.
             for expr in [value, *filters]:
+                if text:
+                    require(isinstance(expr, ast.Compare), prefix + f"{name} needs a character comparison")
                 for part in ast.walk(expr):
                     require(not isinstance(part, (ast.Call, ast.NamedExpr, ast.Await)),
-                            prefix + "calls and side effects in sum generators need a manual port")
-                    if isinstance(part, ast.Div) or (isinstance(part, ast.Constant)
-                                                     and type(part.value) not in (int, bool)):
-                        raise Problem(prefix + "sum requires integer terms")
+                            prefix + f"calls and side effects in {name} generators need a manual port")
+                    if isinstance(part, ast.Div) or (isinstance(part, ast.Constant) and
+                            type(part.value) not in (int, bool) and not (text and type(part.value) is str)):
+                        raise Problem(prefix + f"{name} requires integer terms")
                     if isinstance(part, ast.Name):
-                        require(part.id == loop.target.id and isinstance(part.ctx, ast.Load),
-                                prefix + f"sum generator cannot capture {part.id!r}")
-                        part.id = item
+                        if part.id == loop.target.id and isinstance(part.ctx, ast.Load):
+                            part.id = item
+                        else:
+                            require(name != "sum" and self.params.get(part.id) in {"i32", "bool"}
+                                    and isinstance(part.ctx, ast.Load),
+                                    prefix + f"{name} generator cannot capture {part.id!r}")
+        is_bytes = isinstance(source, ast.Name) and self.params.get(source.id) == "bytes"
+        is_range = isinstance(source, ast.Call) and isinstance(source.func, ast.Name) and source.func.id == "range"
+        require(is_bytes or is_range or text, prefix + f"{name} expects a bytes parameter or range")
+        if name == "sum":
             # Python counts true predicates as one. Blood requires explicit integers.
             match value:
                 case ast.Compare() | ast.UnaryOp(ast.Not()) | ast.Constant(True | False):
                     value = ast.IfExp(value, ast.Constant(1), ast.Constant(0))
-        is_bytes = isinstance(source, ast.Name) and self.params.get(source.id) == "bytes"
-        is_range = isinstance(source, ast.Call) and isinstance(source.func, ast.Name) and source.func.id == "range"
-        require(is_bytes or is_range, prefix + "sum expects a bytes parameter or range")
-        init = ast.Assign([ast.Name(total, ast.Store())], ast.Constant(0))
-        body = ast.AugAssign(ast.Name(total, ast.Store()), ast.Add(), value)
+            initial = 0
+            body = ast.AugAssign(ast.Name(total, ast.Store()), ast.Add(), value)
+        else:
+            # The initial result covers empty inputs and fully filtered generators.
+            initial = name == "all"
+            stop = ast.UnaryOp(ast.Not(), value) if initial else value
+            change = ast.Assign([ast.Name(total, ast.Store())], ast.Constant(not initial))
+            body = ast.If(stop, [change, ast.Break()], [])
+        init = ast.Assign([ast.Name(total, ast.Store())], ast.Constant(initial))
         for condition in reversed(filters):
             body = ast.If(condition, [body], [])
         loop = ast.For(ast.Name(item, ast.Store()), source, [body], [])
@@ -335,9 +354,9 @@ class _Body(ast.NodeTransformer):
                 f"line {node.lineno}: cannot resolve shadowed call {name!r}")
         if name in self.helpers:
             require(self.names[name] == 1, f"line {node.lineno}: ambiguous helper {name!r}")
-        elif name == "sum":
-            require(name not in self.names, f"line {node.lineno}: shadowed sum builtin")
-            raise Problem(f"line {node.lineno}: assign or return sum directly")
+        elif name in _REDUCTIONS:
+            require(name not in self.names, f"line {node.lineno}: shadowed {name} builtin")
+            raise Problem(f"line {node.lineno}: assign or return {name} directly")
         elif name in _BUILTINS:
             require(name not in self.names, f"line {node.lineno}: shadowed builtin {name!r}")
             require(name != "range", "range is only supported in a for loop")
@@ -385,10 +404,10 @@ def _function(node, names, constants, helpers, hints):
     params = _parameters(node.name, positional, hints)
     result = _annotation(node.returns) if node.returns else ""
     require(result not in {"bytes", "str"}, "bytes and str can only be passed as read-only input")
-    if "sum" not in names and "*" not in names:
-        sums = _Sums(node, params)
-        if "sum" in sums.taken:
-            sums.visit(node)
+    if "*" not in names:
+        reductions = _Reductions(node, params, names)
+        if reductions.builtins & reductions.taken:
+            reductions.visit(node)
     visitor = _Body(node, params, names, constants, helpers)
     body = node.body[1:] if ast.get_docstring(node) is not None else node.body
     body = [visitor.visit(stmt) for stmt in body]

@@ -111,6 +111,12 @@ effectful arguments and arbitrary trait implementations need separate work.
 - Standalone modules support concrete records, nested value fields, fieldless
   enums, inherent methods, shared and mutable receivers, selected slices,
   matches, and selected `Option` and `Result` returns.
+- Record updates can inherit fields from a named value, as in
+  `State { visits, ..old }`, or use `..self` on a by-value receiver.
+  For `..*self` on a shared receiver, inherited fields must be numeric or
+  boolean. Computed update bases and moving borrowed records are unsupported.
+  Run `python3 scripts/check_migration.py records` to replay all three forms
+  against Rust on native Blood and WebAssembly.
 - Scalar functions support fixed-width numbers, byte iterators, supported
   `filter`, `map` and `sum` chains, and explicit wrapping addition,
   subtraction and multiplication. Checked Rust builds enable overflow checks.

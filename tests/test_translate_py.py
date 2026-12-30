@@ -495,6 +495,61 @@ def repeated(n):
         [fn] = parse("def f(sum, data: bytes): return sum(data)", "shadowed.py")
         self.assertIn("shadowed", fn.reason)
 
+    def test_any_and_all_match_python_including_empty_and_short_circuit_cases(self):
+        source = """
+def has_any(data: bytes): return any(data)
+def nonzero(data: bytes): return all(data)
+def printable(data: bytes): return all(32 <= b < 127 for b in data)
+def matches(data: bytes, cutoff: int):
+    any_result = any(b > cutoff for b in data if b != 255 if b != 0)
+    return any_result
+def digits(text: str): return all('0' <= ch <= '9' for ch in text)
+def drop(text: str): return any(c == '💧' for c in text if c != ' ')
+def first(n): return any(10 // (i - 1) for i in range(n))
+def last(n): return all(i > 0 and 10 // (i - 1) for i in range(n))
+def scoped(n):
+    all_item = all(n < 0 for n in range(n, 0))
+    all_result: bool = all(range(1, n))
+    return all_item and all_result and n <= 0
+"""
+        original = {}
+        exec(source, original)
+        functions = parse(source, "predicates.py")
+        ir = normalized(functions)
+        arguments = {
+            "bytes": (b"", b"\0", b"\xff", b"abc", b"a\0z", b"\x1f ~\x7f", bytes(range(256))),
+            "str": ("", " ", "\0", "0129", "0💧", "e\u0301", "漢", "\U0010ffff"),
+            "i32": range(-5, 12),
+        }
+        for fn in functions:
+            with self.subTest(function=fn.name):
+                self.assertEqual(fn.result, "bool")
+                code = emit(fn, {fn.name: fn}, {fn.name: "ba_" + fn.name}, "python")
+                self.assertIn("break", code)
+                for x in arguments[fn.params[0][1]]:
+                    for args in ([(x,)] if len(fn.params) == 1 else [(x, c) for c in (-1, 32, 254)]):
+                        self.assertIs(ir[fn.name](*args), original[fn.name](*args))
+
+    def test_predicates_reject_unsafe_or_ambiguous_reductions(self):
+        for body, reason in (
+            ("return any(data, k)", "one iterable"),
+            ("return all(b for b in data for x in data)", "one generator"),
+            ("return any(check(b) for b in data)", "side effects"),
+            ("return all((k := b) for b in data)", "side effects"),
+            ("return any(b for b in data if update())", "side effects"),
+            ("return all(b > external for b in data)", "capture"),
+            ("return any(c for c in text)", "character comparison"),
+            ("return any(b > 1 for b in data) and True", "directly"),
+            ("all = 1; return all(data)", "shadowed"),
+            ("return any(data); any = 0", "shadowed"),
+        ):
+            with self.subTest(body=body):
+                [fn] = parse("def f(data: bytes, text: str, k): " + body, "bad.py")
+                self.assertIn(reason, fn.reason)
+                self.assertFalse(fn.body)
+        functions = parse("def any(x): return x + 1\ndef f(x): return any(x)", "local.py")
+        self.assertEqual(normalized(functions)["f"](7), 8)
+
     def test_sibling_imports_use_real_bindings_and_track_nested_files(self):
         with TemporaryDirectory(prefix="ba-py-siblings-") as tmp:
             folder = Path(tmp)

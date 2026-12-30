@@ -435,6 +435,25 @@ comparisons and `ord`. Supported substring tests include containment,
 Keep lists local. An inner loop can transfer a fresh row to an outer list,
 but sharing a mutable list across names or callers is unsupported.
 
+For early exits, Python supports `any` and `all` on bytes, ranges and selected
+single generators. JavaScript and TypeScript support `some` and `every`
+with a predicate over a `Uint8Array`. Keep indexed reads in bounds. For
+example, the second predicate below checks the index before looking back.
+
+```python
+def printable(data: bytes):
+    return all(32 <= b < 127 for b in data)
+```
+
+```js
+export const ascending = data => data.every((x, i) => i === 0 || x >= data[i - 1])
+```
+
+The loops stop at the first decisive value. Empty input returns false for
+`any` and `some`, true for `all` and `every`. Use explicit comparisons in
+JavaScript predicates. To replay these examples with the Python, JavaScript
+and TypeScript callers, run `python3 scripts/check_migration.py predicates`.
+
 The byte input examples show Python `sum` with a filtered integer generator,
 JavaScript and TypeScript `Uint8Array.reduce`, Rust `map`, `filter`, `count`
 and `fold`, and guarded C/C++ buffer reads. Each supported pointer and length

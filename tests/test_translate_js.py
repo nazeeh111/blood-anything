@@ -278,6 +278,51 @@ class JavaScript(unittest.TestCase):
         result = subprocess.check_output(["node", "--input-type=module", "-e", js], timeout=20)
         self.assertEqual([score(bytes(a), b) for a, b in rows], json.loads(result))
 
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_byte_predicates_match_node_and_short_circuit(self):
+        source = """
+            export function score(data, limit) {
+                const any = data.some(data => data > limit);
+                const ordered = data.every((limit, i) => i === 0 || limit >= data[i - 1]);
+                return (any ? 2 : 0) + (ordered ? 1 : 0)
+            }
+            export const ahead = data => data.some((x, i) => data[i + 1] === 42);
+            export const clear = data => data.every((x, i) => data[i + 1] !== 42);
+        """
+        score, ahead, clear = self.accepted(source)
+        self.assertEqual(score.params, [("data", "bytes"), ("limit", "i32")])
+        self.assertEqual((ahead.result, clear.result), ("bool", "bool"))
+        blood = emit(score, {}, {"score": "port_score"}, "javascript")
+        self.assertEqual(blood.count("break"), 2)
+        # Any visit beyond the decisive byte would read past the array in these two fixtures.
+        self.assertTrue(_fixture_score(ahead)(bytes([1, 42])))
+        self.assertFalse(_fixture_score(clear)(bytes([1, 42])))
+        inputs = [[], [0], [255], [1, 1, 42], [255, 127, 0], list(range(256))]
+        rows = [[data, n] for data in inputs for n in (-1, 0, 127, 255)]
+        js = source + f"console.log(JSON.stringify({rows}.map(([a,n]) => score(Uint8Array.from(a),n))))"
+        reference = subprocess.check_output(["node", "--input-type=module", "-e", js], timeout=30)
+        check = _fixture_score(score)
+        self.assertEqual([check(bytes(a), n) for a, n in rows], json.loads(reference))
+
+    def test_typed_byte_predicates_and_unsupported_callbacks(self):
+        valid, = self.accepted("""
+            export const valid = (data: Uint8Array, low: number, high: number): boolean =>
+                data.every((x: number): boolean => { return x >= low && x <= high },)
+        """, "valid.mts")
+        self.assertEqual(valid.result, "bool")
+        self.assertIn("break", emit(valid, {}, {"valid": "port_valid"}, "typescript"))
+        for args in ["() => true", "(x, i, a) => x === i", "(x, x) => x > 0",
+                     "(x: string) => x !== 0", "(x): number => x > 0", "x => x > 0, 1",
+                     "x => x / x", "x => { return\\n x > 0 }", "x => x++", "x => (x = 7)",
+                     "async x => x > 0", "x => x && x > 0"]:
+            with self.subTest(args=args):
+                bad, good = parse(f"export const bad = data => data.some({args}); "
+                                  "export const good = data => data.every(x => x > 0)", "valid.mts")
+                self.assertTrue(bad.reason)
+                self.assertFalse(good.reason)
+        bad, = parse("export const bad = (s: string) => s.every(c => c >= 0)", "bad.mts")
+        self.assertIn("Uint8Array", bad.reason)
+
     def test_typed_arrow_and_helper_reductions(self):
         count, step, total = self.accepted("""
             export const count = (data: Uint8Array, threshold: number): number =>

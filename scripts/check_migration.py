@@ -92,6 +92,51 @@ def module(root):
         check(result == b"Meter__record () self Meter units= i64 3 visits= u64 5\n", result)
 
 
+def predicates(root):
+    """Single build across Python, JavaScript and TypeScript callers."""
+    src = root / "src"
+    src.mkdir()
+    (src / "packets.py").write_text("""def has_zero(data: bytes):
+    return any(b == 0 for b in data)
+
+def printable(data: bytes):
+    return all(32 <= b < 127 for b in data)
+
+def digits(s: str):
+    return all('0' <= c <= '9' for c in s)
+
+def stops(n: int):
+    return any(i == 0 or 10 // (i - 1) > 0 for i in range(n))
+
+def above(data: bytes, cutoff: int):
+    return any(b > cutoff for b in data if b != 255)
+""")
+    (src / "order.mjs").write_text("""export const hasZero = data => data.some(x => x === 0);
+export const ascending = data => data.every((x, i) => i === 0 || x >= data[i - 1]);
+""")
+    (src / "ranges.ts").write_text("""export const inRange = (data: Uint8Array, lo: number, hi: number): boolean =>
+    data.every((x: number): boolean => x >= lo && x <= hi);
+""")
+    report = cli(root, "translate", "src", "draft", "--strict", "--verify", "--count", "12", "--target", "both")
+    check(report["verified_samples"] == 96 and report["exports"] == 8, report)
+
+
+def records(root):
+    (root / "state.rs").write_text("""pub struct State { pub hits: i64, pub visits: u64, pub active: bool }
+
+impl State {
+    pub fn bump(self, delta: i64) -> Self {
+        Self { hits: self.hits.wrapping_add(delta), ..self }
+    }
+    pub fn disable(&self) -> Self { Self { active: false, ..*self } }
+}
+
+pub fn update(old: State, visits: u64) -> State { State { visits, ..old } }
+""")
+    report = cli(root, "translate", "state.rs", "draft", "--strict", "--verify", "--count", "12", "--target", "both")
+    check(report["kind"] == "module" and report["exports"] == 3 and report["verified_samples"] >= 36, report)
+
+
 def generics(root):
     (root / "generic.rs").write_text(EXAMPLE)
     flags = [v for name in FUNCTIONS for v in ("-f", name)]
@@ -165,7 +210,7 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell):
+    for test in (arithmetic, module, generics, workspace, shell, predicates, records):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())
