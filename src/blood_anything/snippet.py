@@ -71,6 +71,8 @@ def _translate(source, language, *, functions=(), app=False, examples=None, _edi
                     f"example batch {index} needs a selected, translatable function with compatible arguments")
     report["code"] = code
     encoded = wire(report)
+    if len(encoded) > MAX_RESPONSE_BYTES and report.pop("available", None):
+        encoded = wire(report)
     require(len(encoded) <= MAX_RESPONSE_BYTES,
             "translation exceeds 256 KiB, select fewer functions or use file translation")
     if stamps is not None:

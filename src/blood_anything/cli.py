@@ -250,6 +250,8 @@ def _translate(a):
         if not message:
             issues = [f.get("reason") for r in data["files"] for f in r["functions"] if f.get("reason")]
             message = "Blocked · " + (issues or [data["files"][0].get("error", "no matching function")])[0]
+            if data.get("available"):
+                message += "\nTry -f with a source name  " + ", ".join(row["name"] for row in data["available"])
         elif data.get("partial") and not (a.agent or a.json):
             print("Partial translation. Use --agent to inspect skipped bodies.", file=sys.stderr)
         return data, message
@@ -259,6 +261,10 @@ def _translate(a):
                      check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
                      seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
     message = describe(data, out)
+    if not (a.json or a.agent):
+        from .agent import selection_hint
+        if selection := selection_hint(data):
+            message += "\n" + selection["hint"]
     if a.cases and data["emitted"] and not a.verify:
         message += "\nInferred argument types only. Use --cases again to replay these calls."
     return data, message
@@ -355,7 +361,9 @@ def dispatch(a):
             lines.append("Partial translation. Review skipped functions in translation.json.")
         if data["status"] == "empty":
             lines.append("Translate a file with blood-anything translate PATH or profile a workload with go.")
-        if data.get("translation") and data["status"] in ("emitted", "checked", "edited"):
+        if data.get("selectable"):
+            lines.append(data["hint"])
+        elif data.get("translation") and data["status"] in ("emitted", "checked", "edited"):
             from .agent import verification_command
             lines.append("Verify trusted code   " + verification_command(data["translation"], data.get("pending")))
         elif data.get("workload_draft") and data["status"] in ("profiled", "recorded"):

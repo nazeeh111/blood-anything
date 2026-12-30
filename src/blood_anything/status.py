@@ -183,6 +183,8 @@ def _translation(root, folder):
                     result["pending"] = _pending(folder, data["pending"], app)
                 except _ERRORS:
                     return dict(result, status="stale", reason="Check options or the cases path are invalid.")
+            from .agent import selection_hint
+            result.update(selection_hint(data))
             return dict(result, status="edited" if result["edited"] else data["status"])
         from .translate_plans import callers
         checks = [_plan(root, session.path, record=rec, sources=actual)

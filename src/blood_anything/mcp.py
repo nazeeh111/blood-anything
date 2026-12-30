@@ -19,6 +19,7 @@ _TOOL = {
     "description": (
         "Translate one inline source file into editable Blood. Returns code, function locations "
         "and reasons for skips. Check partial and missing before using the result. "
+        "For missing names, available may list exact names and lines. Retry with the intended name in functions. "
         "Static only. No source execution, compiler, network or project access."
     ),
     "inputSchema": {

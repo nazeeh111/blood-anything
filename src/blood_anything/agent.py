@@ -1,6 +1,7 @@
 """Small, stable handoffs for coding agents. Never attach a recorded workload."""
 from __future__ import annotations
 
+from itertools import islice
 import os
 from pathlib import Path
 
@@ -42,9 +43,21 @@ def verification_command(out, pending):
     return join(["blood-anything", "verify", *verification_options(out, pending), path_argument(out)])
 
 
+def selection_hint(data):
+    """Show private bodies that can be explicitly selected for a library."""
+    if data.get("kind", "library") != "library" or not data["emitted"] or data["exports"]:
+        return {}
+    private = (dict(function=fn["name"], file=record["path"], line=fn["line"])
+               for record in data["files"] for fn in record["functions"]
+               if fn["status"] == "emitted" and not fn.get("exported"))
+    choices = list(islice(private, 5))
+    return dict(selectable=choices, more_selectable=data["emitted"] - len(choices),
+                hint="No callable exports. Translate with -f NAME into a new directory to select a function.")
+
+
 def _translation(data, out):
     view = {k: data[k] for k in ("status", "kind", "partial", "emitted", "exports", "blocked",
-                                 "unreadable", "verified_samples", "generated_samples", "targets", "compilers")
+                                 "unreadable", "verified_samples", "generated_samples", "targets", "compilers", "available")
             if k in data}
     view.setdefault("kind", "library")
     failures, outputs, plans = [], [], []
@@ -65,6 +78,7 @@ def _translation(data, out):
     view["issues"] = failures[:5]
     view["more_issues"] = max(0, len(failures) - 5)
     view["file_count"] = len(data["files"])
+    view.update(selection_hint(data))
     if out:
         view["report"] = str(out / "translation.json")
         if outputs:
@@ -251,6 +265,18 @@ def response(args, data, code):
     elif name == "translate" or name == "verify" and args.draft:
         out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
         report.update(_translation(data, None if "code" in data else out))
+        # Only a fresh file translation supplies trusted source and destination arguments.
+        if (name == "translate" and "selectable" in report and "code" not in data
+                and not args.function and not report["partial"] and report["emitted"] == 1
+                and report["file_count"] == 1 and args.source.name == report["selectable"][0]["file"]
+                and args.source.is_file() and not args.source.is_symlink()):
+            sibling = out.with_name(out.name + "-selected")
+            if not os.path.lexists(sibling):
+                options = verification_options(out, data.get("pending"))
+                if args.strict:
+                    options.append("--strict")
+                report["next"] = _command("translate", "-f", report["selectable"][0]["function"],
+                                          *options, path_argument(args.source), sibling)
     elif (name == "go" and getattr(args, "accelerate", False)
           or name == "audit" and getattr(args, "acceleration", None)):
         report.update(acceleration_summary(data))

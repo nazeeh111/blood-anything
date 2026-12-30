@@ -149,6 +149,34 @@ class Stdio(unittest.TestCase):
         self.assertEqual(partial["blocked"], 1)
         self.assertIn("pub fn main()", replies[-1]["result"]["structuredContent"]["code"]["port.blood"])
 
+    def test_missing_selector_offers_exact_names_without_changing_the_translation(self):
+        source = ("raise RuntimeError('never execute')\n"
+                  "def quoted(n): return n.upper()\n"
+                  + "".join(f"def item{i}(x): return x + {i}\n" for i in range(8))
+                  + "def quote(n): return n * 314159\n")
+        args = dict(source=source, language="python")
+        absent, mixed, other = self.exchange(
+            call(1, dict(args, functions=["qoute"])),
+            call(2, dict(args, functions=["qoute", "item0"])),
+            call(3, dict(language="rust", source="pub fn sum(n: i32) -> i32 { n+1 }", functions=["sun"])))
+        for answer in (absent, mixed):
+            result = answer["result"]
+            data = result["structuredContent"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(data, json.loads(result["content"][0]["text"]))
+            self.assertEqual(data["missing"], ["qoute"])
+            self.assertEqual(len(data["available"]), 5)
+            self.assertEqual(data["available"][0], {"name": "quote", "line": 11})
+            self.assertNotIn("quoted", [row["name"] for row in data["available"]])
+            self.assertNotIn("314159", str(result))
+        self.assertEqual(absent["result"]["structuredContent"]["code"], {})
+        self.assertIn("port_item0", data["code"]["port.blood"])
+        self.assertNotIn("item0", [row["name"] for row in data["available"]])
+        self.assertEqual(other["result"]["structuredContent"]["available"], [{"name": "sum", "line": 1}])
+        retry, = self.exchange(call(4, dict(args, functions=[data["available"][0]["name"]])))
+        self.assertFalse(retry["result"]["isError"])
+        self.assertIn("port_quote", retry["result"]["structuredContent"]["code"]["port.blood"])
+
     def test_framing_recovers_without_echoing_private_input(self):
         messages = [b"not-json", b"\xff", b"[]", b'{"jsonrpc":"2.0","method":"ping","id":false}',
                     b'x' * (530 * 1024), rpc(2, "shell", _meta=META),

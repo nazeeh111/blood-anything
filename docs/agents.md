@@ -28,6 +28,12 @@ or point the agent to the [portable skill](../src/blood_anything/skills/blood-an
 
 ## First port
 
+For a library, check `exports` before running verification. When a draft
+only contains internal functions, `selectable` lists up to five names with
+their source files and lines. `more_selectable` counts the rest. For a single
+clear choice, inspect `next.argv` and its proposed `-f NAME` before running
+it. This writes a separate draft and leaves the original selection intact.
+
 Try this in an empty directory. No Blood compiler is needed for these steps.
 
 ```sh
@@ -198,7 +204,12 @@ model prompts.
 ```
 
 Read `isError` and `structuredContent`. Check for partial results even on
-success. For a one-off CLI preview, use `blood-anything translate - --language python --agent < cost.py`
+success. If a selector is missing, `available` can show up to five matching
+declarations and their line numbers. Retry `translate_source` with the exact
+name in `functions`. The CLI and persistent worker use the same suggestions.
+The translator never substitutes a name automatically.
+
+For a one-off CLI preview, use `blood-anything translate - --language python --agent < cost.py`
 and read `code["port.blood"]` directly.
 
 Both interfaces accept `python`, `javascript`, `typescript`, `rust`, `go`, `c`,

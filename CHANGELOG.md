@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- Translate Python `any` and `all`, byte predicates in JavaScript and TypeScript, and Rust struct updates.
+- Suggest exact source names after a missed selector and show how to select a private function in a separate draft.
+- Run the same migration suite in independent Linux and macOS queues.
+
 - Follow official Blood releases on use or with a foreground watcher. Verify archives and replay probes before switching.
 - When a verification run discovers an upgrade, try it on that project first. Keep the active SDK after a failed or partial replay.
 - Resume acceleration with a reviewed, verified Blood edit. Preserve benchmark settings and compiler comparisons in agent retries.

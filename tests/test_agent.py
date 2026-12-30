@@ -34,12 +34,76 @@ class Client(unittest.TestCase):
                     data=app.encode(), code=2)
         self.assertFalse(list(self.cwd.iterdir()))
 
+    def test_misspelling_returns_exact_names_without_selecting_them(self):
+        source = "def quote(n): return n * 3 + 7\n"
+        reply = self.invoke("translate", "-", "--language", "python", "-f", "qoute", "--agent",
+                            data=source.encode(), code=2)
+        self.assertEqual(reply["available"], [{"name": "quote", "line": 1}])
+        self.assertEqual((reply["emitted"], reply["exports"], reply["code"]), (0, 0, {}))
+        self.assertFalse(list(self.cwd.iterdir()))
+        folder = self.cwd / "source"
+        folder.mkdir()
+        (folder / "fees.py").write_text(source + "def helper(x): return x + 1\n")
+        (folder / "extra.py").write_text("def helper(x): return x + 2\n")
+        reply = self.invoke("translate", "source", "trial", "-f", "qoute", "--agent", code=2)
+        self.assertEqual(reply["available"], [{"file": "fees.py", "name": "quote", "line": 1}])
+        self.assertFalse((self.cwd / "trial/port").exists())
+        fixed = self.invoke("translate", "source", "selected", "-f", "quote", "--agent")
+        self.assertNotIn("available", fixed)
+        self.assertEqual(fixed["exports"], 1)
+
     def test_blank_compiler_or_comparison_is_rejected_before_replay(self):
         for option, value in (("--against", ""), ("--against", "  "), ("--compiler", "")):
             result = self.invoke("verify", "--plan", "never-opened.json", option, value, "--agent", code=2)
             self.assertIn("nonempty compiler path", result["reason"])
             self.assertIn(option, result["reason"])
         self.assertFalse(list(self.cwd.iterdir()))
+
+    def test_select_private_function_in_a_fresh_draft_without_execution(self):
+        source = "raise RuntimeError('never run me')\ndef _fee(n): return n * 3 + 7\n"
+        (self.cwd / "--cost.py").write_text(source)
+        result = self.invoke("translate", "./--cost.py", "./--draft", "--strict",
+                             "--target", "both", "--min", "0", "--agent")
+        self.assertEqual((result["status"], result["exports"]), ("emitted", 0))
+        self.assertEqual(result["selectable"], [dict(function="_fee", file="--cost.py", line=2)])
+        self.assertEqual(result["more_selectable"], 0)
+        self.assertIn("-f NAME", result["hint"])
+        self.assertFalse(result["next"]["runs_code"])
+        self.assertNotIn("--verify", result["next"]["argv"])
+        self.assertIn("--strict", result["next"]["argv"])
+        port = self.cwd / result["edit"][0]
+        port.write_text(port.read_text() + "// keep my changes\n")
+        status = self.invoke("status", "./--draft", "--agent")
+        self.assertEqual(status["selectable"], result["selectable"])
+        self.assertEqual(status["hint"], result["hint"])
+        self.assertNotIn("next", status)
+        text = subprocess.check_output([CLI, "status", "./--draft"], cwd=self.cwd, text=True, timeout=240)
+        self.assertIn(status["hint"], text)
+        self.assertNotIn("blood-anything verify", text)
+        selected = self.invoke(*result["next"]["argv"][1:])
+        self.assertEqual(selected["exports"], 1)
+        self.assertEqual(selected["next"], dict(runs_code=True, argv=[
+            "blood-anything", "verify", "--target", "both", "--min", "0", "./--draft-selected", "--agent"]))
+        self.assertTrue(port.read_text().endswith("// keep my changes\n"))
+        self.assertNotIn("selectable", selected)
+
+    def test_private_choices_are_bounded_and_never_guess_a_destination(self):
+        source = "".join(f"static int fee{i}(int n) {{ return n + {i}; }}\n" for i in range(7))
+        (self.cwd / "fees.c").write_text(source)
+        result = self.invoke("translate", "fees.c", "draft", "--agent")
+        self.assertEqual(result["more_selectable"], 2)
+        self.assertEqual(result["selectable"], [
+            dict(function=f"fee{i}", file="fees.c", line=i + 1) for i in range(5)])
+        self.assertNotIn("next", result)
+        single = source.splitlines()[0]
+        preview = self.invoke("translate", "-", "--language", "c", "--agent", data=single.encode())
+        self.assertEqual(preview["selectable"][0]["function"], "fee0")
+        self.assertNotIn("next", preview)
+        (self.cwd / "one.c").write_text(single)
+        (self.cwd / "one-selected").symlink_to("missing")
+        occupied = self.invoke("translate", "one.c", "one", "--agent")
+        self.assertNotIn("next", occupied)
+        self.assertTrue((self.cwd / "one-selected").is_symlink())
 
     def test_helpful_errors_and_untouched_files(self):
         self.assertEqual(self.invoke("--agent", "status")["status"], "empty")

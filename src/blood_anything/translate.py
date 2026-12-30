@@ -282,6 +282,28 @@ def lower_snippet(filename, data, *, functions=(), app=False, custom=None):
     return units, summary, files
 
 
+def _alternatives(parsed, wanted, missing):
+    """Suggest unambiguous declarations from the existing parse. Never change selection."""
+    from difflib import get_close_matches
+
+    locations = {}
+    for path, functions in parsed.items():
+        for fn in functions:
+            name = fn.name
+            if name in wanted or len(name) > 96 or not name.isidentifier():
+                continue
+            if name in locations or fn.reason:
+                locations[name] = None
+            else:
+                locations[name] = dict(name=name, line=fn.line)
+                if len(parsed) > 1:
+                    locations[name]["file"] = path
+    names = [name for name, location in locations.items() if location]
+    close = get_close_matches(missing[0][:96], names, n=5)
+    ordered = close + [name for name in names if name not in close][:5]
+    return [locations[name] for name in ordered[:5]]
+
+
 def _render(source, paths, base, functions, app, entry_file, custom, *, inline=None, primary=None):
     """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
@@ -325,9 +347,11 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
                 hints = {entry: params}
     # The Rust lookahead also sees comments. Whether it ran must not change
     # the stack depth available to the emitter for the same scalar expression.
+    prepared = rust_input[0] if rust_input is not None else None
+    if wanted and not app and prepared is None:
+        prepared = _read_modules(paths, base, hints, inline=inline)
     records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
-                                    inline=inline, track_bodies=inline is None, primary=primary,
-                                    prepared=rust_input[0] if rust_input is not None else None)
+                                    inline=inline, track_bodies=inline is None, primary=primary, prepared=prepared)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),
@@ -344,6 +368,9 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
                    selected=sorted(wanted),
                    emitted=generated, blocked=len(rows) - generated, unreadable=errors,
                    missing=missing, exports=sum(len(t) for _, _, t in units), partial=partial)
+    if missing and prepared and not errors and not app:
+        if choices := _alternatives(prepared[1], wanted, missing):
+            summary["available"] = choices
     if hints:
         summary["hints"] = hints
     if entry_file is not None:
@@ -847,6 +874,8 @@ def describe(report, out):
         gaps.extend(f"{rec['path']}:{row['line']} {row['name']} · {row['reason']}"
                     for row in rec["functions"] if "reason" in row)
     text.extend(gaps[:5])
+    if report.get("available"):
+        text.append("Try -f with a source name  " + ", ".join(row["name"] for row in report["available"]))
     if len(gaps) > 5:
         text.append(f"{len(gaps) - 5} more in the report")
     text.append(f"Report  {out / 'translation.json'}")
