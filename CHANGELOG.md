@@ -2,17 +2,17 @@
 
 ## 0.1.0
 
-- Follow official compiler releases with checksum checks, isolated compatibility tests and rollback.
+- Follow official compiler releases on use or with a live foreground watcher. Verify archives and replay probes before switching.
 - Catch wrong intermediate returns hidden by the final output. Carry failing inputs across syncs and record fresh answers.
 - Resume the latest audited acceleration with `status` and invalidate stale launchers after regression changes.
-- Reuse unaffected Python functions on live edits. Compare [raw paired timings](docs/benchmarks.md) across Linux and macOS.
+- Reuse unaffected Python and independent Rust functions on live edits. Compare [raw paired timings](docs/benchmarks.md) across Linux and macOS.
 
 - Time reversible workload launchers and keep the original for cases without a clear win.
 - Translate concrete Rust data modules, local Cargo path dependencies, Python text searches and Bash arithmetic.
 - Add a persistent inline translator, bounded polynomial proofs, mutation checks and edit-preserving sync.
 - Export verified binaries and libraries with a digest and inspect the detached files offline.
 
-- Test Blood 0.0.27 and keep 0.0.25 and 0.0.26 available for replaying published benchmarks.
+- Test Blood 0.0.28 and preserve older pins for replaying published experiments.
 - Discard a Wasm instance on any trap, including cleanup. Publish mutable byte outputs only after cleanup succeeds.
 - Replay entire drafts on the prior and current managed compilers with `verify PORT --against previous`.
 - Keep agent verification choices across sessions and check source hashes before replaying a saved plan.

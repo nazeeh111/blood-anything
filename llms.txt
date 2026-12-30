@@ -10,7 +10,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 - [Rust to Blood](docs/rust.md) — Concrete types, mutable methods, bounded iterators and local Cargo path dependencies.
 - [Persistent translator](docs/agents.md#persistent-translator) — Send inline source over JSON Lines to `blood-anything serve`.
 - [Proof and replay](docs/agents.md#first-port) — Separate supported integer proofs, sampled behavior and mutation tests.
-- [Compiler upgrades](docs/install.md#compare-your-application-after-an-upgrade) — Opt in with `toolchain sync --follow`. After an upgrade, replay a trusted draft on both releases with `verify PORT --against previous`.
+- [Compiler upgrades](docs/install.md#compare-your-application-after-an-upgrade) — Opt in with `toolchain sync --follow`. Use [toolchain watch](docs/install.md#follow-the-release-feed-while-idle) for live checks. After an upgrade, replay a trusted draft with `verify PORT --against previous`.
 - [Continuous updates](docs/agents.md#resume-after-a-change) — Inspect affected functions and preserve edits in a sibling draft.
 - [Verified exports](docs/accelerate.md#export-the-verified-build) — Copy and check the exact native or Wasm build.
 

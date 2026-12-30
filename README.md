@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on main"></a>
-  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.27"></a>
+  <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.28"></a>
   <a href="evidence/upstream.tap"><img src="docs/assets/pixelmatch.svg" alt="Pixelmatch upstream suite, 26 of 26 on native and Wasm"></a>
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>
 </p>
@@ -44,7 +44,13 @@ blood-anything doctor
 
 From a checkout, use `./bin/blood-anything`. Translation works without a compiler. For verification and acceleration, [install Blood and Clang](docs/install.md#compile-ports).
 
-To follow new compiler releases, run [`blood-anything toolchain sync --follow`](docs/install.md#follow-official-blood-releases). Each update has to pass a compatibility replay before it becomes active. After an upgrade, [compare your own draft on both compilers](docs/install.md#compare-your-application-after-an-upgrade) with `blood-anything verify draft --against previous`.
+**Track official Blood releases.** [Connect once](docs/install.md#follow-official-blood-releases) and compiler use checks for new releases hourly. Each candidate has to pass a compatibility replay before it becomes active.
+
+```sh
+blood-anything toolchain sync --follow
+```
+
+For [live checks while idle](docs/install.md#follow-the-release-feed-while-idle), leave `blood-anything toolchain watch` open. After an upgrade, [compare your own draft](docs/install.md#compare-your-application-after-an-upgrade) with `blood-anything verify draft --against previous`. Roll back with `blood-anything toolchain rollback`.
 
 ## Bring your coding agent
 

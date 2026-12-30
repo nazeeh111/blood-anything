@@ -63,6 +63,10 @@ failures, timeouts and traps are inconclusive. Use `--json` for each outcome.
 
 ## After a Blood upgrade
 
+For [live release events](install.md#follow-the-release-feed-while-idle), consume
+`blood-anything toolchain watch --agent` as JSON Lines after opting in with
+`toolchain sync --follow`. A compiler update does not verify your project.
+
 Run `blood-anything toolchain status --agent` first. When `previous` is set,
 `blood-anything verify PORT --against previous --agent` replays the whole
 draft with both SDKs, without a network check. Use only trusted code.
@@ -154,10 +158,12 @@ Supply a string or integer `id`. `version` defaults to `1`. Match replies by
 inspect `emitted`, `partial`, `missing` and `files` inside `result` before
 using `result.code["port.blood"]`. A valid request can yield zero translated bodies.
 The worker keeps up to 16 translations in memory for its lifetime. Use a
-separate worker per client. For modules of 3–256 public Python `i32` functions,
-the worker can also reuse unaffected bodies on edits. It checks the complete
-syntax tree and invalidates connected callers and dependencies. It falls back
-to ordinary translation if the selection, types or source structure require it.
+separate worker per client. For modules of 3–256 public functions, a worker
+can reuse unchanged bodies when the edit is isolated. Python `i32` functions
+use the full syntax tree and invalidate connected callers and dependencies.
+Rust reuse is limited to independent public scalar functions with stable
+line boundaries. Shared state, uncertain bindings, selections and other
+unsupported edit shapes take the ordinary translation path.
 [Matched cold and persistent measurements](benchmarks.md#how-fast-is-translation-for-a-coding-agent)
 include both a changed function and a full-session comparison.
 
