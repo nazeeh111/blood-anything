@@ -24,6 +24,7 @@ from .core import (
     save,
 )
 from .status import _path, _pending
+from .sync_cases import bind_replays, transfer_cases
 from .translate import _batches, _closure, lower
 from .translate_tree import discover
 
@@ -71,7 +72,7 @@ def generation_key(report, base=None):
         "arity", "app_result", "node_args", "dependencies", "watch", "sources", "emitted", "exports", "partial",
     ) if name in report}
     data["files"] = [{name: rec[name] for name in (
-        "path", "language", "sha256", "functions", "output", "imports", "protocol", "error",
+        "path", "language", "sha256", "functions", "output", "imports", "protocol", "error", "replay",
     ) if name in rec} for rec in report["files"]]
     cargo = (_cargo_inputs(base, report) if base is not None
              else report.get("generator", {}).get("cargo", {}))
@@ -362,6 +363,7 @@ def _regenerate(out, old, stage, result, *, reuse=False):
             and not result["removed"] and not result["changed"]
             and _cargo_inputs(base, old) == old["generator"].get("cargo", {})
             and (paths if paths is not None else [file]) == list(_files(old))):
+        transfer_cases(out, old, stage, old, (), result)
         return base, old
     custom = None
     if "cases" in pending:
@@ -397,12 +399,14 @@ def _regenerate(out, old, stage, result, *, reuse=False):
         names = [name for _, _, exports in units for name in exports]
         require(len(names) == len(set(names)) and set(names) == {batch["function"] for batch in custom},
                 "update the case batches to cover every selected export")
+    if not result["blockers"]:
+        transfer_cases(out, old, stage, new, units, result)
     return base, new
 
 
 def sync(out: Path, *, destination: Path | None = None) -> dict:
     """Inspect by default. Publish a new, unverified package only after a clean merge."""
-    result = {"status": "blocked", "draft": str(out), "destination": None, "verify": None,
+    result = {"status": "blocked", "draft": str(out), "destination": None, "verify": None, "replay_inputs": 0,
               "added": [], "removed": [], "changed": [], "changed_functions": [], "affected_functions": [],
               "affected_exports": [], "edited": [], "preserved": [], "conflicts": [], "blockers": [], "warnings": []}
     try:
@@ -451,6 +455,7 @@ def sync(out: Path, *, destination: Path | None = None) -> dict:
                                 "source changed during sync")
                     new["source_root"] = os.path.relpath(base, target)
                     new["generator"] = generation_key(new)
+                    bind_replays(stage, new, new["files"])
                     pending = new.get("pending", {})
                     if "cases" in pending:
                         pending["cases"] = os.path.relpath(stage / pending["cases"], target)
@@ -471,6 +476,8 @@ def sync(out: Path, *, destination: Path | None = None) -> dict:
 
 def describe_sync(report):
     lines = [f"Sync {report['status']} · {report['draft']}"]
+    if report.get("replay_inputs"):
+        lines.append(f"Regression inputs   {report['replay_inputs']} · recheck against the new original")
     for key in ("added", "removed", "changed", "changed_functions", "affected_functions", "affected_exports",
                 "edited", "preserved", "conflicts", "blockers", "warnings"):
         values = report[key]

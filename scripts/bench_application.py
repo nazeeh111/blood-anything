@@ -66,6 +66,11 @@ def run(work, pairs):
     require(result["kind"] == "library" and result["samples"] > 0, "expected a real library trial")
     require(json.loads(invoke(cli, "audit", "--acceleration", benchmark, "--json")) == result,
             "audit did not reproduce the trial")
+    status = json.loads(invoke(cli, "status", "--agent"))
+    require(status["status"] == result["status"] and status["prepared"] == result["prepared"]
+            and status["benchmark"] == benchmark and status["next"]["runs_code"] is False
+            and all("rollback" not in row and "launch" not in row for row in status["workloads"]),
+            "could not resume the audited trial without exposing arguments")
     manifest = load(work / ".blood-anything/draft/translation.json")
     selected = [(rec["path"], fn["name"]) for rec in manifest["files"]
                 for fn in rec["functions"] if fn.get("exported")]
@@ -86,6 +91,8 @@ def run(work, pairs):
     with (work / SOURCE.name).open("a") as f:
         f.write("\n# upstream edit\n")
     invoke(cli, "audit", "--acceleration", benchmark, "--agent", code=2)
+    status = json.loads(invoke(cli, "status", "--agent"))
+    require(status["status"] == "stale" and "next" not in status, "stale workload promoted")
     for row in result["workloads"]:
         if row["launcher"]:
             invoke(*row["launch"], code=125)

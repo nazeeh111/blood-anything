@@ -120,7 +120,7 @@ def _tracked(session, draft, data):
     return files, absent
 
 
-def _guard(root, command, files, absent, stdin, target, env):
+def _guard(root, command, files, absent, stdin, target, env, *, directories=(), decision=None):
     """A single SHA-256 process for watched files, with no shell evaluation of inputs."""
     runtime = executable(command, root)
     info = runtime.stat()
@@ -153,7 +153,8 @@ def _guard(root, command, files, absent, stdin, target, env):
     watched = ("LANG", "LC_ALL", "LC_CTYPE", "TZ") + (
         ("NODE_PATH", "NODE_OPTIONS", "NODE_NO_WARNINGS") if Path(command[0]).name == "node" else
         ("PYTHONIOENCODING", "PYTHONUTF8", "PYTHONHOME", "PYTHONPATH", "PYTHONWARNINGS",
-         "PYTHONOPTIMIZE", "PYTHONHASHSEED", "PYTHONSAFEPATH", "PYTHONNOUSERSITE"))
+         "PYTHONOPTIMIZE", "PYTHONHASHSEED", "PYTHONSAFEPATH", "PYTHONNOUSERSITE",
+         "PYTHONINTMAXSTRDIGITS", "PYTHONPYCACHEPREFIX", "PYTHONINSPECT"))
     values = b"".join(os.fsencode(os.environ.get(k, "")) + b"\0" for k in watched)
     variables = " ".join('"$' + "{" + k + "-}" + '"' for k in watched)
     lines += [f"""stamp=$(printf '%s\\0' {variables} | {join(scanner)}) || stale""",
@@ -167,12 +168,29 @@ def _guard(root, command, files, absent, stdin, target, env):
     for name in sorted(absent):
         path = quote(str(name))
         lines.append(f'[ ! -e {path} ] && [ ! -L {path} ] || stale')
+    for folder in sorted(set(directories)):
+        # Hashes cover known files. A count also detects newly added regressions.
+        require(not folder.is_symlink(), "unexpected linked regression directory")
+        count = sum(1 for p in files if p.parent == folder and p.match("ba-*.json"))
+        location = quote(str(folder))
+        lines += [f'[ ! -L {location} ] || stale', 'seen=0',
+                  f'for fixture in {location}/ba-*.json; do',
+                  '    if [ -e "$fixture" ] || [ -L "$fixture" ]; then seen=$((seen + 1)); fi',
+                  'done', f'[ "$seen" -eq {count} ] || stale']
     lines += [f'set -- {join(names)}',
               'for watched do',
               '    [ -f "$watched" ] && [ ! -L "$watched" ] || stale',
-              'done',
-              f'actual=$({join(scanner)} "$@") || stale',
-              f'[ "$actual" = {quote(expected)} ] || stale']
+              'done']
+    if decision:
+        # Keep the decision digest in the executable name to avoid a circular
+        # dependency between the sealed report and the launcher bytes.
+        lines += ['decision="${0%/*}/"' + quote(decision),
+                  '[ -f "$decision" ] && [ ! -L "$decision" ] || stale',
+                  f'actual=$({join(scanner)} "$@" "$decision") || stale',
+                  f'[ "$actual" = {quote(expected + chr(10))}"${{0##*-}} *$decision" ] || stale']
+    else:
+        lines += [f'actual=$({join(scanner)} "$@") || stale',
+                  f'[ "$actual" = {quote(expected)} ] || stale']
     if stdin is None:
         lines.append('[ -t 0 ] || /usr/bin/cmp -s - /dev/null || input')
     else:
@@ -182,7 +200,7 @@ def _guard(root, command, files, absent, stdin, target, env):
     return ("\n".join(lines) + "\n").encode()
 
 
-def _candidate(session, command, stdin, data, row, files, absent):
+def _candidate(session, command, stdin, data, row, files, absent, directories, decision):
     out = within(session.root, data["directory"])
     calls, witness, env = None, None, {}
     if session.port["kind"] == "library":
@@ -195,7 +213,8 @@ def _candidate(session, command, stdin, data, row, files, absent):
                    PYTHONDONTWRITEBYTECODE="1")
     else:
         target = [str(out / "app"), *command[2:]]
-    script = _guard(session.root, command, files, absent, stdin, target, env)
+    script = _guard(session.root, command, files, absent, stdin, target, env,
+                    directories=directories, decision=decision)
     return script, witness, calls
 
 
@@ -253,9 +272,11 @@ def _present(root, path, evidence, record, bucket, *, suffix=""):
 def _summarize(root, path, evidence, record, tasks):
     buckets = record["benchmark"]["results"]["native"]["buckets"]
     rows = []
+    fingerprint = "-" + file_hash(path) if path.is_file() else ""
     for index, (task, bucket, calls) in enumerate(zip(tasks, buckets, record["calls"], strict=True)):
         info = dict(record, command=task.command, stdin=task.stdin, calls=calls)
-        row = _present(root, path, evidence, info, bucket, suffix=f"-{index+1}" if len(tasks) > 1 else "")
+        index_tag = f"-{index+1}" if len(tasks) > 1 else ""
+        row = _present(root, path, evidence, info, bucket, suffix=index_tag + fingerprint)
         rows.append(dict(row, label=task.label))
     if len(rows) == 1:
         return dict(rows[0], boundary=record.get("boundary"))
@@ -270,8 +291,11 @@ def _summarize(root, path, evidence, record, tasks):
 def _candidates(session, draft, data, tasks):
     observed = {key(row["input"]): row for row in data["observations"] if row["source"] == "recorded"}
     files, absent = _tracked(session, draft, data)
+    directories = (draft.regressions(), session.regressions())
+    decision = f"acceleration-{key(data)[:12]}.json"
     for task, (_, value) in zip(tasks, session.sizes(), strict=True):
-        yield _candidate(session, task.command, task.stdin, data, observed[key(value)], files, absent)
+        yield _candidate(session, task.command, task.stdin, data, observed[key(value)], files, absent,
+                         directories, decision)
 
 
 def _confirm(session, data, record, candidates):
@@ -305,6 +329,7 @@ def audit_acceleration(path):
     require(boundary == record.get("boundary"), "observed Python calls changed")
     data = session.audit()
     check_crossings(boundary, data)
+    require(path.name == f"acceleration-{key(data)[:12]}.json", "unexpected acceleration report path")
     require(record["kind"] == session.port["kind"] and record["evidence"] == key(data)
             and record["draft_evidence"] == key(tested) and tested["build"] == data["build"]
             and record["samples"] == translation["verified_samples"], "stale acceleration report")
@@ -326,10 +351,19 @@ def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, 
     path = base.work / f"acceleration-{key(data)[:12]}.json"
     expected = {key(r["input"]): r["expected"] for r in data["observations"]}
     with TemporaryDirectory(prefix=".accelerate-", dir=base.work) as stage:
+        # Charge the candidate for checking its decision file. While timing
+        # runs, hash a padded preflight receipt at least as big as the final
+        # record. Never treat that receipt as a measured decision.
+        decision = Path(stage) / path.name
+        seal(decision, {"status": "timing", "evidence": key(data)})
+        budget = 16384 + (pairs * 2400 + 8192) * len(tasks)
+        with decision.open("ab") as stream:
+            stream.write(b" " * budget)
+        receipt = file_hash(decision)
         executables, buckets = [], []
         for index, (task, size, candidate) in enumerate(zip(tasks, session.sizes(), candidates, strict=True)):
             script, witness, _ = candidate
-            temp = Path(stage) / f"run-{index}"
+            temp = Path(stage) / f"run-{index}-{receipt}"
             atomic(temp, script, new=True)
             temp.chmod(0o700)
             executables.append(temp)
@@ -347,8 +381,10 @@ def _time(base, session, draft, tasks, workloads, data, tested, samples, pairs, 
         _confirm(session, data, record, candidates)
         require(session.audit() == data and draft.audit() == tested and
                 [file_hash(p) for p in executables] == record["guard"], "evidence changed during timing")
-        summary = _summarize(root, path, session.latest, record, tasks)
+        require(file_hash(decision) == receipt, "trial receipt changed while timing")
         seal(path, record, new=True)
+        require(path.stat().st_size <= decision.stat().st_size, "timing report exceeded the measured size")
+        summary = _summarize(root, path, session.latest, record, tasks)
         for row, temp in zip(summary.get("workloads", [summary]), executables, strict=True):
             if row["launcher"]:
                 # Use the exact executable we timed. Never replace an earlier integration.

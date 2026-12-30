@@ -99,6 +99,13 @@ source and rollback. The output includes the individual timing pairs.
 | `kept` | Stay on the original. A missing candidate, slower timings or insufficient evidence can all lead here. |
 | `blocked` or `mismatch` | Review the diagnostic or regression before another run. No new switch is authorized. |
 
+To pick up a project later, run `blood-anything status` at its root.
+It audits the most recently modified trial without running the workload.
+If the result is stale, keep using the original. To inspect the underlying
+plan separately, use `status --plan .blood-anything/plan.json`. For an agent,
+`status --agent` returns a bounded summary and an audit command without the
+workload arguments or stdin.
+
 The default is 11 pairs of fresh processes, alternating which side runs first.
 Speedup is the original time divided by candidate time for each pair.
 The full 95% sign-test interval for the median must exceed `1.10×`. Adjust
@@ -107,7 +114,11 @@ qualify. Each interval is per workload. The results do not bound future inputs,
 other machines or all cases jointly.
 
 The launcher checks the project directory, arguments, stdin, watched files,
-interpreter identity and selected startup settings. A stale or unmeasured input
+regression inventory, decision digest, interpreter identity and selected startup
+settings. The digest is part of the executable name. Keep that name intact.
+While timing, the launcher hashes a padded preflight record at least as large
+as the eventual decision file. This charges the candidate for that check
+before timing data is available. A stale or unmeasured input
 exits 125. Run the original command to roll back. A new verification can
 invalidate old launchers. Keep the local `.blood-anything` directory private.
 It contains arguments, input bytes, captured function values, recordings and paths.

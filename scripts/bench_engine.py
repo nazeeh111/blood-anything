@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,12 @@ def launch(work, mode, items):
                 _, status, usage = os.wait4(child.pid, 0)
                 child.returncode = os.waitstatus_to_exitcode(status)
                 elapsed = perf_counter_ns() - start
+            except BrokenPipeError as exc:
+                # A timeout can kill the worker during write or flush. Close
+                # the buffered writer here so __exit__ cannot mask the cause.
+                with suppress(BrokenPipeError):
+                    child.stdin.close()
+                raise Problem(f"{mode} timed out or stopped accepting requests") from exc
             finally:
                 timer.cancel()
                 if child.returncode is None:

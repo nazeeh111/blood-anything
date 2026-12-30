@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 import sys
 from pathlib import Path
 
@@ -162,6 +164,8 @@ def _translation(root, folder):
                 return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
         from .translate_links import check_js_draft
         check_js_draft(base, data)
+        from .sync_cases import bind_replays
+        bind_replays(folder, data, files)
         if "generator" in data:
             from .sync import check_cargo_inputs
             check_cargo_inputs(base, data)
@@ -209,6 +213,28 @@ def _translation(root, folder):
         return dict(result, status="stale", reason="Translation files or verification plans are missing or changed.")
 
 
+def _latest_trial(state: Path):
+    """Inspect the last trial. A stale one must not promote an older win."""
+    latest = None
+    try:
+        for path in state.iterdir():
+            if re.fullmatch(r"acceleration-[0-9a-f]{12}\.json", path.name):
+                info = path.lstat()
+                item = (info.st_mtime_ns, path, info)
+                if latest is None or item[:2] > latest[:2]:
+                    latest = item
+        if latest is None:
+            return None
+        from .accelerate import audit_acceleration
+        from .agent import acceleration_summary
+        _, path, info = latest
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected a local trial report")
+        return dict(acceleration_summary(audit_acceleration(path)), scope="acceleration")
+    except _ERRORS:
+        return dict(scope="acceleration", status="stale",
+                    reason="The latest trial no longer passes audit. Keep the original active.")
+
+
 def inspect_status(root: Path, path: Path | None = None, *, plan: Path | None = None) -> dict:
     """Inspect a specific translation, a plan, or the conventional project paths."""
     root = Path(root).resolve()
@@ -223,6 +249,8 @@ def inspect_status(root: Path, path: Path | None = None, *, plan: Path | None = 
         _path(state, "plan.json")
         default = plan_path(root)
         if default.is_file():
+            if default == state / "plan.json" and (trial := _latest_trial(state)):
+                return {"root": ".", **trial}
             result = _plan(root, default)
             draft = _path(state, "draft")
             if _path(draft, "translation.json").is_file():

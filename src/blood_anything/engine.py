@@ -24,12 +24,14 @@ def read_frame(stream):
     return b""
 
 
-def translate(args):
+def translate(args, *, edits=None):
     """Validate the shared agent schema before passing keyword arguments to Python."""
     require({"source", "language"} <= args.keys() <= _FIELDS,
             "Supply source and language. Only functions, app and examples are optional.")
     require("examples" not in args or args["examples"] is not None,
             "examples must be a nonempty list of call batches")
+    if edits is not None and args["language"] == "python":
+        return _translate(**args, _edits=edits)
     return _translate(**args)
 
 
@@ -37,7 +39,7 @@ def _error(ident, code, message):
     return wire({"version": 1, "id": ident, "ok": False, "error": {"code": code, "message": message}})
 
 
-def _reply(line, cache):
+def _reply(line, cache, edits=None):
     if not line:
         return _error(None, "too_large", "Message exceeds 512 KiB. Send a smaller snippet.")
     try:
@@ -55,7 +57,7 @@ def _reply(line, cache):
         fingerprint = key(args)
         encoded = cache.get(fingerprint)
         if encoded is None:
-            _, encoded = translate(args)
+            _, encoded = translate(args, edits=edits)
             cache[fingerprint] = encoded
             if len(cache) > _CACHE_SIZE:
                 cache.popitem(last=False)
@@ -71,10 +73,12 @@ def _reply(line, cache):
 
 def serve() -> int:
     """One ordered reply per request. Only this client's stdio lifetime owns the cache."""
+    from .incremental import PythonEdits
+    edits = PythonEdits()
     incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer
     cache = OrderedDict()
     while (line := read_frame(incoming)) is not None:
-        outgoing.write(_reply(line, cache) + b"\n")
+        outgoing.write(_reply(line, cache, edits) + b"\n")
         outgoing.flush()
         del line
     return 0

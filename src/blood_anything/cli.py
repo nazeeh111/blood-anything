@@ -63,6 +63,8 @@ def parser(machine=None):
     a = command("sync", "inspect changed sources and optionally regenerate an editable sibling draft")
     a.add_argument("draft", type=Path)
     a.add_argument("--out", type=Path, help="write a new draft here, keeping the previous one intact")
+    a.add_argument("--verify", action="store_true", help="check the new draft using the saved sampling options")
+    a.add_argument("--compiler", type=compiler_path, default="blood")
     a = command("prove", "check integer expression equivalence for Python and Blood without running code")
     a.add_argument("draft", type=Path)
     a.add_argument("-f", "--function")
@@ -266,8 +268,29 @@ def dispatch(a):
         return info, describe(info)
     if a.action == "sync":
         from .sync import describe_sync, sync
+        require(not a.verify or a.out, "sync --verify requires --out NEW_DIRECTORY")
+        require(a.verify or a.compiler == "blood", "--compiler requires sync --verify")
         result = sync(a.draft, destination=a.out)
-        return result, describe_sync(result)
+        if not a.verify or result["status"] != "written":
+            return result, describe_sync(result)
+        from .core import load
+        from .translate import verify_draft, describe
+        from .status import _pending
+        # Never execute an argv suggestion from disk. Validate saved options.
+        report = load(a.out / "translation.json")
+        options = _pending(a.out, report.get("pending", {}), report.get("kind") in {"app", "module"})
+        try:
+            verified = verify_draft(a.out, compiler=a.compiler, target=options.get("target"),
+                                    inputs=a.out / options["cases"] if "cases" in options else None,
+                                    count=options.get("count"), low=options.get("min"), high=options.get("max"),
+                                    seed=options.get("seed"))
+        except Failure as exc:
+            raise Failure({**exc.report, "regression": str(a.out / exc.report["regression"])}) from exc
+        except (Problem, OSError, ValueError) as exc:
+            raise Problem(f"Kept the new draft at {a.out}. Verification stopped. {exc}") from exc
+        result.update(status="sampled", verify=None, targets=verified["targets"],
+                      verified_samples=verified["verified_samples"])
+        return result, "Synced " + str(a.draft) + " → " + str(a.out) + "\n" + describe(verified, a.out)
     if a.action == "prove":
         from .proof import prove
         data = prove(a.draft, low=a.min, high=a.max, function=a.function)
@@ -312,6 +335,12 @@ def dispatch(a):
         for key in ("reason", "translation", "draft", "plan", "port", "regression", "evidence"):
             if key in data:
                 lines.append(f"{key.capitalize():12} {data[key]}")
+        if data["scope"] == "acceleration" and data.get("benchmark"):
+            for row in data.get("workloads", [data]):
+                lines.append(f"  {row.get('label', 'profile')}  {row['speedup']:.2f}×  {row['status']}")
+            if data.get("more_workloads"):
+                lines.append(f"  and {data['more_workloads']} more")
+            lines.append(f"Recheck and show commands   blood-anything audit --acceleration {data['benchmark']}")
         if "verified_samples" in data:
             lines.append(f"Matched {data['verified_samples']} inputs · {', '.join(data.get('targets', []))}")
         if data.get("partial"):
@@ -478,7 +507,7 @@ def main(argv=None):
             from .mcp import serve
             return serve()
         if args.action in {"doctor", "verify", "bench", "go", "mutate", "lift", "build"} or (
-                args.action == "translate" and (args.verify or args.check)):
+                args.action == "translate" and (args.verify or args.check)) or (args.action == "sync" and args.verify):
             from .build import compiler_session
             with compiler_session(refresh=args.action != "doctor" and not getattr(args, "against", None)):
                 result, message = dispatch(args)

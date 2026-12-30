@@ -83,7 +83,8 @@ class Workloads(unittest.TestCase):
         launcher.chmod(0o700)
         sentinel = Path("preserve")
         sentinel.write_bytes(b"saved")
-        for override in ({"PYTHONIOENCODING": "utf-16-le"}, {"BA_WITNESS": str(sentinel)}):
+        for override in ({"PYTHONIOENCODING": "utf-16-le"}, {"PYTHONINTMAXSTRDIGITS": "640"},
+                         {"PYTHONPYCACHEPREFIX": "cache"}, {"PYTHONINSPECT": "1"}, {"BA_WITNESS": str(sentinel)}):
             result = subprocess.run(["./run", "12"], input=b"", capture_output=True, env={**os.environ, **override})
             self.assertEqual(result.returncode, 125, result)
         self.assertEqual(sentinel.read_bytes(), b"saved")

@@ -30,13 +30,19 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
 ## Keep edits and evidence
 
 - After upstream changes, inspect `affected_exports`, `preserved` and `conflicts`.
-  On a clean merge use `sync PORT --out NEW_PORT --agent`. Review and verify
-  the new draft. Keep the old port, recordings and regressions. Resolve overlapping
+  On a clean merge use `sync PORT --out NEW_PORT --agent`. Add `--verify`
+  for a trusted source to check it in the same step. Inspect `replay_inputs`
+  and warnings. Sync carries compatible failing inputs and records new answers.
+  Keep the old port, recordings and regressions. Resolve overlapping
   changes manually. Never refresh a recording to silence a mismatch.
 - Review imports, numeric widths, Unicode units, shared buffers and other effects
   before running code. Verification, profiling and timing execute the project
   with your permissions. Keep private examples local. For manual ports, consult
   the compiler’s bundled `share/skill/SKILL.md` when available.
+- To diagnose compiler drift, use `toolchain status --agent`, then `doctor`.
+  Check a trusted plan with `verify --plan FILE --against /path/to/older/blood`.
+  Keep the version and target with the result. Never infer application
+  compatibility from the installer's smoke test.
 - On the first `blood-anything verify PORT --agent` choose `--target both` if
   native and Wasm are needed. For a real input pass `--cases FILE`, one JSON
   batch per line such as `{"function":"fee","inputs":[[1],[25]]}`. Use an argv

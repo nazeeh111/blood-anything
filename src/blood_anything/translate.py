@@ -390,7 +390,7 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
 
 
 def _manifest(base, out, record, exports, *, label, target, custom, count, seed, low, high,
-              node, records, rust_cache=None, graph=None):
+              node, records, rust_cache=None, graph=None, draft=None):
     from .translate_oracle import compile_oracle, crate_sources
 
     original = base / record["path"]
@@ -447,6 +447,9 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
     if "library" in spec:
         tracked.append(str(library.relative_to(out)))
     requests = custom if custom is not None else cases(exports, count, seed, low, high)
+    if "replay" in record:
+        from .sync_cases import replay_cases
+        requests = replay_cases(draft or out, record, requests, protocol="json", functions=exports)
     require(requests and all(isinstance(batch, dict) and set(batch) == {"function", "inputs"}
                              and batch["function"] in exports and isinstance(batch["inputs"], list)
                              and batch["inputs"] for batch in requests),
@@ -483,7 +486,7 @@ def _check_rows(units, batches):
                     raise Problem(f"{batch['function']} row {index}: {exc}") from exc
 
 
-def _prepare(base, out, units, report, *, target, custom, count, seed, low, high):
+def _prepare(base, out, units, report, *, target, custom, count, seed, low, high, draft=None):
     """Configure every selected module before running any comparisons."""
     if report.get("kind") == "module":
         from .rust_project import prepare
@@ -515,6 +518,11 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
                             for row in batch["inputs"]]
             require(requests and all(isinstance(s, str) for s in requests), "expected JSONL stdin strings")
             program, protocol = "python3", "stdio"
+        if "replay" in rec:
+            from .sync_cases import replay_cases
+            requests = replay_cases(draft or out, rec, requests, protocol=protocol)
+            if protocol == "argv":
+                check_args(params, requests)
         plan = dict(version=1, original=[program, os.path.relpath(original, out)], protocol=protocol,
                     cases=requests, timeout=180, port=port)
         save(out / "blood-anything.json", plan, new=True)
@@ -544,10 +552,10 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
         batch = None if custom is None else [b for b in custom if b["function"] in exports]
         _manifest(base, out, rec, exports, label=tag, target=target, custom=batch,
                   count=count, seed=seed, low=low, high=high, node=js and target != "wasm",
-                  records=report["files"], rust_cache=rust_cache, graph=graph)
+                  records=report["files"], rust_cache=rust_cache, graph=graph, draft=draft)
 
 
-def _draft_sources(out, report):
+def _draft_sources(out, report, *, preparing=False):
     """Cover every selected file, including helpers and skipped siblings on replay."""
     require("source_root" in report, "this draft predates in-place verification, use translate --verify")
     base = (out / report["source_root"]).resolve()
@@ -560,6 +568,9 @@ def _draft_sources(out, report):
         paths.append(src)
     from .translate_links import check_js_draft
     check_js_draft(base, report)
+    if not preparing:
+        from .sync_cases import bind_replays
+        bind_replays(out, report, report["files"])
     if "generator" in report:
         from .sync import check_cargo_inputs
         check_cargo_inputs(base, report)
@@ -618,7 +629,7 @@ def _prepare_plans(base, out, units, report, fresh, options):
     staged_units, staged = deepcopy((units, report))
     with TemporaryDirectory(prefix=".ba-callers-", dir=out.parent) as scratch:
         stage = Path(scratch)
-        _prepare(base, stage, staged_units, staged, **options)
+        _prepare(base, stage, staged_units, staged, draft=out, **options)
         if fresh:
             from .session import Session
             for rec in staged["files"]:
@@ -695,12 +706,13 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     require(isinstance(report, dict) and report.get("version") == 1 and report.get("emitted")
             and report.get("files"), "expected a translation with emitted functions")
     blood_sources(within(out, "port"))
-    base, paths = _draft_sources(out, report)
+    prepared = any("plan" in r for r in report["files"])
+    base, paths = _draft_sources(out, report, preparing=not prepared)
     if fresh:
         require(1 <= fresh <= 10000, "fresh sample count must be 1..10000")
         require(report.get("kind") not in ("app", "module") and inputs is None,
                 "--fresh requires a library with generated inputs, not custom cases or an application")
-    if any("plan" in r for r in report["files"]):
+    if prepared:
         require(all(v is None for v in (inputs, count, low, high)) and (seed is None or fresh),
                 "this translation already has inputs. Use --fresh N with --seed to add new rows.")
         for rec in report["files"]:
@@ -750,7 +762,10 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                 and hints == ({entry: params} if "str" in params else {})
                 and units and list(units[0][2]) == [entry] and units[0][2][entry]["params"] == params,
                 "application signature changed")
-    else:
+    # Check caller signatures before reattaching inputs to regenerated records.
+    from .sync_cases import bind_replays
+    bind_replays(out, report, records)
+    if report.get("kind") != "app":
         require(records == report["files"], "translation metadata changed, review the draft")
         report["files"] = records
     target = target or "native"

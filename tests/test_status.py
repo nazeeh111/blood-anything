@@ -1,5 +1,6 @@
 """Status is a read-only resume point. Live behavior is checked through the session audit."""
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -33,6 +34,31 @@ class Status(unittest.TestCase):
         self.assertEqual(snapshot(), before)
         self.assertNotIn("secret label", json.dumps(report))
         return report
+
+    def test_latest_generated_trial_is_audited_and_redacted(self):
+        state = self.root / ".blood-anything"
+        state.mkdir()
+        save(state / "plan.json", self.config)
+        first = state / "acceleration-ffffffffffff.json"
+        latest = state / "acceleration-aaaaaaaaaaaa.json"
+        save(first, {})
+        save(latest, {})
+        os.utime(first, (1000, 1000))
+        full = dict(status="prepared", benchmark=str(latest.relative_to(self.root)),
+                    launch=["hidden", "secret label"], rollback=["secret label"],
+                    stdin="secret label", speedup=1.3, launcher=".blood-anything/run-id")
+        with patch("blood_anything.accelerate.audit_acceleration", return_value=full) as audit:
+            result = self.inspect()
+            self.assertEqual(result["scope"], "acceleration")
+            self.assertEqual(result["status"], "prepared")
+            self.assertEqual(result["speedup"], 1.3)
+            self.assertEqual(self.inspect(plan=state / "plan.json")["status"], "planned")
+            audit.assert_called_once_with(latest)
+        self.assertEqual(self.inspect()["status"], "stale")
+        latest.unlink()
+        latest.symlink_to(first)
+        with patch("blood_anything.accelerate.audit_acceleration", side_effect=AssertionError):
+            self.assertEqual(self.inspect()["status"], "stale")
 
     def test_no_artifacts_or_unverified_plan(self):
         self.assertEqual(self.inspect()["status"], "empty")

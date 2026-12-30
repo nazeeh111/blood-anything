@@ -50,6 +50,43 @@ class Acceleration(unittest.TestCase):
         self.assertIn(b"unmeasured", self.run_launcher(*args, stdin=b"x", code=125).stderr)
         self.assertIn(b"unmeasured", self.run_launcher("extra", *args[1:], code=125).stderr)
 
+    def test_nested_script_is_still_the_entry_on_repeated_trials(self):
+        from unittest.mock import patch
+        nested = self.root / "src"
+        nested.mkdir()
+        (nested / "score.py").write_text("def work(): return 7\nprint(work())\n")
+        cmd = ["python3", "src/score.py"]
+        args = SimpleNamespace(cases=None, stdin=None, timeout=60, kernel=4, boundary_us=1.0,
+                               plain=True, profile_only=True, pairs=0)
+        go(args, cmd)
+        with patch("blood_anything.accelerate.verify_draft", side_effect=Problem("entered verifier")) as verify:
+            for _ in range(2):
+                with self.assertRaisesRegex(Problem, "entered verifier"):
+                    accelerate(cmd, plain=True)
+            self.assertEqual(verify.call_count, 2)
+
+    def test_new_regression_or_tampered_decision_disables_the_launcher(self):
+        from blood_anything.core import file_hash
+        fixtures = self.root / "regressions"
+        fixtures.mkdir()
+        decision = self.root / "decision.json"
+        decision.write_text("measured")
+        self.launcher = self.root / ("run-" + file_hash(decision))
+        script = _guard(self.root, self.cmd, {self.script}, set(), None, ["/bin/echo", "ok"], {},
+                        directories=[fixtures], decision=decision.name)
+        self.launcher.write_bytes(script)
+        self.launcher.chmod(0o700)
+        self.assertEqual(self.run_launcher().stdout, b"ok\n")
+        unexpected = fixtures / "ba-1.json"
+        unexpected.write_text("new case")
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+        unexpected.unlink()
+        self.assertEqual(self.run_launcher().stdout, b"ok\n")
+        decision.write_text("changed")
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+        decision.unlink()
+        self.assertIn(b"stale", self.run_launcher(code=125).stderr)
+
     def test_bytes_are_checked_and_replayed_exactly(self):
         data = b"\0\xff\n\r"
         path = Path("input file")

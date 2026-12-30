@@ -16,7 +16,7 @@ def snippet(source: str, language: str, *, functions=(), app=False, examples=Non
     return _translate(source, language, functions=functions, app=app, examples=examples)[0]
 
 
-def _translate(source, language, *, functions=(), app=False, examples=None):
+def _translate(source, language, *, functions=(), app=False, examples=None, _edits=None):
     """Keep the wire representation already needed for the response size check."""
     require(isinstance(language, str) and language in _SUFFIX,
             "choose a language from " + ", ".join(LANGUAGES))
@@ -48,9 +48,15 @@ def _translate(source, language, *, functions=(), app=False, examples=None):
                     f"example batch {index} requires a function identifier")
 
     from .translate import lower_snippet
+    filename = "snippet" + _SUFFIX[language]
+    stamps, cached = None, None
+    if _edits is not None and not (functions or app or examples):
+        stamps, cached = _edits.lookup(filename, data)
     try:
-        units, report, code = lower_snippet("snippet" + _SUFFIX[language], data,
-                                            functions=functions, app=app, custom=examples)
+        # Keep the ordinary lowering stack depth on every miss. A callback
+        # here can change which deeply nested expressions are accepted.
+        units, report, code = cached or lower_snippet(filename, data, functions=functions,
+                                                       app=app, custom=examples)
     except Problem as exc:
         # Keep the input location without echoing an unverified function name.
         name, _, detail = str(exc).partition(" ")
@@ -67,4 +73,6 @@ def _translate(source, language, *, functions=(), app=False, examples=None):
     encoded = wire(report)
     require(len(encoded) <= MAX_RESPONSE_BYTES,
             "translation exceeds 256 KiB, select fewer functions or use file translation")
+    if stamps is not None:
+        _edits.remember(stamps, units, report)
     return report, encoded

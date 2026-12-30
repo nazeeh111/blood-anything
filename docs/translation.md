@@ -275,6 +275,26 @@ CLI shadow mode runs both implementations and returns the original answer.
 Use it only for pure library calls. A discrepancy disables the port until
 verification passes again. Switch back with `--mode original`, the default.
 
+## Keep a port current
+
+```sh
+blood-anything sync draft --agent
+blood-anything sync draft --out reviewed --verify
+```
+
+The first command inspects a draft without executing source. It reports
+changed inputs, affected callers, local edits and conflicts. The second writes a
+new directory and runs the regular verifier using the saved sampling settings.
+Use it only for trusted code. Omit `--verify` for an offline review.
+
+Compatible minimized regression inputs stay attached to the same source and
+operation. Their previous answers remain in the original draft. The new
+verification records fresh answers so intentional upstream changes can be
+checked on their own terms. Inspect warnings about unsupported transfers,
+particularly numbered Rust operations. Conflicting edits stop the merge.
+An upstream edit invalidates the old evidence even if the new code looks
+similar. The new draft carries no prior pass or speedup decision.
+
 ## Translate Unicode text
 
 From a checkout with the CLI installed, translate two real functions from

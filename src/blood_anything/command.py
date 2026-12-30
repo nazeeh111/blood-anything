@@ -171,7 +171,10 @@ def draft_hot_module(report, root, work, cmd):
             result = load(out / "translation.json")
             require(isinstance(result, dict) and result.get("version") == 1, "unrecognized draft")
             from .status import inspect_status
-            path = result.get("entry_file") or result["files"][0]["path"]
+            relative = result.get("entry_file") or result["files"][0]["path"]
+            entry = (out / result["source_root"] / relative).resolve()
+            require(entry.is_relative_to(root), "draft source is outside the workload")
+            path = entry.relative_to(root).as_posix()
             result["status"] = inspect_status(root, out)["status"]
             report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
         else:

@@ -2,7 +2,9 @@
 """An application prints the correct answer even when the migrated function is wrong."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import os
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +58,19 @@ def test(work):
     port.write_bytes(correct)
     fixed = verify_draft(draft)
     require(fixed["status"] == "sampled" and fixed["verified_samples"] == 17, "repair missed the regression")
-    print("Final output matched. Replayed score(921), caught 43 instead of 42, then verified the repair.")
+    # Change upstream behavior. Keep the failing input but record its new answer.
+    original.write_text(APP.replace("return 42", "return 44"))
+    env = {k: v for k, v in os.environ.items() if k != "BLOOD_DB"}
+    trial = subprocess.run([ROOT / "bin/blood-anything", "sync", "draft", "--out", "updated",
+                            "--verify", "--agent"], cwd=work, capture_output=True, env=env, timeout=1500)
+    require(not trial.returncode, f"sync failed: {trial.stdout[:500]!r} {trial.stderr[:200]!r}")
+    updated = json.loads(trial.stdout)
+    require(updated["status"] == "sampled" and updated["verified_samples"] == 17
+            and updated["replay_inputs"] == 1, "sync missed the observed regression")
+    replay = Session.from_path(work / "updated/blood-anything.json", read_only=True).audit()
+    require(any(r["input"] == regression["input"] and r["expected"]["stdout"] == [44]
+                for r in replay["observations"]), "sync reused an outdated answer")
+    print("Observed score(921), caught 43 instead of 42, verified the repair and rechecked upstream 44.")
 
 
 if __name__ == "__main__":

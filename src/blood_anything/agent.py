@@ -98,6 +98,26 @@ def _evidence(data):
     return view
 
 
+def acceleration_summary(data):
+    report = {}
+    # Keep application arguments, stdin and raw per-run observations local.
+    for field in ("status", "plan", "draft", "kind", "samples", "calls", "pairs", "speedup",
+                  "interval", "threshold", "launcher", "benchmark"):
+        if field in data:
+            report[field] = data[field]
+    if data.get("reason"):
+        report["reason"] = _short(data["reason"].splitlines()[0])
+    if live := data.get("boundary"):
+        report["boundary"] = {k: live[k] for k in ("function", "samples", "truncated", "plan")}
+        report["boundary"]["calls"] = sum(live["calls"])
+    if "workloads" in data:
+        report["workloads"] = [{k: row[k] for k in ("label", "status", "speedup", "interval", "launcher")}
+                               for row in data["workloads"][:8]]
+        report["prepared"] = data["prepared"]
+        report["more_workloads"] = max(0, len(data["workloads"]) - 8)
+    return report
+
+
 def response(args, data, code):
     """Bound lists, preserve outcome paths and distinguish running trusted code from inspection."""
     name = args.action
@@ -154,6 +174,8 @@ def response(args, data, code):
                     report["more_" + field] = len(value) - 5
             elif field not in report:
                 report[field] = value
+        if data["status"] == "sampled":
+            report["next"] = _command("status", data["destination"])
     elif name == "mutate":
         for field in ("status", "targets", "verified_samples", "control", "available", "tested",
                       "detected", "survived", "inconclusive"):
@@ -176,7 +198,9 @@ def response(args, data, code):
             if isinstance(report.get(field), list) and len(report[field]) > 5:
                 report["more_" + field] = len(report[field]) - 5
                 report[field] = report[field][:5]
-        if data["status"] == "empty":
+        if data.get("scope") == "acceleration" and data["status"] in {"prepared", "kept"}:
+            report["next"] = _command("audit", "--acceleration", data["benchmark"])
+        elif data["status"] == "empty":
             report["start"] = ["translate PATH --agent", "go --agent -- COMMAND"]
         elif data.get("workload_draft") and data["status"] in {"profiled", "recorded"}:
             report["next"] = _command("verify", "--plan", data["plan"], runs=True)
@@ -196,21 +220,7 @@ def response(args, data, code):
         report.update(_translation(data, None if "code" in data else out))
     elif (name == "go" and getattr(args, "accelerate", False)
           or name == "audit" and getattr(args, "acceleration", None)):
-        # Keep application arguments, stdin and raw per-run observations local.
-        for field in ("status", "plan", "draft", "kind", "samples", "calls", "pairs", "speedup",
-                      "interval", "threshold", "launcher", "benchmark"):
-            if field in data:
-                report[field] = data[field]
-        if data.get("reason"):
-            report["reason"] = _short(data["reason"].splitlines()[0])
-        if live := data.get("boundary"):
-            report["boundary"] = {k: live[k] for k in ("function", "samples", "truncated", "plan")}
-            report["boundary"]["calls"] = sum(live["calls"])
-        if "workloads" in data:
-            report["workloads"] = [{k: row[k] for k in ("label", "status", "speedup", "interval", "launcher")}
-                                   for row in data["workloads"][:8]]
-            report["prepared"] = data["prepared"]
-            report["more_workloads"] = max(0, len(data["workloads"]) - 8)
+        report.update(acceleration_summary(data))
         if name == "go" and data.get("benchmark"):
             report["next"] = _command("audit", "--acceleration", data["benchmark"])
     elif name in {"go", "profile"}:
