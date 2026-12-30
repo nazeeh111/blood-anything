@@ -192,6 +192,8 @@ def response(args, data, code):
     elif name == "export" or name == "audit" and getattr(args, "export", None):
         for field in ("status", "directory", "kind", "target", "platform", "manifest_sha256", "verified_samples"):
             report[field] = data[field]
+        if "npm" in data:
+            report["npm"] = data["npm"]
         if name == "export":
             report["next"] = _command("audit", "--sha256", data["manifest_sha256"], "--export", data["directory"])
         report["scope_note"] = "Artifact integrity only. The saved verification was sampled."
