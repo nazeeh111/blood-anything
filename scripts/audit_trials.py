@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import bench_engine as engine
 import bench_rust_peer as rust
+import bench_scale as scale
 from bench_application import CASES, DRIVER, SOURCE_SHA256
 from blood_anything.bench import audit_timings, interval
 from blood_anything.core import digest, key, load, require, save, wire
@@ -38,12 +39,9 @@ def inline(data):
     require(data["summary"] == engine.summarize(rows), "inline summary changed")
 
 
-def rust_module(data, *, local=False):
-    require(data["peer"] == rust.PEER and data["source_sha256"] == rust.SHA256, "unexpected peer input")
-    stage, replay = data["translation"], data["shared_native_replay"]
+def cold(stage, expected, local=False):
     tools = (rust.PEER_NAME, rust.OURS)
-    if not local:
-        require(data["build"]["kind"] == "clean" and len(stage["pairs"]) >= 11, "expected a clean paired run")
+    require(local or len(stage["pairs"]) == 11, "expected eleven cold pairs")
     require(set(stage["tools"]) == set(tools) and len(stage["warmup"]) == 2, "missing translation")
     for index, row in enumerate(stage["warmup"] + stage["pairs"]):
         require(row["first"] == tools[index % 2] and all(
@@ -54,13 +52,83 @@ def rust_module(data, *, local=False):
         require(stage["summary"][name] == dict(median_ns=median(values), interval_ns=interval(values),
                 median_peak_rss_bytes=median(row[name]["max_rss_bytes"] for row in stage["pairs"])),
                 "Rust latency changed")
-        require(set(stage["tools"][name]["functions"]) == set(rust.vectors()), "Rust denominator changed")
-    if replay["status"] == "blocked":
-        require(not all(rust.complete(row) for row in stage["tools"].values()), "unexplained blocked replay")
-        return
+        require(set(stage["tools"][name]["functions"]) == set(expected), "Rust denominator changed")
+    if not all(rust.complete(row) for row in stage["tools"].values()):
+        require("blood_anything_ns_over_rust2blood_ns" not in stage["summary"], "incomplete timing credited")
+        return False
     ratios = [row[rust.OURS]["wall_ns"] / row[rust.PEER_NAME]["wall_ns"] for row in stage["pairs"]]
     require(stage["summary"]["blood_anything_ns_over_rust2blood_ns"] ==
             dict(median=median(ratios), interval=interval(ratios)), "Rust paired ratio changed")
+    return True
+
+
+def _times(data, first, second):
+    rows = data["pairs"]
+    require(len(rows) == 11 and all(row[first] > 0 and row[second] > 0 for row in rows)
+            and data["summary"] == scale.summary(rows, first, second), "worker timing changed")
+
+
+def numeric(data):
+    for label, names in (("small_numeric", scale.SMALL), ("large_numeric", scale.LARGE)):
+        report = data[label]
+        require(report["source_sha256"] == scale.SOURCES[label], "numeric input drift")
+        cold(report["translation"], names)
+        warm = report["in_process"]
+        require(warm["iterations"] == scale.ITERS, "different warm loop count")
+        _times(warm, "ours_ns", "peer_ns")
+        replay = report["replay"]
+        expected = scale.expected(label)
+        require(replay["oracle_sha256"] == digest(expected) and replay["calls"] == expected.count(b"\n"),
+                "Rust disagrees with independent observations")
+        for tool in (rust.PEER_NAME, rust.OURS):
+            observation = replay["tools"][tool]
+            if not rust.complete(report["translation"]["tools"][tool]):
+                require(observation == {"status": "blocked"}, "unexpected numeric replay credit")
+                continue
+            require(observation["driver_sha256"] == digest(scale.driver(label, tool).encode()), "driver changed")
+            if observation["build"]["exit"]:
+                require(observation["status"] == "build-failed", "failed numeric build credited")
+            else:
+                matched = (observation["exit"] == 0 and observation["stderr_sha256"] == digest(b"")
+                           and observation["sha256"] == digest(expected))
+                require(observation["status"] == ("sampled" if matched else "mismatch"), "numeric replay drift")
+    edits = data["edits"]
+    _times(edits, "full_ns", "reuse_ns")
+    rows = [edits["initial"], *edits["pairs"]]
+    require(rows[0]["source_sha256"] == scale.SOURCES["large_numeric"]
+            and edits["cpu"] == scale.summary(rows[1:], "full_cpu_ns", "reuse_cpu_ns")
+            and all(len({row[k] for row in rows}) == len(rows) for k in ("source_sha256", "generated_sha256")),
+            "stale or repeated edit in the benchmark")
+
+
+def rust_module(data, *, local=False):
+    # The first published experiment used an older peer and compiler. Only
+    # its immutable source revision can use those identities offline.
+    initial = data["revision"] == "fea3d0567bfc5b17c7e4df46c4b019fcde660665"
+    expected = ("362834160a326b07b8e6e0236941572eba807b42", "0.1.9", "0.0.26") if initial else (
+        rust.PEER, rust.PEER_VERSION, rust.BLOOD_VERSION)
+    require(data["peer"] == expected[0] and data["source_sha256"] == rust.SHA256
+            and data["versions"]["blood"].startswith(f"blood {expected[2]} ")
+            and data["versions"]["rust2blood"].startswith(f"rust2blood {expected[1]} "), "unexpected peer input")
+    tools = (rust.PEER_NAME, rust.OURS)
+    if not local:
+        require(data["build"]["kind"] == "clean", "expected a clean peer build")
+        if not initial:
+            numeric(data["scale"])
+            own = data["peer_verify"]
+            if own["status"] == "sampled":
+                counts = own["calls"]
+                require(not own["exit"] and counts and counts.keys() <= rust.vectors().keys()
+                        and set(counts.values()) == {rust.VERIFY_COUNT}
+                        and own["cli"] == dict(passed=True, verified_fns=len(counts), total_samples=sum(counts.values()))
+                        and re.fullmatch("[0-9a-f]{64}", own["harness_sha256"]), "unverified peer counts")
+            else:
+                require(own["status"] == ("failed" if own["exit"] else "unverified")
+                        and "calls" not in own, "failed peer verification credited")
+    replay = data["shared_native_replay"]
+    if not cold(data["translation"], rust.vectors(), local):
+        require(replay["status"] == "blocked", "unverified Rust draft credited")
+        return
     rows = replay["functions"]
     require(rows.keys() == rust.inputs().keys() and replay["calls"] == sum(row["calls"] for row in rows.values()),
             "replay inventory changed")
@@ -110,6 +178,7 @@ def audit(host):
     require(len({(host[name]["system"], host[name]["machine"]) for name in ("application", "rust", "engine")}) == 1
             and host["application"]["python"] == host["engine"]["python"] == host["rust"]["versions"]["python"],
             "mixed benchmark hosts")
+    require(host["application"]["compiler"] == host["rust"]["versions"]["blood"], "mixed Blood releases")
     inline(host["engine"])
     rust_module(host["rust"])
     application(host["application"])
@@ -123,6 +192,7 @@ def main():
     if args.record:
         data = {k: load(args.record / f"{k}.json") for k in ("application", "rust", "engine")}
         data.update(revision=os.environ["GITHUB_SHA"], run=int(os.environ["GITHUB_RUN_ID"]))
+        require(data["rust"]["peer"] == rust.PEER and "scale" in data["rust"], "outdated benchmark protocol")
         audit(data)
         save(args.record / "report.json", data, new=True)
         encoded = base64.b64encode(gzip.compress(wire(data), mtime=0)).decode()

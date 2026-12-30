@@ -22,11 +22,12 @@ into a local cache. Test fixtures and dependency packages are excluded from dist
 ## Translation inputs
 
 The optional [Rust comparison](scripts/bench_rust_peer.py) uses Cinder's
-[medium_module.rs](https://github.com/cinderflaer/rust2blood/blob/362834160a326b07b8e6e0236941572eba807b42/benches/medium_module.rs)
-from [rust2blood](https://github.com/cinderflaer/rust2blood/tree/362834160a326b07b8e6e0236941572eba807b42)
-under its [MIT license](https://github.com/cinderflaer/rust2blood/blob/362834160a326b07b8e6e0236941572eba807b42/LICENSE).
-The benchmark reads the pinned Git objects locally. It does not redistribute
-the fixture or peer executable.
+[rust2blood benchmarks](https://github.com/cinderflaer/rust2blood/tree/ef7584defa0b665c38a2b7e78c8cb57676433dba/benches)
+under the [MIT license](https://github.com/cinderflaer/rust2blood/blob/ef7584defa0b665c38a2b7e78c8cb57676433dba/LICENSE).
+The [earlier revision](https://github.com/cinderflaer/rust2blood/tree/362834160a326b07b8e6e0236941572eba807b42/benches)
+used the same medium input. The benchmark reads pinned Git objects locally.
+The optional scale run executes the digest-checked upstream numeric input generator.
+The fixtures, generator and peer executable are excluded from distribution.
 
 The [replay](docs/evidence.md#automatic-translation-of-upstream-functions) fetches these sources
 on demand. The [manifest](scripts/translation-inputs.json) pins commits, hashes and Rust line

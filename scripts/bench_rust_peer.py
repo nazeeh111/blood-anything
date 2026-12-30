@@ -29,7 +29,11 @@ from blood_anything.bench import interval
 from blood_anything.core import Problem, digest, file_hash, key, parse, require, save
 from blood_anything.process import checked, spawn
 
-PEER = "362834160a326b07b8e6e0236941572eba807b42"
+PEER = "ef7584defa0b665c38a2b7e78c8cb57676433dba"
+PEER_VERSION = "0.1.11"
+PEER_TOOLCHAIN = "0.0.26"
+BLOOD_VERSION = "0.0.28"
+VERIFY_COUNT = 32
 SOURCE = "benches/medium_module.rs"
 SHA256 = "4c8763c3af47df83f5c2b670376c919e77ecf3d53cbc597e56e5a4cab1752df8"
 PEER_NAME, OURS = "rust2blood", "blood-anything"
@@ -66,7 +70,7 @@ def inputs():
             for i, (name, cases) in enumerate(vectors().items())}
 
 
-def inventory(source, tool):
+def inventory(source, tool, names=None):
     """Count named public bodies independently, excluding rust2blood's TODO stubs."""
     counts = {}
     for block in re.split(r"(?m)(?=^pub fn )", source):
@@ -78,7 +82,7 @@ def inventory(source, tool):
                 else symbol.replace(".", "::"))
         require(name not in counts, f"duplicate generated function {name}")
         counts[name] = "stub" if "assert(false) // TODO(rust2blood)" in block else "emitted"
-    return {name: counts.get(name, "missing") for name in vectors()}
+    return {name: counts.get(name, "missing") for name in (names if names is not None else vectors())}
 
 
 def peer_driver(driver):
@@ -104,17 +108,41 @@ def peer_driver(driver):
 
 
 def verified_calls(report, harness):
-    """Cross-check the peer's own --verify totals with the generated Rust harness."""
-    pattern = r"(?m)^ +match std::panic::catch_unwind\(std::panic::AssertUnwindSafe\(\|\| original::(\w+)\("
-    names = re.findall(pattern, harness)
-    returned = re.findall(r"(?m)^ +Ok\(__orig_v\) => assert_eq!\(__orig_v, bindings::(\w+)\(", harness)
-    trapped = re.findall(r"(?m)^ +Err\(_\) => assert!\(bindings::(\w+)\(", harness)
-    calls = Counter(names)
-    require(calls and names == returned == trapped and calls.keys() <= vectors().keys()
-            and set(calls.values()) == {32}
-            and report.get("passed") is True
-            and report == dict(passed=True, verified_fns=len(calls), total_samples=calls.total()),
-            "peer verification count disagrees with generated harness")
+    """Reconcile the pinned verifier's original calls, assertions and trap branches."""
+    invalid = "peer verification count disagrees with generated harness"
+    start = "match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| "
+    blocks = harness.split(start)[1:]
+    require(blocks and len(blocks) == harness.count("catch_unwind("), invalid)
+    calls, known = Counter(), vectors()
+    for block in blocks:
+        match = re.match(r"(\{ let __s = )?original::(\w+(?:::\w+)?)\(", block)
+        require(match and match[2] in known, invalid)
+        name = match[2]
+        constructor = name in {"Vec2::new", "Vec2::scale", "Accumulator::new"}
+        require(bool(match[1]) == constructor, invalid)
+        symbol, index = name.replace("::", "__"), calls[name]
+        label = f'"{symbol} sample {index}"'
+        ok, sep, trap = block.partition("Err(_) => assert!(")
+        require(sep and block.count("Ok(__orig_v)") == 1 and block.count("bindings::") == 2, invalid)
+        if name == "Accumulator::push":
+            require("Ok(__orig_v) => {" in ok and f"let __bind_v = bindings::{symbol}(" in ok
+                    and f"assert_eq!(__orig_v, __bind_v, {label});" in ok, invalid)
+            for i, field in enumerate(("sum", "count", "max_val")):
+                require(f'assert_eq!(__orig_s0.{field}, __bind_s0_f{i}, '
+                        f'"{symbol} mut struct arg 0 field {field} sample {index}");' in ok, invalid)
+            trap_label = f'"{symbol} trap parity sample {index}"'
+        else:
+            wrap = "{ let __t = " if constructor else ""
+            require(f"Ok(__orig_v) => assert_eq!(__orig_v, {wrap}bindings::{symbol}(" in ok
+                    and f", {label})," in ok, invalid)
+            trap_label = f'"{symbol} sample {index} expected trap"'
+        require(".unwrap()" in ok and trap.startswith(f"bindings::{symbol}(")
+                and f".is_err(), {trap_label})," in trap, invalid)
+        calls[name] += 1
+    require(set(calls.values()) == {VERIFY_COUNT} and isinstance(report, dict)
+            and report.get("passed") is True and type(report.get("verified_fns")) is int
+            and type(report.get("total_samples")) is int
+            and report == dict(passed=True, verified_fns=len(calls), total_samples=calls.total()), invalid)
     return dict(calls)
 
 
@@ -133,6 +161,9 @@ def checkout(repo, dest):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(archive.extractfile(item).read())
     require(file_hash(dest / SOURCE) == SHA256, "unexpected fixture")
+    package = (dest / "package.blood").read_text()
+    require(f'version: "{PEER_VERSION}"' in package and f'toolchain: "{PEER_TOOLCHAIN}"' in package,
+            "unexpected peer package version or declared toolchain")
 
 
 def timed(cmd, cwd, env):
@@ -140,9 +171,10 @@ def timed(cmd, cwd, env):
     return out, err, dict(exit=code, wall_ns=wall_ns, max_rss_bytes=max_rss_bytes, cpu_ns=cpu_ns)
 
 
-def drafts(root, env, tools, runs):
+def drafts(root, env, tools, runs, *, label=None, names=None, sha=None):
     """Record two warmups separately. Every invocation writes a fresh package."""
-    source = f"peer/{SOURCE}"
+    source = f"{label}.rs" if label else f"peer/{SOURCE}"
+    prefix = label + "-" if label else ""
     commands = {PEER_NAME: ["./rust2blood", "translate", source, "{out}", "--package", "--json"],
                 OURS: [sys.executable, "-m", "blood_anything", "translate", source, "{out}", "--json"]}
     results, packages, raw = {}, {}, []
@@ -150,11 +182,11 @@ def drafts(root, env, tools, runs):
         order = tools[::-1] if i % 2 else tools
         row = {"first": order[0]}
         for tool in order:
-            dest = f"{tool}-{i}"
+            dest = f"{prefix}{tool}-{i}"
             cmd = [v.replace("{out}", dest) for v in commands[tool]]
             out, err, stats = timed(cmd, root, env)
             require(not stats["exit"], f"{tool} failed to draft: {err[:300]!r}")
-            require(file_hash(root / source) == SHA256, "input changed")
+            require(file_hash(root / source) == (sha or SHA256), "input changed")
             data = parse(out, tool)
             folder = root / dest
             package = folder / "port" if tool == OURS else folder
@@ -163,7 +195,7 @@ def drafts(root, env, tools, runs):
             require("package.blood" in files, f"{tool} did not write a package")
             fields = ("status", "kind", "exports", "emitted", "partial", "blocked") if tool == OURS else (
                 "translated", "blocked", "parse_errors", "diagnostics")
-            report = dict(sha256=files, functions=inventory(code.read_text(), tool),
+            report = dict(sha256=files, functions=inventory(code.read_text(), tool, names),
                           cli={k: data[k] for k in fields if k in data})
             require(report == results.setdefault(tool, report), f"{tool} output changed across runs")
             packages[tool] = package
@@ -178,10 +210,11 @@ def drafts(root, env, tools, runs):
         walls = [row[tool]["wall_ns"] for row in raw[2:]]
         summary[tool] = dict(median_ns=median(walls), interval_ns=interval(walls),
                              median_peak_rss_bytes=median(row[tool]["max_rss_bytes"] for row in raw[2:]))
-        _, err, check = timed(["blood", "check"], packages[tool], {**env, "BLOOD_DB": str(root / f"check-{tool}")})
+        _, err, check = timed(["blood", "check"], packages[tool],
+                              {**env, "BLOOD_DB": str(root / f"check-{prefix}{tool}")})
         report["check"] = check
         if check["exit"]:
-            check["error"] = err.decode(errors="replace").replace(str(root), "{work}")[:600]
+            check["error"] = "blood check failed"
     if OURS in tools and all(complete(report) for report in results.values()):
         ratios = [r[OURS]["wall_ns"] / r[PEER_NAME]["wall_ns"] for r in raw[2:]]
         summary["blood_anything_ns_over_rust2blood_ns"] = dict(median=median(ratios), interval=interval(ratios))
@@ -194,16 +227,27 @@ def complete(report):
 
 def peer_verify(root, env, source):
     cmd = ["./rust2blood", "translate", f"peer/{SOURCE}", str(root / "verify"),
-           "--verify", "--count", "32", "--seed", "42", "--json"]
+           "--verify", "--count", str(VERIFY_COUNT), "--seed", "42", "--json"]
     out, err, result = timed(cmd, root, env)
     result["command"] = [a.replace(str(root), "{work}") for a in cmd]
     if result["exit"]:
-        result["error"] = err.decode(errors="replace").replace(str(root), "{work}")[:300]
-    else:
+        # The CLI may include arbitrary compiler diagnostics or host paths.
+        categories = ("bridge failed", "failed to write bridge bundle", "verify failed",
+                      "verify io failed", "verification command failed")
+        kind = next((s for s in categories if b"error: " + s.encode() in err), "peer exited nonzero")
+        return dict(result, status="failed", error=kind)
+    try:
         require((root / "verify/port.blood").read_bytes() == source, "peer --verify changed the draft")
-        result["cli"] = parse(out, "peer --verify")
-        result["calls"] = verified_calls(result["cli"], (root / "verify/verify.rs").read_text())
-    return result
+        harness = (root / "verify/verify.rs").read_bytes()
+        original = (root / "peer" / SOURCE).read_bytes()
+        require(harness.startswith(b"mod bindings;\nmod original {\n" + original + b"\n}\nfn main() {\n"),
+                "peer --verify changed the oracle")
+        cli = parse(out, "peer --verify")
+        calls = verified_calls(cli, harness.decode("utf-8"))
+    except (OSError, UnicodeError, Problem):
+        # A failed count reconciliation cannot award credit or suppress our separate replay.
+        return dict(result, status="unverified", error="unrecognized verification evidence")
+    return dict(result, status="sampled", cli=cli, calls=calls, harness_sha256=digest(harness))
 
 
 def observe(name, data, reference, actual):
@@ -283,29 +327,31 @@ def build_peer(root, env, reuse=None, sha256=None):
 
 
 def identity():
-    files = [Path(__file__).resolve(), *(ROOT / "src/blood_anything").rglob("*.py")]
+    files = [Path(__file__).resolve(), ROOT / "scripts/bench_scale.py",
+             *(ROOT / "src/blood_anything").rglob("*.py")]
     hashes = {str(f.relative_to(ROOT)): file_hash(f) for f in files}
     dirty = not (ROOT / ".git").exists() or checked(["git", "status", "--porcelain", "--", *hashes], ROOT)
     return dict(revision=None if dirty else checked(["git", "rev-parse", "HEAD"], ROOT), sources_sha256=key(hashes))
 
 
-def benchmark(repo, root, runs, paired, reuse=None, sha256=None):
+def benchmark(repo, root, runs, paired, reuse=None, sha256=None, *, scale=False):
     checkout(repo.resolve(), root / "peer")
     env = {k: os.environ[k] for k in ("PATH", "BLOOD_STD_STORE", "BLOOD_CC", "BLOOD_TOOLCHAIN",
                                      "RUSTUP_TOOLCHAIN", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET") if k in os.environ}
-    env.update(HOME=str(root), TMPDIR=str(root), PYTHONPATH=str(ROOT / "src"),
+    env.update(HOME=str(root), TMPDIR=str(root), PYTHONPATH=str(ROOT / "src"), BLOOD_TOOLCHAIN="local",
                PYTHONPYCACHEPREFIX=str(root / "bytecode"),
                RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")))
     tools = {tool: checked([tool, "--version"], root, env=env).splitlines()[0]
              for tool in ("rustc", "blood", "clang")}
-    require(tools["blood"].startswith("blood 0.0.26 "), "expected Blood 0.0.26")
+    require(tools["blood"].startswith(f"blood {BLOOD_VERSION} "), f"expected Blood {BLOOD_VERSION}")
     build = build_peer(root, env, reuse, sha256)
     tools[PEER_NAME] = checked(["./rust2blood", "--version"], root, env=env)
-    require(tools[PEER_NAME].startswith("rust2blood 0.1.9 "), "unexpected peer version")
+    require(tools[PEER_NAME] == f"rust2blood {PEER_VERSION} (pure Blood v{PEER_TOOLCHAIN})",
+            "unexpected peer version")
     tools["python"] = platform.python_version()
     start = identity()
     report = dict(version=1, **start,
-                  peer=PEER, source=SOURCE, source_sha256=SHA256,
+                  peer=PEER, peer_declared_toolchain=PEER_TOOLCHAIN, source=SOURCE, source_sha256=SHA256,
                   blood_sha256=file_hash(shutil.which("blood")), versions=tools,
                   system=platform.system(), machine=platform.machine(), build=build)
     names = (PEER_NAME, OURS) if paired else (PEER_NAME,)
@@ -317,6 +363,13 @@ def benchmark(repo, root, runs, paired, reuse=None, sha256=None):
             report["shared_native_replay"] = dict(status="blocked", reason="incomplete or unchecked package")
         else:
             report["shared_native_replay"] = replay(root, env, packages)
+    if scale:
+        if __package__:
+            from .bench_scale import measure
+        else:
+            from bench_scale import measure
+        report["scale"] = measure(repo, root, env, runs)
+        require(identity() == start or reuse, "benchmark sources changed during scale trials")
     require(file_hash(root / "peer" / SOURCE) == SHA256, "input changed")
     for tool, folder in packages.items():
         for file, sha in report["translation"]["tools"][tool]["sha256"].items():
@@ -330,17 +383,20 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new result file")
     parser.add_argument("--runs", type=int, default=11, help="timed runs after two warmups")
     parser.add_argument("--paired", action="store_true", help="also run Blood Anything and shared native replay")
+    parser.add_argument("--scale", action="store_true", help="also time numeric fixtures and editor changes")
     parser.add_argument("--reuse-peer", type=Path, help="local diagnostics only, reuse a trusted binary")
     parser.add_argument("--reuse-sha256", help="required SHA-256 digest of --reuse-peer")
     args = parser.parse_args()
     if not 1 <= args.runs <= 200 or args.out.exists() or args.out.is_symlink():
         parser.error("use 1..200 runs and a fresh --out file")
+    if args.scale and not args.paired:
+        parser.error("--scale requires --paired")
     if bool(args.reuse_peer) != bool(args.reuse_sha256):
         parser.error("use --reuse-peer and --reuse-sha256 together for local diagnostics only")
     try:
         with tempfile.TemporaryDirectory(prefix="ba-rust-") as tmp:
             report = benchmark(args.checkout, Path(tmp).resolve(), args.runs, args.paired,
-                               args.reuse_peer, args.reuse_sha256)
+                               args.reuse_peer, args.reuse_sha256, scale=args.scale)
         save(args.out, report, new=True)
         print(json.dumps(report["translation"]["summary"], indent=2))
     except (Problem, OSError, subprocess.CalledProcessError) as exc:

@@ -18,14 +18,14 @@ class Trials(unittest.TestCase):
         host = dict(system="Darwin", machine="arm64")
         data = dict(revision=revision,
                     engine=dict(host, revision=revision, python="3.14.7"),
-                    application=dict(host, python="3.14.7"),
-                    rust=dict(host, revision=revision, versions=dict(python="3.14.7")))
+                    application=dict(host, python="3.14.7", compiler="blood 1.0.0"),
+                    rust=dict(host, revision=revision, versions=dict(python="3.14.7", blood="blood 1.0.0")))
         audit_trials.audit(data)
         application.assert_called_once()
         inline.assert_called_once()
         rust.assert_called_once()
         for section, name, value in (
-            ("engine", "machine", "x86_64"), ("application", "system", "Linux"),
+            ("application", "compiler", "blood 1.0.1"), ("engine", "machine", "x86_64"), ("application", "system", "Linux"),
             ("rust", "versions", dict(python="3.12.4")), ("rust", "revision", "2" * 40)):
             with self.subTest(section=section), self.assertRaises(Problem):
                 audit_trials.audit({**data, section: {**data[section], name: value}})
