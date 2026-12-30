@@ -14,7 +14,7 @@ import time
 from .blood_releases import BLOOD, DEFAULT, latest, url_for, version_key
 from .core import Problem, file_hash, key, open_seal, require, seal, within
 
-_INTERVAL = 24 * 60 * 60
+_INTERVAL = 60 * 60
 _RETRY = 60 * 60
 _PLATFORMS = {("darwin", "arm64"): "macos-arm64", ("linux", "x86_64"): "linux-x86_64",
               ("linux", "aarch64"): "linux-arm64", ("linux", "arm64"): "linux-arm64"}
@@ -158,7 +158,11 @@ def _prepare(root, release, wasm, current=None):
             require(_installed(root, version) == (exe, saved), "installed SDK changed during the Wasm check")
             seal(dest / "receipt.json", {**saved, "test": result})
         return
-    with tempfile.TemporaryDirectory(dir=root, prefix=".install-") as tmp:
+    # Prefer private system scratch when we can still publish with one
+    # rename. Managed workspaces sometimes restrict removing subdirectories.
+    scratch = Path(tempfile.gettempdir())
+    staging = scratch if scratch.stat().st_dev == root.stat().st_dev else root
+    with tempfile.TemporaryDirectory(dir=staging, prefix=".install-") as tmp:
         stage = Path(tmp) / "ready"
         stage.mkdir(mode=0o700)
         archive = _download(target, release, Path(tmp) / "compiler.tar.gz")
@@ -222,10 +226,11 @@ def _activate(root, state, updated, status, release=None):
     return result
 
 
-def _sync(root, state, follow=None, wasm=None):
+def _sync(root, state, follow=None, wasm=None, *, release=None):
     current = state["current"]
     installed = _installed(root, current) if current else None
-    release = latest(known=state["known"])
+    if release is None:
+        release = latest(known=state["known"])
     version = release["version"]
     require(not current or version_key(version) >= version_key(current), "refusing a compiler downgrade")
     wasm = state["wasm"] if wasm is None else wasm
@@ -331,6 +336,62 @@ def previous_compiler(current: Path) -> Path:
         return previous
 
 
+def watch(*, interval=900):
+    """Poll official releases while this process is open. Never unpin a selection."""
+    from .blood_releases import ReleaseFeed
+
+    require(type(interval) is int and 300 <= interval <= 86400,
+            "choose a release check interval of 300..86400 seconds")
+    require(not os.getenv("BA_TOOLCHAIN_OFFLINE"), "offline mode is enabled, skipping the release watch")
+    root = home()
+    initial = _state(root)
+    require(initial["current"] and initial["follow"],
+            "enable managed updates first with blood-anything toolchain sync --follow")
+    _installed(root, initial["current"])
+    feed = ReleaseFeed()
+    while True:
+        state = _state(root)
+        if not state["current"] or not state["follow"]:
+            yield dict(status="paused", version=state["current"], follow=False)
+            return
+        delay = interval
+        try:
+            # Network waits must not block a local pin or rollback.
+            release = feed.poll(known=state["known"])
+            if _state(root) != state:
+                continue
+            if release is None:
+                info = dict(status="unchanged", version=state["current"], follow=True)
+            else:
+                with _locked(root):
+                    if _state(root) != state:
+                        continue
+                    info = _sync(root, state, release=release)
+                info["status"] = "updated"
+        except (OSError, Problem, ValueError) as exc:
+            live = _state(root)
+            if live != state:
+                continue
+            delay = max(interval, _RETRY, getattr(exc, "retry_after", 0))
+            reason = str(exc).splitlines() or ["update failed"]
+            info = dict(status="deferred", version=state["current"], follow=True, reason=reason[0][:220])
+        yield dict(info, upstream="https://github.com/anomalyco/blood/releases",
+                   polled=int(time.time()), next_check_seconds=delay)
+        time.sleep(delay)
+
+
+def describe_event(info):
+    if info["status"] == "paused":
+        return "Release watch stopped. Automatic updates are paused."
+    if info["status"] == "updated":
+        message = describe(info)
+    elif info["status"] == "deferred":
+        message = f"Update deferred. Keeping Blood {info['version']}. {info['reason']}"
+    else:
+        message = f"Blood {info['version']} is current on anomalyco/blood."
+    return message + f" Next check in {info['next_check_seconds']}s. Ctrl-C stops this watch."
+
+
 def describe(info):
     version = info.get("version")
     lines = [f"Active  Blood {version}" if version else "No managed compiler. Use doctor to check PATH."]
@@ -343,7 +404,7 @@ def describe(info):
     if info.get("previous"):
         lines.append(f"Compare a trusted plan with Blood {info['previous']} using blood-anything verify --against previous.")
     if info["follow"]:
-        lines.append("Following official releases. Checks run on compiler use, at most once daily after success.")
+        lines.append("Following anomalyco/blood. Compiler use checks hourly. Use blood-anything toolchain watch for live checks.")
     elif version:
         lines.append("Pinned. Use blood-anything toolchain sync --follow to check for updates on compiler use.")
     else:

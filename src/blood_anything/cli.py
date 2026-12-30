@@ -53,8 +53,9 @@ def parser(machine=None):
     sub.add_parser("serve", help="translate a stream of JSON Lines requests without restarting",
                    description="One inline source request per line. Read docs/agents.md for the protocol.")
     a = command("toolchain", "check, install, follow or roll back official Blood releases")
-    a.add_argument("operation", choices=["status", "check", "sync", "pin", "rollback"], nargs="?", default="status")
-    a.add_argument("--follow", action="store_true", help="check for upgrades on compiler use after 24 hours")
+    a.add_argument("operation", choices=["status", "check", "sync", "watch", "pin", "rollback"], nargs="?", default="status")
+    a.add_argument("--interval", type=int, metavar="SECONDS", help="watch interval, 300..86400 (default 900)")
+    a.add_argument("--follow", action="store_true", help="check for upgrades on compiler use after an hour")
     a.add_argument("--wasm", action="store_true", help="also require WebAssembly compatibility before switching")
     a = command("export", "copy an audited binary or library into a new portable bundle")
     a.add_argument("draft", type=Path, help="complete, verified translation")
@@ -264,6 +265,7 @@ def _translate(a):
 def dispatch(a):
     if a.action == "toolchain":
         from .toolchains import describe, toolchain
+        require(a.interval is None, "--interval is only for toolchain watch")
         require(a.operation == "sync" or not (a.follow or a.wasm), "use --follow or --wasm with toolchain sync")
         info = toolchain(a.operation, follow=True if a.follow else None, wasm=True if a.wasm else None)
         return info, describe(info)
@@ -502,6 +504,20 @@ def main(argv=None):
         argv[0], argv[1] = argv[1], argv[0]
     args = parser(machine).parse_args(argv)
     try:
+        if args.action == "toolchain" and args.operation == "watch":
+            from .toolchains import watch, describe_event
+            require(not (args.follow or args.wasm), "use --follow or --wasm with toolchain sync")
+            try:
+                for event in watch(interval=args.interval if args.interval is not None else 900):
+                    _emit(args, event, describe_event(event))
+                    sys.stdout.flush()
+            except KeyboardInterrupt:
+                if not (args.json or args.agent):
+                    print("Stopped watching. Use toolchain status to see your selection.", file=sys.stderr)
+                return 130
+            except BrokenPipeError:
+                return 0
+            return 0
         if args.action == "serve":
             from .engine import serve
             return serve()

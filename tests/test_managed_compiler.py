@@ -376,6 +376,87 @@ class ManagedCompiler(unittest.TestCase):
         self.gate.assert_not_called()
         self.assertFalse((self.home / "active.json").exists())
 
+    def test_foreground_watch_installs_once_and_preserves_rollback(self):
+        initial = tools.toolchain("sync", follow=True, wasm=True)
+        self.release("1.6.0")
+        with patch("blood_anything.blood_releases.ReleaseFeed") as feed, \
+                patch.object(tools.time, "sleep") as sleep:
+            poll = feed.return_value.poll
+            poll.side_effect = [None, self.info(), None]
+            events = tools.watch(interval=300)
+            self.assertEqual(next(events)["status"], "unchanged")
+            self.assertEqual(self.download.call_count, 1)
+            update = next(events)
+            self.assertEqual((update["status"], update["previous"], update["version"]),
+                             ("updated", initial["version"], self.version))
+            self.assertEqual(update["test"]["targets"], ["native", "wasm"])
+            self.assertEqual(next(events)["status"], "unchanged")
+            self.assertEqual(poll.call_args.kwargs["known"], self.info())
+            self.assertEqual(self.fetch.call_count, 1)
+            self.assertEqual(self.download.call_count, 2)
+            self.assertEqual(tools.toolchain("rollback")["version"], initial["version"])
+            self.assertEqual(next(events)["status"], "paused")
+            self.assertRaises(StopIteration, next, events)
+            self.assertEqual(poll.call_count, 3)
+            sleep.assert_called_with(300)
+
+    def test_pin_during_poll_prevents_activation(self):
+        tools.toolchain("sync", follow=True)
+        self.release("1.6.0")
+
+        def during_poll(*, known):
+            tools.toolchain("pin")
+            return self.info()
+
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll", side_effect=during_poll):
+            self.assertEqual(list(tools.watch()), [dict(status="paused", version="1.5.9", follow=False)])
+            self.assertEqual(self.download.call_count, 1)
+
+    def test_watch_never_bypasses_offline_or_paused_state(self):
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll") as poll:
+            with self.assertRaisesRegex(Problem, "follow"):
+                next(tools.watch())
+            tools.toolchain("sync", follow=True)
+            with patch.dict(os.environ, BA_TOOLCHAIN_OFFLINE="1"), self.assertRaisesRegex(Problem, "offline"):
+                next(tools.watch())
+            for interval in (True, 0, 299, 86401):
+                with self.assertRaisesRegex(Problem, "interval"):
+                    next(tools.watch(interval=interval))
+            tools.toolchain("pin")
+            with self.assertRaisesRegex(Problem, "follow"):
+                next(tools.watch())
+            poll.assert_not_called()
+
+    def test_watch_defers_rate_limited_and_incompatible_updates(self):
+        tools.toolchain("sync", follow=True)
+        before = (self.home / "active.json").read_bytes()
+        self.release("1.6.0")
+        error = Problem("rate limited")
+        error.retry_after = 5400
+        with patch("blood_anything.blood_releases.ReleaseFeed.poll",
+                   side_effect=[error, self.info(), self.info()]), patch.object(tools.time, "sleep") as sleep:
+            events = tools.watch()
+            first = next(events)
+            self.assertEqual((first["status"], first["next_check_seconds"]), ("deferred", 5400))
+            self.gate.side_effect = Problem("compatibility check failed")
+            self.assertEqual(next(events)["status"], "deferred")
+            sleep.assert_called_once_with(5400)
+            self.assertEqual((self.home / "active.json").read_bytes(), before)
+            self.gate.side_effect = self.check
+            self.assertEqual(next(events)["status"], "updated")
+            sleep.assert_called_with(3600)
+
+    def test_follow_checks_once_per_hour_of_compiler_use(self):
+        with patch.object(tools.time, "time", return_value=100):
+            tools.toolchain("sync", follow=True)
+        with patch.object(tools.time, "time", return_value=3699):
+            tools.selected()
+            self.assertEqual(self.fetch.call_count, 1)
+        with patch.object(tools.time, "time", return_value=3700):
+            tools.selected()
+            tools.selected()
+            self.assertEqual(self.fetch.call_count, 2)
+
     def test_hash_checked_cache_is_reused_and_preserved(self):
         dest = self.root / f"blood-{self.version}-linux-x86_64.tar.gz"
         dest.write_bytes(self.archive.read_bytes())

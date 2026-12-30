@@ -155,5 +155,90 @@ class Releases(unittest.TestCase):
             self.assertTrue(build.return_value.open.side_effect.closed)
 
 
+class Feed(unittest.TestCase):
+    def setUp(self):
+        self.feed = releases.ReleaseFeed()
+        self.opener = self.enterContext(patch.object(releases, "build_opener")).return_value.open
+        self.doc, self.sums = metadata("3.4.5")
+        self.known = discover(self.doc, self.sums)
+
+    @staticmethod
+    def reply(data, tag=None):
+        result = MagicMock(status=200, headers={"ETag": tag})
+        result.__enter__.return_value = result
+        result.read.return_value = data if isinstance(data, bytes) else json.dumps(data).encode()
+        return result
+
+    def test_recheck_without_credentials_on_assets_or_duplicate_reads(self):
+        unchanged = HTTPError(releases._LATEST, 304, "", {}, None)
+        self.opener.side_effect = [self.reply(self.doc, 'W/"v1"'), self.reply(self.sums),
+                                   unchanged, self.reply(self.doc, '"v2"')]
+        with patch.dict("os.environ", {"BA_RELEASE_TOKEN": "private"}):
+            for _ in range(3):
+                self.assertIsNone(self.feed.poll(known=self.known))
+        requests = [c.args[0] for c in self.opener.call_args_list]
+        self.assertEqual([r.get_header("If-none-match") for r in requests], [None, None, 'W/"v1"', 'W/"v1"'])
+        self.assertEqual([r.full_url for r in requests],
+                         [releases._LATEST, self.doc["assets"][-1]["browser_download_url"],
+                          releases._LATEST, releases._LATEST])
+        self.assertIsNone(requests[1].get_header("Authorization"))
+        self.assertTrue(unchanged.closed)
+
+    def test_changed_pin_and_first_request_cannot_accept_304(self):
+        def unchanged():
+            return HTTPError(releases._LATEST, 304, "", {}, None)
+
+        self.opener.side_effect = [unchanged(), self.reply(self.doc, '"v1"'), self.reply(self.sums), unchanged()]
+        with self.assertRaises(Problem):
+            self.feed.poll(known=self.known)
+        result = self.feed.poll(known=None)
+        self.assertEqual(result, self.known)
+        result["sha256"]["macos-arm64"] = "9" * 64
+        with self.assertRaises(Problem):
+            self.feed.poll(known=result)
+        self.assertIsNone(self.opener.call_args.args[0].get_header("If-none-match"))
+
+    def test_changed_200_rechecks_assets_and_new_manifest_before_caching(self):
+        doc, sums = metadata("3.4.6")
+        damaged, _ = metadata("3.4.5")
+        damaged["assets"][0]["digest"] = "sha256:" + "9" * 64
+        self.opener.side_effect = [self.reply(self.doc, '"v1"'), self.reply(self.sums),
+                                   self.reply(damaged, '"bad"'), self.reply(doc, '"bad"'), self.reply(b"bad"),
+                                   self.reply(doc, '"v2"'), self.reply(sums)]
+        self.assertIsNone(self.feed.poll(known=self.known))
+        for _ in range(2):
+            with self.assertRaises(Problem):
+                self.feed.poll(known=self.known)
+        self.assertEqual(self.feed.poll(known=self.known)["version"], "3.4.6")
+        self.assertEqual(self.opener.call_count, 7)
+        self.assertEqual(self.opener.call_args_list[-2].args[0].get_header("If-none-match"), '"v1"')
+
+    def test_invalid_etag_is_never_echoed(self):
+        self.opener.side_effect = [self.reply(self.doc, '"bad"\\r\\nX: value'), self.reply(self.sums),
+                                   self.reply(self.doc)]
+        for _ in range(2):
+            self.assertIsNone(self.feed.poll(known=self.known))
+        self.assertIsNone(self.opener.call_args.args[0].get_header("If-none-match"))
+
+    @patch.object(releases.time, "time", return_value=1000)
+    def test_retry_delays_are_bounded_and_sanitized(self, _):
+        for status, headers, expected in (
+                (429, {"Retry-After": "90"}, 90),
+                (503, {"Retry-After": "Thu, 01 Jan 1970 00:18:20 GMT"}, 100),
+                (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "3010"}, 2010),
+                (429, {"Retry-After": "10", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1050"}, 50),
+                (404, {"Retry-After": "90"}, None),
+                (403, {"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "1010"}, None),
+                (503, {"Retry-After": "9" * 5000}, None),
+                (429, {"Retry-After": "1.2"}, None)):
+            with self.subTest(status=status, expected=expected):
+                self.opener.side_effect = HTTPError("https://example.invalid/?private", status, "private", headers, None)
+                with self.assertRaises(Problem) as caught:
+                    self.feed.poll(known=self.known)
+                self.assertEqual(getattr(caught.exception, "retry_after", None), expected)
+                self.assertNotIn("private", str(caught.exception))
+                self.assertTrue(self.opener.side_effect.closed)
+
+
 if __name__ == "__main__":
     unittest.main()

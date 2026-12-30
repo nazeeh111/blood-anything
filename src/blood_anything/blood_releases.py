@@ -2,36 +2,21 @@
 from __future__ import annotations
 
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from pathlib import Path
 import os
 import re
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .core import Problem, digest, parse, require
+from .core import Problem, digest, key, parse, require
 
-# Official compiler archives by platform. Published experiments keep their pins.
-BLOOD = {
-    "0.0.27": {
-        "macos-arm64": "cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a",
-        "linux-x86_64": "cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a",
-        "linux-arm64": "ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8",
-    },
-    "0.0.26": {
-        "macos-arm64": "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028",
-        "linux-x86_64": "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6",
-        "linux-arm64": "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870",
-    },
-    "0.0.25": {
-        "macos-arm64": "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
-        "linux-x86_64": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
-        "linux-arm64": "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249",
-    },
-}
-DEFAULT = "0.0.27"
 _API = "https://api.github.com/repos/anomalyco/blood/releases"
 _RELEASES = "https://github.com/anomalyco/blood/releases"
+_LATEST = _API + "/latest"
 _SUMS = "SHA256SUMS.txt"
 _LIMIT = 64 * 1024
 _NUMBER = r"(?:0|[1-9][0-9]{0,8})"
@@ -43,6 +28,17 @@ def version_key(version: str) -> tuple[int, int, int]:
             "expected a stable Blood version with three numeric components")
     major, minor, patch = version.split(".")
     return int(major), int(minor), int(patch)
+
+
+# Published experiments keep their pins. Upgrades add a verified release
+# to the registry only after a reference replay on both targets.
+REGISTRY = Path(__file__).with_name("releases.json")
+BLOOD = parse(REGISTRY.read_bytes(), "bundled Blood release pins")
+DEFAULT = max(BLOOD, key=version_key)
+for _hashes in BLOOD.values():
+    require(set(_hashes) == {"linux-arm64", "linux-x86_64", "macos-arm64"}
+            and all(re.fullmatch("[0-9a-f]{64}", value) for value in _hashes.values()),
+            "invalid compiler archive pins")
 
 
 def url_for(version: str, platform: str) -> str:
@@ -59,28 +55,65 @@ class _Redirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _read(url, limit):
+def _retry_after(status, headers):
+    """Use explicit server advice, never an unbounded delay or content from the body."""
+    fields = {k.lower(): v for k, v in (headers or {}).items()}
+    exhausted = fields.get("x-ratelimit-remaining") == "0"
+    if status not in (403, 429, 503) and not exhausted:
+        return None
+    now = int(time.time())
+    delay = fields.get("retry-after", "")
+    reset = fields.get("x-ratelimit-reset", "")
+    waits = []
+    if re.fullmatch("[0-9]{1,5}", delay):
+        waits.append(int(delay))
+    elif 0 < len(delay) <= 64:
+        try:
+            until = parsedate_to_datetime(delay)
+            if until.tzinfo is not None:
+                waits.append(int(until.timestamp()) - now)
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    if exhausted and re.fullmatch("[0-9]{1,10}", reset):
+        waits.append(int(reset) - now)
+    return max((wait for wait in waits if 0 < wait <= 86400), default=None)
+
+
+def _request(url, limit, etag=None):
     headers = {"User-Agent": "blood-anything/release-check"}
-    if url.startswith(_API):
+    if url == _LATEST:
         headers["Accept"] = "application/vnd.github+json"
     try:
         request = Request(url, headers=headers)
-        # Hosted runners share anonymous API quotas. Use only the explicitly
-        # supplied read token on the API request, never on asset redirects.
-        if url == _API + "/latest" and (token := os.getenv("BA_RELEASE_TOKEN")):
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
+        if url == _LATEST:
+            if token := os.getenv("BA_RELEASE_TOKEN"):
+                request.add_unredirected_header("Authorization", f"Bearer {token}")
+            if etag:
+                request.add_unredirected_header("If-None-Match", etag)
         with build_opener(_Redirect()).open(request, timeout=20) as response:
+            if response.status == 304 and etag:
+                return None, etag
             require(response.status == 200, "unexpected HTTP status for Blood release")
             data = response.read(limit + 1)
-    except (OSError, HTTPException, ValueError) as exc:
-        # A GitHub redirect can contain a short-lived access token.
-        reason = "network or TLS error"
-        if isinstance(exc, HTTPError):
-            exc.close()
-            reason = f"HTTP {exc.code}"
-        raise Problem(f"cannot check Blood releases ({reason}). Retry later or use the pinned version.") from None
+            tag = response.headers.get("ETag") if url == _LATEST else None
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 304 and etag:
+            return None, etag
+        failure = Problem(f"cannot check Blood releases (HTTP {exc.code}). Retry later or use the pinned version.")
+        if delay := _retry_after(exc.code, exc.headers):
+            failure.retry_after = delay
+        raise failure from None
+    except (OSError, HTTPException, ValueError):
+        # Never forward signed download URLs, server bodies or credentials.
+        raise Problem("cannot check Blood releases (network or TLS error). Retry later or use the pinned version.") from None
     require(0 < len(data) <= limit, "empty or oversized Blood release metadata")
-    return data
+    valid = isinstance(tag, str) and re.fullmatch(r'(?:W/)?"[!#-~]{1,256}"', tag)
+    return data, tag if valid else None
+
+
+def _read(url, limit):
+    return _request(url, limit)[0]
 
 
 def _asset(asset, tag, name):
@@ -108,7 +141,14 @@ def _checksums(data):
 
 def latest(*, known=None):
     """Return verified metadata. Pass the last accepted record to prevent downgrades."""
-    release = parse(_read(_API + "/latest", 1024 * 1024), "Blood release metadata")
+    return _verify(_read(_LATEST, 1024 * 1024), known)[0]
+
+
+def _verify(raw, known, cached=None):
+    try:
+        release = parse(raw, "Blood release metadata")
+    except Problem:
+        raise Problem("invalid Blood release metadata") from None
     require(isinstance(release, dict) and release.get("draft") is False and release.get("prerelease") is False
             and release.get("immutable") is True, "expected a published immutable Blood release")
     ident, tag, published = release.get("id"), release.get("tag_name"), release.get("published_at")
@@ -133,7 +173,9 @@ def latest(*, known=None):
     manifest = by_name[_SUMS]
     checksum = _asset(manifest, tag, _SUMS)
     require(manifest["size"] <= _LIMIT, "oversized Blood checksum manifest")
-    data = _read(manifest["browser_download_url"], manifest["size"])
+    data = cached if cached is not None and digest(cached) == checksum else None
+    if data is None:
+        data = _read(manifest["browser_download_url"], manifest["size"])
     require(len(data) == manifest["size"] and digest(data) == checksum, "Blood checksum manifest mismatch")
     listed = _checksums(data)
     require(_SUMS not in listed, "self-referential Blood checksum manifest")
@@ -153,4 +195,24 @@ def latest(*, known=None):
                   published_at=published, checksums_sha256=checksum)
     if known is not None and version == previous:
         require(all(known.get(k) == v for k, v in result.items()), "previously accepted Blood release changed")
-    return result
+    return result, data
+
+
+class ReleaseFeed:
+    """Keep one verified response in memory for an opt-in foreground watcher."""
+
+    def __init__(self):
+        self._pin = self._etag = self._manifest = None
+
+    def poll(self, *, known):
+        """Return a verified candidate, or None when the accepted release is current."""
+        require(known is None or isinstance(known, dict), "invalid prior Blood release")
+        fingerprint = key(known) if known is not None else None
+        matches = fingerprint is not None and self._pin == fingerprint
+        raw, etag = _request(_LATEST, 1024 * 1024, self._etag if matches else None)
+        if raw is None:
+            require(matches and self._etag, "unexpected unchanged Blood release")
+            return None
+        result, manifest = _verify(raw, known, self._manifest if matches else None)
+        self._pin, self._etag, self._manifest = key(result), etag, manifest
+        return None if self._pin == fingerprint else result
