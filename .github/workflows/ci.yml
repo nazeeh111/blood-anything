@@ -2,6 +2,11 @@ name: Migration checks
 on:
   push:
   pull_request:
+  workflow_call:
+    inputs:
+      macos:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       measurements:
@@ -13,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: migration-${{ github.ref }}
+  group: migration-${{ inputs.macos && 'macos' || 'linux' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -22,7 +27,14 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        # Keep both historical measurement hosts. Regular platform runs
+        # share all steps but have independent queues and status checks.
+        os: >-
+          ${{ fromJSON(
+            inputs.measurements && '["ubuntu-24.04","macos-26"]' ||
+            inputs.macos && '["macos-15"]' ||
+            '["ubuntu-24.04"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -31,6 +43,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Confirm Apple Silicon
+        if: runner.os == 'macOS'
+        run: test "$(uname -m)" = arm64
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"

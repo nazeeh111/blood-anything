@@ -7,7 +7,8 @@
 <p align="center"><strong>Find the hot path. Translate it to Blood. Keep it if it wins.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on main"></a>
+  <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on Linux x64"></a>
+  <a href="https://github.com/nazeeh111/blood-anything/actions/workflows/macos.yml"><img src="https://github.com/nazeeh111/blood-anything/actions/workflows/macos.yml/badge.svg?branch=main&amp;event=push" alt="Migration checks on macOS arm64"></a>
   <a href="docs/install.md"><img src="docs/assets/compiler.svg" alt="Tested with Blood 0.0.28"></a>
   <a href="evidence/upstream.tap"><img src="docs/assets/pixelmatch.svg" alt="Pixelmatch upstream suite, 26 of 26 on native and Wasm"></a>
   <a href="LICENSE"><img src="docs/assets/license.svg" alt="MIT license"></a>

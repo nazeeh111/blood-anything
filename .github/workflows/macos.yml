@@ -1,0 +1,14 @@
+name: macOS arm64
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  migration:
+    uses: ./.github/workflows/ci.yml
+    with:
+      macos: true

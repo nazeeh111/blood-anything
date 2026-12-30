@@ -24,7 +24,9 @@ blood-anything --help
 ## Download tested packages
 
 Open [Migration checks](https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml)
-and choose a successful push to `main`. In **Artifacts**, select `blood-anything-`
+and choose a successful Linux build on `main`. Check [macOS arm64](https://github.com/nazeeh111/blood-anything/actions/workflows/macos.yml)
+for the **same commit**. Each host runs the full suite and builds the packages
+independently. In the Linux run's **Artifacts**, select `blood-anything-`
 followed by that commit's full revision. GitHub requires sign-in for Actions downloads.
 Unpack the artifact into a fresh directory. It contains the wheel, Python source package,
 npm tarball, source ZIP, offline demo and `SHA256SUMS`.
@@ -207,7 +209,7 @@ A missing artifact or changed input makes the comparison stale. A passing
 comparison means both builds matched the original on those samples only.
 A later ordinary verification checks just its selected compiler.
 
-On pushes, [CI](../.github/workflows/ci.yml) checks the official release alongside
+On pushes, [Linux](../.github/workflows/ci.yml) and [macOS](../.github/workflows/macos.yml) check the official release alongside
 the pinned compiler. When they differ, it also replays binary line counting
 and Unicode edit distance with both binaries. A [mixed Python and JavaScript
 draft](../scripts/check_migration.py) exercises build reuse, missing artifacts
