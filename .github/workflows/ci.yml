@@ -75,6 +75,7 @@ jobs:
               cp -R "examples/$example" "$trial"
               ./bin/blood-anything verify --plan "$trial/blood-anything.json" --against "$BLOOD_BIN/blood"
             done
+            python3 scripts/check_migration.py --against "$BLOOD_BIN/blood"
           fi
           ./bin/blood-anything toolchain pin
           ./bin/blood-anything toolchain rollback
