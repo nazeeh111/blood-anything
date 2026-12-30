@@ -10,6 +10,7 @@
 | Generate and test a small arithmetic port | `blood-anything lift math.py score --min 1 --max 20` |
 | Freeze the current original | `blood-anything record` |
 | Replay both implementations | `blood-anything verify` |
+| Check a [managed upgrade](install.md#compare-your-application-after-an-upgrade) | `blood-anything verify draft --against previous` |
 | Challenge two compilers | `blood-anything verify --against /opt/blood-old/blood --compiler /opt/blood-new/blood` |
 | Measure complete calls and processes | `blood-anything bench --pairs 11` |
 | Recheck saved files and calculations | `blood-anything audit` |

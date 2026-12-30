@@ -141,9 +141,37 @@ installed versions under `~/.local/share/blood-anything/toolchains`. Set
 Point `BA_TOOLCHAIN_CACHE` at an absolute directory with previously downloaded official archives to reuse them read-only. A new archive is removed as soon as it has been unpacked. Sync reuses a
 previously verified SDK when the release and platform match.
 
+### Compare your application after an upgrade
+
+After a managed compiler upgrade, replay a trusted draft with both releases.
+The command runs your original code and generated adapters. Start with a
+reviewed draft and preserve your existing target and sample settings.
+
+```sh
+blood-anything verify draft --against previous --agent
+blood-anything status draft
+```
+
+`previous` selects the prior verified SDK recorded by the upgrade. This
+command does not fetch a compiler or change the active release. On a first
+installation there is no prior managed version. Pass an explicit path such
+as `--against /opt/blood-old/blood` instead. For a plan, use
+`verify --plan blood-anything.json --against previous`.
+
+Each compiler builds the same edited package once, even for a directory
+with several callers. Each caller keeps its own `compilers.json` next to its
+verification evidence. Status checks both builds without running code.
+A missing artifact or changed input makes the comparison stale. A passing
+comparison means both builds matched the original on those samples only.
+A later ordinary verification checks just its selected compiler.
+
 On pushes, [CI](../.github/workflows/ci.yml) checks the official release alongside
 the pinned compiler. When they differ, it also replays binary line counting
-and Unicode edit distance with both binaries. The stable pin advances with
+and Unicode edit distance with both binaries. A [mixed Python and JavaScript
+draft](../scripts/check_migration.py) exercises build reuse, missing artifacts
+and a deliberate mismatch. To repeat the latter check from the repo, run
+`python3 scripts/check_migration.py --against /opt/blood-old/blood`.
+The stable pin advances with
 a reviewed [compiler replay](evidence.md#automatic-translation-of-upstream-functions).
 Check the [0.0.27 upgrade notes](https://github.com/anomalyco/blood/releases/download/v0.0.27/UPGRADE.md)
 before porting existing Blood code. Use separate stores for different versions.

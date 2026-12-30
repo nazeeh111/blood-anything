@@ -61,6 +61,17 @@ replays an unchanged control and temporary edits. Only repeatable differences
 count as `detected`. A survivor may need a better test or be equivalent. Build
 failures, timeouts and traps are inconclusive. Use `--json` for each outcome.
 
+## After a Blood upgrade
+
+Run `blood-anything toolchain status --agent` first. When `previous` is set,
+`blood-anything verify PORT --against previous --agent` replays the whole
+draft with both SDKs, without a network check. Use only trusted code.
+The `compilers` list is ordered from prior to current. Count each input once.
+A `reference-failed` result means the older compiler failed to establish a
+baseline. A `changed` result requires investigation. Inspect the reduced
+failure and rerun the same comparison after repair. For a successful draft,
+`status PORT --agent` checks the saved evidence for both builds offline.
+
 ## Resume after a change
 
 Run `blood-anything status draft --agent`. If you edited Blood, review the diff

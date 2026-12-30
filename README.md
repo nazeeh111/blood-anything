@@ -44,7 +44,7 @@ blood-anything doctor
 
 From a checkout, use `./bin/blood-anything`. Translation works without a compiler. For verification and acceleration, [install Blood and Clang](docs/install.md#compile-ports).
 
-To follow new compiler releases, run [`blood-anything toolchain sync --follow`](docs/install.md#follow-official-blood-releases). Each update has to pass a compatibility replay before it becomes active.
+To follow new compiler releases, run [`blood-anything toolchain sync --follow`](docs/install.md#follow-official-blood-releases). Each update has to pass a compatibility replay before it becomes active. After an upgrade, [compare your own draft on both compilers](docs/install.md#compare-your-application-after-an-upgrade) with `blood-anything verify draft --against previous`.
 
 ## Bring your coding agent
 

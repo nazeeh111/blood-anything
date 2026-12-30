@@ -40,8 +40,9 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
   with your permissions. Keep private examples local. For manual ports, consult
   the compiler’s bundled `share/skill/SKILL.md` when available.
 - To diagnose compiler drift, use `toolchain status --agent`, then `doctor`.
-  Check a trusted plan with `verify --plan FILE --against /path/to/older/blood`.
-  Keep the version and target with the result. Never infer application
+  For a trusted draft after a managed upgrade use `verify PORT --against previous --agent`.
+  For an explicit binary use `verify --plan FILE --against /path/to/older/blood`.
+  Keep both compiler versions and targets with the result. Never infer application
   compatibility from the installer's smoke test.
 - On the first `blood-anything verify PORT --agent` choose `--target both` if
   native and Wasm are needed. For a real input pass `--cases FILE`, one JSON
