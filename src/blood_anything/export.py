@@ -238,7 +238,8 @@ def describe_export(report):
         files = "checked.h or native.py (python3 -B)" if report["target"] == "native" else "bridge.mjs"
         lines.append(f"Use the library through {files}.")
         if "npm" in report:
-            lines.append(f"npm package {report['npm']}. Nothing was published. Review LICENSE first.")
+            note = " Nothing was published. Review LICENSE first." if report["status"] == "exported" else ""
+            lines.append(f"npm package {report['npm']}.{note}")
     else:
         command = ([str(folder / "app")] if report["target"] == "native" else
                    ["node", "--disable-warning=ExperimentalWarning", str(folder / "wasi.mjs")])

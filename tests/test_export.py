@@ -248,7 +248,13 @@ class Export(unittest.TestCase):
         self.assertIn("@scope/port-fee@1.2.3", described)
         self.assertIn("Nothing was published", described)
         shutil.rmtree(self.project)
-        self.assertEqual(audit_export(self.out, sha256=report["manifest_sha256"]), {**report, "status": "intact"})
+        audited = audit_export(self.out, sha256=report["manifest_sha256"])
+        self.assertEqual(audited, {**report, "status": "intact"})
+        # An audited copy may already be published, so its description cannot say otherwise.
+        described = describe_export(audited)
+        self.assertIn("npm package @scope/port-fee@1.2.3", described)
+        self.assertNotIn("published", described)
+        self.assertNotIn("Review LICENSE", described)
 
     @unittest.skipUnless(shutil.which("node"), "requires Node")
     def test_npm_package_consumer(self):
