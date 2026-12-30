@@ -1,0 +1,91 @@
+{
+  "runs": [
+    {
+      "build": {
+        "artifacts": {
+          "app": "01e3521e15bb263709677fa2a932258c27c705dc7a092b804c8699011a58de0b",
+          "app.wasm": "c72b74439987c2a7ebe511d4e1cf78769bd35acd34f2c78e821bc4dc1282ec79",
+          "wasi.mjs": "b82122059fe83d9e09423af4fe8f629f702a67909da98124ffff6685f227fbb0"
+        },
+        "compiler": {
+          "sha256": "46658db85fb6f459f9c483be2286b0ebd7692dee026e1f2144df73248adda9cc",
+          "version": "blood 0.0.27 (#fcb6d629, store vintage #b6a0044a)"
+        },
+        "diagnostics": [],
+        "entry": "main",
+        "machine": "arm64",
+        "native": {
+          "file": "app",
+          "sha256": "01e3521e15bb263709677fa2a932258c27c705dc7a092b804c8699011a58de0b"
+        },
+        "os": "darwin",
+        "sources": {
+          "main.blood": "64545d98a5ee941233971dc6ffcdd4a76107b3cbbab788d408105d6e2484df9f",
+          "package.blood": "f023112f7f64f2797b1ebf3eaef985da5958e0c268c8310b94d8cc8553a438d6"
+        },
+        "version": 1,
+        "wasm": {
+          "file": "app.wasm",
+          "sha256": "c72b74439987c2a7ebe511d4e1cf78769bd35acd34f2c78e821bc4dc1282ec79"
+        }
+      },
+      "cases": 5,
+      "compiler": {
+        "sha256": "46658db85fb6f459f9c483be2286b0ebd7692dee026e1f2144df73248adda9cc",
+        "version": "blood 0.0.27 (#fcb6d629, store vintage #b6a0044a)"
+      },
+      "directory": ".blood-anything/builds/port-319a8e0q",
+      "recording": "1e8d15e53ad212e5b940b65eea4b9538cf5162bbce948595dde42dabd97f86b0",
+      "status": "sampled",
+      "targets": [
+        "native",
+        "wasm"
+      ],
+      "trace": "f81a14f09e6c7bd282c57d24fa564243b5831ba2f6d54afdc7aa2462b0c5172b"
+    },
+    {
+      "build": {
+        "artifacts": {
+          "app": "01e3521e15bb263709677fa2a932258c27c705dc7a092b804c8699011a58de0b",
+          "app.wasm": "c72b74439987c2a7ebe511d4e1cf78769bd35acd34f2c78e821bc4dc1282ec79",
+          "wasi.mjs": "b82122059fe83d9e09423af4fe8f629f702a67909da98124ffff6685f227fbb0"
+        },
+        "compiler": {
+          "sha256": "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef",
+          "version": "blood 0.0.28 (#43475fb3, store vintage #b6a0044a)"
+        },
+        "diagnostics": [],
+        "entry": "main",
+        "machine": "arm64",
+        "native": {
+          "file": "app",
+          "sha256": "01e3521e15bb263709677fa2a932258c27c705dc7a092b804c8699011a58de0b"
+        },
+        "os": "darwin",
+        "sources": {
+          "main.blood": "64545d98a5ee941233971dc6ffcdd4a76107b3cbbab788d408105d6e2484df9f",
+          "package.blood": "f023112f7f64f2797b1ebf3eaef985da5958e0c268c8310b94d8cc8553a438d6"
+        },
+        "version": 1,
+        "wasm": {
+          "file": "app.wasm",
+          "sha256": "c72b74439987c2a7ebe511d4e1cf78769bd35acd34f2c78e821bc4dc1282ec79"
+        }
+      },
+      "cases": 5,
+      "compiler": {
+        "sha256": "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef",
+        "version": "blood 0.0.28 (#43475fb3, store vintage #b6a0044a)"
+      },
+      "directory": ".blood-anything/builds/port-0ahu176y",
+      "recording": "1e8d15e53ad212e5b940b65eea4b9538cf5162bbce948595dde42dabd97f86b0",
+      "status": "sampled",
+      "targets": [
+        "native",
+        "wasm"
+      ],
+      "trace": "f81a14f09e6c7bd282c57d24fa564243b5831ba2f6d54afdc7aa2462b0c5172b"
+    }
+  ],
+  "status": "sampled"
+}

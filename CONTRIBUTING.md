@@ -26,3 +26,25 @@ conversion. Prefer the existing executable protocol to a new dependency.
 For a performance claim, include size, repeat count, per-pair samples, environment, uncertainty
 and the result through the caller. Keep failed attempts and unprofitable ports in the analysis.
 [Release rehearsal](scripts/release.py) must pass before distributing new artifacts.
+
+## Refresh the repository's compiler pin
+
+The [release feed](docs/install.md#follow-the-release-feed-while-idle) updates the
+local SDK. The repository keeps a separate, reproducible pin. Run the following
+on the reference host (currently macOS arm64) with the prior pinned SDK active,
+Node, Clang and a Wasm linker. Review the upstream release and its upgrade notes.
+
+```sh
+./bin/blood-anything toolchain sync --follow --wasm
+python3 scripts/promote_blood.py
+python3 scripts/promote_blood.py --apply
+python3 scripts/audit.py
+python3 scripts/check_docs.py
+```
+
+The [promotion check](scripts/promote_blood.py) requires the previous executable
+to match the last recorded image. It replays the same application with both
+compilers in separate stores and checks the original responses. The default
+is a dry run. `--apply` prepares the registry, compiler badge, README label
+and replay evidence locally. Review the changes and the two-host CI results.
+Historical benchmark pins stay fixed.

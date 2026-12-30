@@ -66,20 +66,19 @@ reviewed plans before discarding local state.
 
 ## Compile ports
 
-The installer defaults to Blood 0.0.27. The [application benchmarks](benchmarks.md)
-were recorded on Blood 0.0.26.
+The installer uses the newest version in the [verified release registry](../src/blood_anything/releases.json).
+The [application benchmarks](benchmarks.md) identify the exact release tested.
 The [native challenge](comparison.md) and [earlier timing studies](evidence.md)
 use [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 We tested the CLI on Apple silicon with Python 3.14.7, Node 24.14.0, Apple Clang 21
 and wasm-ld 23.1.6. The upstream compiler is pre-alpha and the exported ABI may
 change. Windows is outside the tested process model.
 
-- Use the official [compiler release](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
+- Use an official [compiler release](https://github.com/anomalyco/blood/releases)
   and keep its sibling std-store. Check the archive's SHA-256. Read the bundled
   share/skill/SKILL.md for guidance tied to that compiler.
 - Native builds need Clang and a system linker. On macOS, install the Xcode command-line tools.
-  Consult the [matching upstream instructions](https://github.com/anomalyco/blood/tree/v0.0.27)
-  for supported host architectures and runtime requirements.
+  Consult the README in the matching SDK for host architectures and runtime requirements.
 - For Wasm, use a Clang build with a wasm32 backend and set BLOOD_WASM_LD to wasm-ld.
   The [WASI SDK 35 release](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-35)
   supplies the linker used here. Keep its bin directory out of the native PATH to avoid
@@ -113,8 +112,9 @@ the latest release once and keeps the current follow preference. The managed
 installer requires Python with `tarfile.data_filter`, `curl` and a supported
 Linux or macOS host. It leaves system executables and project code untouched.
 
-With `--follow` the first normal CLI compiler operation after 24 hours checks
-for a newer published release. There is no background process. Translating
+With `--follow` the first normal CLI compiler operation after an hour checks
+[GitHub’s release endpoint](https://api.github.com/repos/anomalyco/blood/releases/latest)
+for a newer stable, immutable release. There is no background process. Translating
 without `--check` or `--verify`, previewing, status and audit stay offline.
 Use `BA_TOOLCHAIN_OFFLINE=1` to skip automatic checks. An explicit compiler
 path takes precedence. Reproducible CI can still use the pinned installer below.
@@ -140,6 +140,33 @@ installed versions under `~/.local/share/blood-anything/toolchains`. Set
 `BA_TOOLCHAIN_HOME` to a trusted absolute directory for an isolated install.
 Point `BA_TOOLCHAIN_CACHE` at an absolute directory with previously downloaded official archives to reuse them read-only. A new archive is removed as soon as it has been unpacked. Sync reuses a
 previously verified SDK when the release and platform match.
+
+### Follow the release feed while idle
+
+After enabling `--follow`, leave this command open to check for releases
+even when you are not compiling.
+
+```sh
+blood-anything toolchain watch
+```
+
+The watcher checks immediately, then every 15 minutes. Set `--interval 300`
+for five-minute checks. It sends outbound HTTPS requests to the official
+repository and uses GitHub's conditional requests when available. It opens no
+inbound port, uploads no project files and never executes upstream branch tips.
+Each candidate goes through the same archive and compiler checks as `sync`.
+
+Ctrl-C stops the foreground process. The usual on-use checks continue.
+Use `blood-anything toolchain pin` to stop both. A pin or rollback made
+during a release check takes precedence. A watch notices a changed selection
+at the next poll. `BA_TOOLCHAIN_OFFLINE=1` prevents watching.
+
+For scripts use `toolchain watch --agent` to receive one JSON line per
+check. Read `status`, `active_version` and `next_check_seconds`.
+`updated` reports the previous release and the passed probes.
+`unchanged` reports that the official release matches the selection.
+`deferred` leaves the prior selection in place and backs off for at least
+one hour, respecting longer server delays. `paused` ends the stream.
 
 ### Compare your application after an upgrade
 
@@ -173,12 +200,12 @@ and a deliberate mismatch. To repeat the latter check from the repo, run
 `python3 scripts/check_migration.py --against /opt/blood-old/blood`.
 The stable pin advances with
 a reviewed [compiler replay](evidence.md#automatic-translation-of-upstream-functions).
-Check the [0.0.27 upgrade notes](https://github.com/anomalyco/blood/releases/download/v0.0.27/UPGRADE.md)
-before porting existing Blood code. Use separate stores for different versions.
+Read the release's upgrade notes before porting existing Blood code.
+Use separate stores for different versions.
 
 ### Optional project-local compiler download
 
-The [installer](../scripts/toolchain.py) contains the pinned archive digests. It downloads
+The [installer](../scripts/toolchain.py) reads the release registry. It downloads
 two public release assets with curl, verifies both before extraction and declines to
 overwrite a previous installation. Use Python 3.12+ for this script. Review it first.
 

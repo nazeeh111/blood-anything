@@ -36,10 +36,9 @@ at [68a60f4](https://github.com/nazeeh111/blood-anything/tree/68a60f4e8eab95f2e4
 | Ryu | `div5`, `div10`, `div100` | 384 |
 
 Use Python 3.14, Node 24, Rust and the [Blood toolchain](install.md#compile-ports).
-The three upstream replay commands below expect 0.0.27 by default. For the
+The three upstream replays default to the [current release pin](../src/blood_anything/releases.json). For the
 original 0.0.25 runs, put that release on PATH and add `--blood-version 0.0.25`
-to each command. The [0.0.26](../evidence/compilers-0.0.26.json) and
-[0.0.27](../evidence/compilers-0.0.27.json) compiler replays connect the new
+to each command. The [compiler replays](../evidence/) connect each later
 reference to the original. All versions must match the same sources, generated
 code, call counts and response digests.
 
@@ -358,7 +357,7 @@ also ran under extreme contention, with a one-minute load average above 500 at l
 
 ```sh
 python3 scripts/abi.py
-blood-anything verify --plan examples/cli/blood-anything.json --against /path/to/blood-0.0.26/blood
+blood-anything verify --plan examples/cli/blood-anything.json --against previous
 ```
 
 The [ABI test](../scripts/abi.py) compiles C, C++20, Rust and Go and runs Python, JS and TS
@@ -366,14 +365,16 @@ against generated files. It exercises byte slices, i32, u32, i64, u64, f64 and B
 including a deliberate trap followed by a legitimate zero. JS and TS are exercised on both
 backends. TypeScript uses Node type stripping. Static type checking is separate.
 
-With Blood 0.0.27 on PATH, pass the older executable to `--against`. The
+After a managed upgrade, `previous` selects the prior verified SDK.
+For other installations pass the older executable to `--against`. The
 [first replay](../evidence/compilers.json) compared 0.0.24 to 0.0.25.
 The [second replay](../evidence/compilers-0.0.26.json) compared 0.0.25 to
 0.0.26. The [third](../evidence/compilers-0.0.27.json) compared 0.0.26 to
-0.0.27. Each used separate stores. All four compilers produced the same five
+0.0.27. The [fourth](../evidence/compilers-0.0.28.json) compared 0.0.27 to
+0.0.28. Each used separate stores. All five compilers produced the same five
 observed line counts on native and WASI, including binary input and an
 unterminated line. `python3 scripts/audit.py` recomputes the expected responses
-and checks all three reports. This covers one program and five inputs.
+and checks the full chain. This covers one program and five inputs.
 
 The recorded native callers ran with Apple Clang 21, Go 1.26.12 and a Rust 1.95.0-dev
 host compiler at 96d65bc22 from [Anza platform-tools v1.59](https://github.com/anza-xyz/platform-tools/releases/tag/v1.59).
