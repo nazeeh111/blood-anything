@@ -64,6 +64,8 @@ jobs:
           python3 scripts/audit_trials.py
           python3 scripts/check_docs.py
           node scripts/check_demo.mjs
+      - name: Compare linked Rust edits with full translation
+        run: python3 scripts/bench_engine.py --linked-rust --pairs 11
       - name: Install a pinned compiler and linker in runner scratch
         run: |
           # Ordinary checks and the upstream replays share the installer's pin.

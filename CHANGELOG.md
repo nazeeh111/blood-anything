@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- Reuse unchanged Rust helpers and callers across body edits in the persistent worker.
+  Compare complete replies with [two linked-module benchmarks](docs/benchmarks.md#editing-linked-rust-functions).
+
 - Preview real source files, directories and Cargo workspaces without writing a draft or running user code.
 - Check explicitly selected internal JS and TS functions and translate named arrow helpers in supported Node commands.
 

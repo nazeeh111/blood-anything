@@ -132,7 +132,7 @@ def summarize(rows):
 
 
 def identity():
-    files = [Path(__file__).resolve(), CLI, *(ROOT / "src/blood_anything").rglob("*.py")]
+    files = [Path(__file__).resolve(), ROOT / "scripts/bench_scale.py", CLI, *(ROOT / "src/blood_anything").rglob("*.py")]
     fingerprint = {str(p.relative_to(ROOT)): file_hash(p) for p in files}
     head = None
     if (ROOT / ".git").exists():
@@ -159,15 +159,46 @@ def benchmark(pairs):
                 summary=summarize(rows), raw=rows)
 
 
+def linked_rust(pairs):
+    """Send full Rust modules and compare the same handlers with and without reuse."""
+    if __package__:
+        from .bench_scale import measure_edits
+    else:
+        from bench_scale import measure_edits
+
+    require(1 <= pairs <= 200, "choose 1..200 pairs")
+    start = identity()
+    callers = "".join(f"pub fn price_{i}(n:i64)->i64{{rate(n)+{i}}}\n" for i in range(179))
+    helpers = "".join(f"fn extra_{i}(n:i64)->i64{{n+{i}}}\n" for i in range(179))
+    body = "".join(f"    amount += extra_{i}(n);\n" for i in range(179))
+
+    def documents(shape):
+        for i in range(pairs + 1):
+            if shape == "shared_helper":
+                yield f"fn rate(n:i64)->i64{{n+{i}}}\n" + callers
+            else:
+                yield (helpers + "pub fn total(n:i64)->i64{\n"
+                       f"    let mut amount:i64={i};\n" + body + "    amount\n}\n")
+
+    cases = {shape: measure_edits(documents(shape), 180) for shape in ("shared_helper", "all_dependencies")}
+    require(identity() == start, "translation sources changed during timing")
+    return dict(method="paired-linked-rust-v1", **start, pairs=pairs, functions=180,
+                system=platform.system(), machine=platform.machine(), python=platform.python_version(),
+                scope="In-process JSON handlers, no exact repeats. Initial document excluded.",
+                confidence="Median full/reuse per edit, 95% sign interval if available.", cases=cases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="write JSON to a new file instead of stdout")
     parser.add_argument("--pairs", type=int, default=11)
+    parser.add_argument("--linked-rust", action="store_true",
+                        help="compare in-process edits of a shared helper and a caller of every helper")
     args = parser.parse_args()
     try:
         if args.out:
             require(not args.out.exists() and not args.out.is_symlink(), "choose a new output file")
-        report = benchmark(args.pairs)
+        report = linked_rust(args.pairs) if args.linked_rust else benchmark(args.pairs)
         if args.out:
             save(args.out, report, new=True)
         else:

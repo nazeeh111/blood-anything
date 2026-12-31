@@ -81,6 +81,26 @@ Transport, compilation and runtime are excluded. Reuse is limited to
 [eligible modules](agents.md#persistent-translator). This fixture consists
 of independent functions and is favorable to reuse.
 
+### Editing linked Rust functions
+
+```sh
+python3 scripts/bench_engine.py --linked-rust --pairs 11
+python3 scripts/check_migration.py edited_helpers
+```
+
+The first command measures two 180-function modules. One edit changes a
+helper called by 179 functions. The other changes a function that calls 179
+helpers. Each pair alternates the order of a full translation and an incremental
+translation. Both handlers receive the complete source and an empty cache
+of exact replies. The initial document is recorded separately. The run fails
+if a reply differs byte for byte or an edit leaves the generated code unchanged.
+
+See `cases` for each set of raw pairs, CPU times and elapsed times. A
+`summary.ratio` above one favors reuse. These are synthetic translation
+measurements. The second command takes a separate edited package from the
+live worker, compares it to a clean translation and replays it against Rust
+on native and WebAssembly targets.
+
 ## Blood Anything vs rust2blood
 
 Both translators emitted and compiled all **223 operations** across

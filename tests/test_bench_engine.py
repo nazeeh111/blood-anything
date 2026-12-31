@@ -55,6 +55,16 @@ class EngineBenchmark(unittest.TestCase):
                 with self.assertRaisesRegex(bench.Problem, message):
                     bench.pair(".", 1)
 
+    def test_shared_helper_and_full_dependency_edits(self):
+        report = bench.linked_rust(2)
+        self.assertEqual(set(report["cases"]), {"shared_helper", "all_dependencies"})
+        for timings in report["cases"].values():
+            self.assertEqual(len(timings["pairs"]), 2)
+            rows = [timings["initial"], *timings["pairs"]]
+            self.assertEqual(len({r["source_sha256"] for r in rows}), 3)
+            self.assertEqual(len({r["generated_sha256"] for r in rows}), 3)
+            self.assertIsNone(timings["summary"]["interval"])
+
     def test_source_change_invalidates_timings(self):
         with patch.object(bench, "identity", side_effect=[{}, {"revision": "changed"}]), \
                 patch.object(bench, "pair", return_value={}), self.assertRaisesRegex(bench.Problem, "changed"):

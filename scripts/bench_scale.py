@@ -187,14 +187,22 @@ def in_process(path, root, env, runs):
 
 
 def edits(raw, runs):
+    def documents(source):
+        yield source
+        for i in range(1, runs + 1):
+            pos = (i * 37) % len(LARGE)
+            before, after = f"let x = a + {pos};", f"let x = a + {pos + 1000 + i};"
+            require(source.count(before) == 1, "expected one edit point")
+            source = source.replace(before, after)
+            yield source
+
+    return measure_edits(documents(raw), len(LARGE))
+
+
+def measure_edits(documents, count):
     """Interleave worker handlers on unique full documents. Never use the exact result cache."""
     cache, rows = ModuleEdits(), []
-    for i in range(runs + 1):
-        pos = (i * 37) % len(LARGE)
-        before, after = f"let x = a + {pos};", f"let x = a + {pos + 1000 + i};"
-        require(raw.count(before) == 1, "expected one edit point")
-        new = raw.replace(before, after) if i else raw
-        raw = new
+    for i, new in enumerate(documents):
         frame = wire(dict(id=i, source=new, language="rust"))
         row = dict(source_sha256=digest(new.encode()))
         replies = []
@@ -206,11 +214,12 @@ def edits(raw, runs):
             replies.append(reply)
         require(replies[0] == replies[1], "incremental reply differs from full lowering")
         result = parse(replies[0])
-        require(result["ok"] and result["result"]["emitted"] == len(LARGE)
+        require(result["ok"] and result["result"]["emitted"] == count
                 and not result["result"]["partial"]
                 and result["result"]["files"][0]["sha256"] == row["source_sha256"], "missing edit")
         row["generated_sha256"] = digest(result["result"]["code"]["port.blood"].encode())
         rows.append(row)
+    require(len({row["generated_sha256"] for row in rows}) == len(rows), "an edit did not change the output")
     return dict(pairs=rows[1:], initial=rows[0], summary=summary(rows[1:], "full_ns", "reuse_ns"),
                 cpu=summary(rows[1:], "full_cpu_ns", "reuse_cpu_ns"))
 
