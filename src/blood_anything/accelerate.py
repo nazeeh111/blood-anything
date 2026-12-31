@@ -309,6 +309,9 @@ def _confirm(session, data, record, candidates):
     require(record["calls"] == [c for _, _, c in candidates]
             and record["guard"] == [digest(s) for s, _, _ in candidates], "the launcher inputs have changed")
     calls = {key(v): count for (_, v), count in zip(session.sizes(), record["calls"], strict=True)}
+    field = "input_sha256" if record["version"] == 2 else "input"
+    require(all(field in b for b in record["benchmark"]["results"]["native"]["buckets"]),
+            "unexpected benchmark input format")
     _check_timings(session, data, record["benchmark"], threshold, candidates[0][1], calls)
 
 
@@ -323,7 +326,7 @@ def audit_acceleration(path):
     record = open_seal(path)
     base = _generated(root)
     command = _profile_input(base, record["stdin"])
-    require(record["version"] == 1 and record["command"] == command, "changed workload")
+    require(record["version"] in (1, 2) and record["command"] == command, "changed workload")
     manifest = root / record["workloads"] if record["workloads"] else None
     tasks, files = read_workloads(root, manifest, command, record["stdin"])
     translation = _check_draft(base.work / "draft")
@@ -366,7 +369,14 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
         # runs, hash a padded preflight receipt at least as big as the final
         # record. Never treat that receipt as a measured decision.
         decision = Path(stage) / path.name
-        seal(decision, {"status": "timing", "evidence": key(data)})
+        record = dict(version=2, command=tasks[0].command, stdin=tasks[0].stdin,
+                      workloads=os.path.relpath(workloads, root) if workloads else None,
+                      kind=session.port["kind"], samples=translation["verified_samples"],
+                      evidence=key(data), draft_evidence=key(tested),
+                      boundary=boundary,
+                      calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
+                      threshold=threshold)
+        seal(decision, dict(record, status="timing"))
         budget = 16384 + (pairs * 2400 + 8192) * len(tasks)
         with decision.open("ab") as stream:
             stream.write(b" " * budget)
@@ -381,23 +391,22 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
             runner = [str(temp)] if session.protocol == "argv" else [str(temp), *task.command[2:]]
             stats = measure([size], {"native": (runner, {}, witness)}, session.execute,
                             expected, pairs=pairs, threshold=threshold)
-            buckets.extend(stats["results"]["native"]["buckets"])
+            # The sealed verification already contains each exact input.
+            # Hashing an additional copy on every launch penalizes large stdin.
+            bucket, = stats["results"]["native"]["buckets"]
+            bucket["input_sha256"] = key(bucket.pop("input"))
+            buckets.append(bucket)
         stats["results"]["native"] = dict(buckets=buckets, first_winning_intervals=crossovers(buckets))
-        record = dict(version=1, command=tasks[0].command, stdin=tasks[0].stdin,
-                      workloads=os.path.relpath(workloads, root) if workloads else None,
-                      kind=session.port["kind"], samples=translation["verified_samples"],
-                      evidence=key(data), draft_evidence=key(tested),
-                      boundary=boundary,
-                      calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
-                      threshold=threshold, benchmark=stats)
+        record["benchmark"] = stats
         _confirm(session, data, record, candidates)
         require(session.audit() == data and draft.audit() == tested and
                 [file_hash(p) for p in executables] == record["guard"], "evidence changed during timing")
         require(file_hash(decision) == receipt, "trial receipt changed while timing")
-        seal(path, record, new=True)
-        require(path.stat().st_size <= decision.stat().st_size, "timing report exceeded the measured size")
+        checked = Path(stage) / "checked.json"
+        seal(checked, record, new=True)
+        require(checked.stat().st_size <= decision.stat().st_size, "timing report exceeded the measured size")
+        os.link(checked, path)
         summary = _summarize(root, path, session.latest, record, tasks)
-        summary.update(_coverage(translation, data))
         for row, temp in zip(summary.get("workloads", [summary]), executables, strict=True):
             if row["launcher"]:
                 # Use the exact executable we timed. Never replace an earlier integration.

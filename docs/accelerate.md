@@ -125,8 +125,10 @@ regression inventory, decision digest, interpreter identity and selected startup
 settings. The digest is part of the executable name. Keep that name intact.
 While timing, the launcher hashes a padded preflight record at least as large
 as the eventual decision file. This charges the candidate for that check
-before timing data is available. A stale or unmeasured input
-exits 125. Run the original command to roll back. A new verification can
+before timing data is available. Each timing entry references an input by
+its SHA-256 digest. Auditing compares that digest with the recorded input,
+so the decision file stays small even for large stdin workloads.
+A stale or unmeasured input exits 125. Run the original command to roll back. A new verification can
 invalidate old launchers. Keep the local `.blood-anything` directory private.
 It contains arguments, input bytes, captured function values, recordings and paths.
 

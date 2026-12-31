@@ -83,16 +83,19 @@ def audit_timings(bench, sizes, answers, names, threshold, check_receipt):
     count = None
     for name, item in bench["results"].items():
         buckets = item["buckets"]
-        require(key(sizes) == key([(b["label"], b["input"]) for b in buckets]),
-                "benchmark sizes differ")
-        for bucket in buckets:
-            expected = answers[key(bucket["input"])]
+        require(len(sizes) == len(buckets), "benchmark sizes differ")
+        for (label, value), bucket in zip(sizes, buckets, strict=True):
+            require(("input" in bucket) != ("input_sha256" in bucket), "ambiguous benchmark input")
+            identity = key(value)
+            recorded = key(bucket["input"]) if "input" in bucket else bucket["input_sha256"]
+            require(bucket["label"] == label and recorded == identity, "benchmark sizes differ")
+            expected = answers[identity]
             require(bucket["observed"] == expected, "bucket oracle changed")
             pairs = bucket["raw"]
             if count is None:
                 count = len(pairs)
             require(1 <= len(pairs) == count <= 200, "invalid paired sample count")
-            check_receipt(name, bucket["diagnostic"]["candidate"], bucket["input"])
+            check_receipt(name, bucket["diagnostic"]["candidate"], value)
             for i, pair in enumerate(pairs):
                 require(pair["first"] == ("candidate" if i % 2 else "original"),
                         "unexpected pair order")
@@ -103,7 +106,7 @@ def audit_timings(bench, sizes, answers, names, threshold, check_receipt):
                         type(m[field]) is int and m[field] >= 0 for field in
                         ("cpu_ns", "max_rss_bytes", "encode_ns", "decode_ns", "input_bytes", "output_bytes")),
                         "invalid sample metrics")
-                check_receipt(name, pair["candidate"], bucket["input"])
+                check_receipt(name, pair["candidate"], value)
             for field, value in summary(pairs, threshold).items():
                 require(bucket[field] == value, "benchmark summary differs from raw pairs")
         require(item["first_winning_intervals"] == crossovers(buckets), "crossover changed")

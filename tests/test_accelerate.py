@@ -178,6 +178,48 @@ class Acceleration(unittest.TestCase):
         self.assertFalse(Path("unexpected").exists())
         self.assertEqual((session.work / "profile.json").read_bytes(), profile)
 
+    def test_large_stdin_trial_remains_auditable(self):
+        from unittest.mock import patch
+        from blood_anything.accelerate import audit_acceleration
+        from blood_anything.core import blood_sources, file_hash
+
+        def targets(root, config, *, shared=None, **kwargs):
+            if shared:
+                out, abi = shared
+            else:
+                out = root / "mock-build"
+                out.mkdir()
+                app = out / "app"
+                app.write_text("#!/bin/sh\necho 123\n")
+                app.chmod(0o700)
+                abi = dict(compiler={"version": "mock"}, sources=blood_sources(root / config["dir"]),
+                           artifacts={"app": file_hash(app)})
+                save(out / "abi.json", abi)
+            return {"native": ([str(out / "app")], {}, None)}, out, abi
+
+        path = Path("large.txt")
+        path.write_bytes(b"x" * 65536)
+        with patch("blood_anything.session.targets", targets):
+            result = accelerate(self.cmd, stdin=path.name, plain=True, pairs=1)
+        self.assertEqual(result["status"], "kept")
+        self.assertEqual(result["original"]["input_bytes"], path.stat().st_size)
+        receipt = Path(result["benchmark"])
+        self.assertLess(receipt.stat().st_size, path.stat().st_size)
+        self.assertEqual(audit_acceleration(receipt), result)
+        record = open_seal(receipt)
+        bucket, = record["benchmark"]["results"]["native"]["buckets"]
+        self.assertNotIn("input", bucket)
+        fingerprint = bucket["input_sha256"]
+        bucket["input_sha256"] = "0" * 64
+        seal(receipt, record)
+        with self.assertRaisesRegex(Problem, "benchmark sizes differ"):
+            audit_acceleration(receipt)
+        bucket["input_sha256"] = fingerprint
+        seal(receipt, record)
+        path.write_bytes(b"y" * 65536)
+        with self.assertRaises(Problem):
+            audit_acceleration(receipt)
+
     def test_unchanged_output_required_for_every_real_timing(self):
         self.guard(target=["/bin/cat"])
         session = Session(self.root, {"version": 1, "original": ["/bin/cat"], "cases": [""]})

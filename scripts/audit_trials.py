@@ -159,8 +159,8 @@ def application(data, *, local=False):
         answer = f"{n*k}"
         require(data["outputs"][label] == dict(length=n, calls=k, output=answer,
                 status="prepared" if row["decision"] == "migrate" else "kept"), "wrong application result")
-        expected[key(row["input"])] = key(dict(exit=0, stdout=base64.b64encode((answer + "\n").encode()).decode(),
-                                               stderr="", files={}))
+        expected[key([str(n), str(k)])] = key(dict(exit=0, stdout=base64.b64encode((answer + "\n").encode()).decode(),
+                                                  stderr="", files={}))
 
     def receipt(_target, metrics, value):
         bridge = metrics["bridge"]
