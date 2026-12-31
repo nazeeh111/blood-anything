@@ -39,6 +39,53 @@ def inline(data):
     require(data["summary"] == engine.summarize(rows), "inline summary changed")
 
 
+def linked(data, *, replay=False):
+    """Check every measured edit, including the untimed initial input."""
+    from blood_anything.snippet import snippet
+
+    count = data["pairs"]
+    require(data["method"] == "paired-linked-rust-v1" and data["functions"] == 180
+            and type(count) is int and 1 <= count <= 200 and data["cases"].keys() == engine.LINKED.keys(),
+            "unexpected Rust edit inventory")
+    if replay:
+        require(all(data[k] == v for k, v in engine.identity().items()),
+                "rerun on the measured translation sources")
+    lines = ["| Rust edit | Full | Reuse | Paired speedup |", "| --- | ---: | ---: | ---: |"]
+    for shape, label in engine.LINKED.items():
+        case = data["cases"][shape]
+        rows = case["pairs"]
+        require(len(rows) == count, "missing Rust edit pair")
+        generated = set()
+        for row, source in zip([case["initial"], *rows], engine.linked_documents(shape, count), strict=True):
+            require(row["source_sha256"] == digest(source.encode()), "different Rust edit input")
+            output = row["generated_sha256"]
+            require(re.fullmatch("[0-9a-f]{64}", output) and output not in generated,
+                    "stale Rust edit output")
+            generated.add(output)
+            for k in ("full_ns", "reuse_ns", "full_cpu_ns", "reuse_cpu_ns"):
+                require(type(row[k]) is int and row[k] > 0, "invalid Rust edit time")
+            if replay:
+                draft = snippet(source, "rust")
+                require(draft["emitted"] == 180 and not draft["partial"]
+                        and digest(draft["code"]["port.blood"].encode()) == output,
+                        "fresh Rust translation differs from the measured output")
+        elapsed = scale.summary(rows, "full_ns", "reuse_ns")
+        require(elapsed == case["summary"] and case["cpu"] == scale.summary(rows, "full_cpu_ns", "reuse_cpu_ns"),
+                "Rust edit statistics changed")
+        bounds = elapsed["interval"]
+        span = f" [{bounds[0]:.2f}, {bounds[1]:.2f}]" if bounds else ""
+        lines.append(f"| {label} | {elapsed['full_ns']/1e6:.2f} ms | {elapsed['reuse_ns']/1e6:.2f} ms "
+                     f"| {elapsed['ratio']:.2f}×{span} |")
+    return "\n".join(lines)
+
+
+def published_edits():
+    record = load(ROOT / "evidence/linked-rust.json")
+    require(key(record) == "2f8b24b90afd3a7c18a56df4e9d029b17535c330d28a39f3972c400622661f36",
+            "published Rust edit record changed")
+    return linked(record["raw"])
+
+
 def cold(stage, expected, local=False):
     tools = (rust.PEER_NAME, rust.OURS)
     require(local or len(stage["pairs"]) == 11, "expected eleven cold pairs")
@@ -186,10 +233,22 @@ def audit(host):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--record", type=Path, help="validate new results from a clean workflow run")
-    parser.add_argument("file", nargs="?", type=Path, default=ROOT / "evidence/trials.json")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record", type=Path, help="validate new results from a clean workflow run")
+    mode.add_argument("--linked", type=Path, help="replay and audit a fresh --linked-rust measurement")
+    parser.add_argument("file", nargs="?", type=Path)
     args = parser.parse_args()
-    if args.record:
+    if args.file and (args.linked or args.record):
+        parser.error("choose one input to audit")
+    if args.linked:
+        data = load(args.linked)
+        table = linked(data, replay=True)
+        print("### Rust translation in the persistent worker\n")
+        print(table)
+        print(f"\n{data['pairs']} pairs per fixture. Every output matched fresh translation. "
+              "Medians exclude the initial document. Brackets give 95% sign intervals when available. "
+              "These timings exclude compilation and application runtime.")
+    elif args.record:
         data = {k: load(args.record / f"{k}.json") for k in ("application", "rust", "engine")}
         data.update(revision=os.environ["GITHUB_SHA"], run=int(os.environ["GITHUB_RUN_ID"]))
         require(data["rust"]["peer"] == rust.PEER and "scale" in data["rust"], "outdated benchmark protocol")
@@ -199,12 +258,14 @@ def main():
         for i in range(0, len(encoded), 3600):
             print(f"::notice title=Trials {i//3600+1} {key(data)}::{encoded[i:i+3600]}")
     else:
-        hosts = load(args.file)["hosts"]
+        hosts = load(args.file or ROOT / "evidence/trials.json")["hosts"]
         require({item["engine"]["system"] for item in hosts} == {"Linux", "Darwin"} and len(hosts) == 2
                 and len({item["revision"] for item in hosts}) == 1, "expected two hosts at the same revision")
         for host in hosts:
             audit(host)
         print("Verified raw translation times, Rust observations and application decisions on both hosts")
+        if not args.file:
+            print(published_edits())
 
 
 if __name__ == "__main__":

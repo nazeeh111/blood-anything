@@ -1,0 +1,254 @@
+{
+  "job": 164099310880,
+  "run": 52998742304,
+  "raw": {
+    "method": "paired-linked-rust-v1",
+    "revision": "1e715ff13a3b6f2092eaaead604f61dba6b030bf",
+    "sources_sha256": "bc2dd8d0dd853b6060a4f3a2892b9f150734329660257b6efa4aa96c1db5037c",
+    "pairs": 11,
+    "functions": 180,
+    "system": "Linux",
+    "machine": "x86_64",
+    "python": "3.14.10",
+    "scope": "In-process JSON handlers, no exact repeats. Initial document excluded.",
+    "confidence": "Median full/reuse per edit, 95% sign interval if available.",
+    "cases": {
+      "shared_helper": {
+        "pairs": [
+          {
+            "source_sha256": "acd6c04b48638613041c96e94b563eeae1bd69adba6d8469fb931d68ce0e0d53",
+            "reuse_ns": 1014758,
+            "reuse_cpu_ns": 1017451,
+            "full_ns": 24843176,
+            "full_cpu_ns": 24847058,
+            "generated_sha256": "69709a29330c625050a4e1d5be8bba917e6800e1008cbccfb6ffe6c05e02224b"
+          },
+          {
+            "source_sha256": "f116c8451e36c3be4629f4953d80393f83a712e6d233736626242a50c0c89967",
+            "full_ns": 24056014,
+            "full_cpu_ns": 24060379,
+            "reuse_ns": 1049931,
+            "reuse_cpu_ns": 1052112,
+            "generated_sha256": "ebe231080f1a1ddfcab36443ee658f85dcd59da164be96df9d7edf298ed6ff4d"
+          },
+          {
+            "source_sha256": "0923ff600d771c334a66134b5dee09bf25ca00226ea8b31f3697507dda8f0bf8",
+            "reuse_ns": 910274,
+            "reuse_cpu_ns": 912496,
+            "full_ns": 23680420,
+            "full_cpu_ns": 23683740,
+            "generated_sha256": "e1a7124da7f31185093711b3af15718a8e9283ae659043d9b316a71b2ffa7d74"
+          },
+          {
+            "source_sha256": "ba6937e68b54f97c78376b9ea17e24587157397ca45e46adde95dc021cd13398",
+            "full_ns": 23644095,
+            "full_cpu_ns": 23649400,
+            "reuse_ns": 1059705,
+            "reuse_cpu_ns": 1061997,
+            "generated_sha256": "8bff5affd95c0980dfd59b9dcf8548f62fa3cca705be5be2b6b0048f2c05eca8"
+          },
+          {
+            "source_sha256": "e1be3db4fb494780e634cbdaf2d9a7549e122516dbcfbc3e5b553a71d89a91f7",
+            "reuse_ns": 930324,
+            "reuse_cpu_ns": 932736,
+            "full_ns": 23867355,
+            "full_cpu_ns": 23871309,
+            "generated_sha256": "0af08c1cfb39d08853b56f864f705450e1793ec696ab0de15652c6b3a338c520"
+          },
+          {
+            "source_sha256": "57299ac5f068c2fa61f2a329a2bb0744315b381d09f711100c7d1bfdf3bd52e5",
+            "full_ns": 23804322,
+            "full_cpu_ns": 23808996,
+            "reuse_ns": 1068298,
+            "reuse_cpu_ns": 1070550,
+            "generated_sha256": "1bedf85e93d3525af03f769ae03a2661f6f65f38eae2323ba774c5846873cd67"
+          },
+          {
+            "source_sha256": "714736fcaa53c77beb79921dc0c63bdc465ea65ca0a50535baf012ea8a8cf89d",
+            "reuse_ns": 911546,
+            "reuse_cpu_ns": 914017,
+            "full_ns": 23696283,
+            "full_cpu_ns": 23701046,
+            "generated_sha256": "f5ffe60bc9cf4773c09aaaa7656c905b596010621dfcb4b2204e65dba019504c"
+          },
+          {
+            "source_sha256": "bdda087b520df8e87fc610c8361874cbd63534710563f8fef97bdfb15bf01ef8",
+            "full_ns": 23560462,
+            "full_cpu_ns": 23565775,
+            "reuse_ns": 1049941,
+            "reuse_cpu_ns": 1052453,
+            "generated_sha256": "508d7a880c5d8fea69619ac9611b12e509431c038864708c089fda8f204614ac"
+          },
+          {
+            "source_sha256": "faabe44b1119e41f03020f5540cf560eada8f3465c36e61fe1daf8c53411b837",
+            "reuse_ns": 902954,
+            "reuse_cpu_ns": 905605,
+            "full_ns": 23826636,
+            "full_cpu_ns": 23830749,
+            "generated_sha256": "388278cb6c99530de9d97c73916115aad92b5c20dd62414dbd694403eb84b225"
+          },
+          {
+            "source_sha256": "83e1fb203418d2a4608597f6ac24879e3460b6714a541370ff4e9e0d42cabf07",
+            "full_ns": 23589315,
+            "full_cpu_ns": 23593677,
+            "reuse_ns": 1037302,
+            "reuse_cpu_ns": 1039794,
+            "generated_sha256": "a021ff8372b36254a3eded93e15bc5a9661787aebf86d28baae2cbb14b05a3b2"
+          },
+          {
+            "source_sha256": "f32b2761966c60606a2840323631da8e35072f606a106c9f3dc6c67e696b53d0",
+            "reuse_ns": 896123,
+            "reuse_cpu_ns": 899065,
+            "full_ns": 23767458,
+            "full_cpu_ns": 23773153,
+            "generated_sha256": "39209611601bcc86895bd09e7767d587b02b7d95141721b183ce3a660d83750c"
+          }
+        ],
+        "initial": {
+          "source_sha256": "a69f93960580928ca1a84ebf071d399d6ffbf979fd33725ca044281fe0651697",
+          "full_ns": 47106383,
+          "full_cpu_ns": 47113504,
+          "reuse_ns": 31652883,
+          "reuse_cpu_ns": 31657391,
+          "generated_sha256": "117fff822650acd80021cd48fd3742cdacfd1a86935d20d5e1546475c57acaff"
+        },
+        "summary": {
+          "full_ns": 23767458,
+          "reuse_ns": 1014758,
+          "ratio": 24.481872525272035,
+          "interval": [
+            22.31195946041587,
+            26.387430588933654
+          ]
+        },
+        "cpu": {
+          "full_cpu_ns": 23773153,
+          "reuse_cpu_ns": 1017451,
+          "ratio": 24.42088906492794,
+          "interval": [
+            22.268801135973078,
+            26.31472772345559
+          ]
+        }
+      },
+      "all_dependencies": {
+        "pairs": [
+          {
+            "source_sha256": "6ab73cd3b0d9ebd2c6f9334313bc81110c75bedf82846768e20152f0cab42779",
+            "reuse_ns": 14842639,
+            "reuse_cpu_ns": 14847449,
+            "full_ns": 30799051,
+            "full_cpu_ns": 30803424,
+            "generated_sha256": "145ba6495ed9c85bce2bfc919237da67910ecd7721420bec142d1c4924d6867d"
+          },
+          {
+            "source_sha256": "460556a87b6982bd43cf2be43e48d90a11300adc8ce6305b9ac3dbffb85991d3",
+            "full_ns": 30866110,
+            "full_cpu_ns": 30871063,
+            "reuse_ns": 14913372,
+            "reuse_cpu_ns": 14916792,
+            "generated_sha256": "b6e3a1878004467cd0ed49db2920c12d68fe4bb40d54588623005b0371c4cd3e"
+          },
+          {
+            "source_sha256": "96a58d691c213d80203d9561710763606e8792ae0098cf29894555f2b879a6fa",
+            "reuse_ns": 14813175,
+            "reuse_cpu_ns": 14817364,
+            "full_ns": 31058534,
+            "full_cpu_ns": 31062839,
+            "generated_sha256": "1ad949f622a0ab01ffd352064f97bc0807da9cf1db5b2d04f1e07b01476607b6"
+          },
+          {
+            "source_sha256": "ee5c625b9f283a5e653300864b54959fd1a2e10fad2c6770012d42b15f4617d6",
+            "full_ns": 30898999,
+            "full_cpu_ns": 30904123,
+            "reuse_ns": 14775479,
+            "reuse_cpu_ns": 14779217,
+            "generated_sha256": "0ea79fae7ebb7faec0ebefeccdaa5c13a54a951833d54c5df6cc5edc2127a950"
+          },
+          {
+            "source_sha256": "293490d2fefcb99626b423482d73afb6abfc86aea18b3ecb67ac1f110a7d1c32",
+            "reuse_ns": 14690254,
+            "reuse_cpu_ns": 14694511,
+            "full_ns": 31067679,
+            "full_cpu_ns": 31072072,
+            "generated_sha256": "7b3ba366c15e5d47a00c0c8f860c4326d04e33e6bf2f2f14d7ab8506bb30faad"
+          },
+          {
+            "source_sha256": "f08dbc591998c32744dfa704060baa5b5a34a22154462cc21cf58690f9fe0282",
+            "full_ns": 33774846,
+            "full_cpu_ns": 33780674,
+            "reuse_ns": 14789310,
+            "reuse_cpu_ns": 14792877,
+            "generated_sha256": "c1c510ca871986c88c0bb5cdc65c9684bee9f0c5b94464c7ec5bd07acfdad5e9"
+          },
+          {
+            "source_sha256": "21adcb1f2193847b6cba8929813ebf417d8e37c60966d35bfeed3d200ee814dd",
+            "reuse_ns": 14717394,
+            "reuse_cpu_ns": 14721652,
+            "full_ns": 30414414,
+            "full_cpu_ns": 30418922,
+            "generated_sha256": "aa8111e90e5e501625821dde1083de63b8e94f7440c0f23b1f70f30c9bdf6409"
+          },
+          {
+            "source_sha256": "05706de6a8aaf9e8577314940500fcfe3ce8666e98f4aa8fb430a368c1c8a184",
+            "full_ns": 30476015,
+            "full_cpu_ns": 30481345,
+            "reuse_ns": 14739065,
+            "reuse_cpu_ns": 14742312,
+            "generated_sha256": "fd3d00858119d01cb3c4ffbc2ada5015d689c10a56d38b8ff3b5873694036bd8"
+          },
+          {
+            "source_sha256": "e0186eccfc10889c6910f146839b2cc3ec5b1d1a0960982d309f828e3826f299",
+            "reuse_ns": 14744313,
+            "reuse_cpu_ns": 14747600,
+            "full_ns": 30631023,
+            "full_cpu_ns": 30635343,
+            "generated_sha256": "311a778ab1ed24baebd3cefa5336393562fd941c393c73dbbd95ff647e3bf25d"
+          },
+          {
+            "source_sha256": "1a24eb2a6db005bd4ab467ae43ce8bb6cb3ebf99e262123c210d590b6048d083",
+            "full_ns": 31371827,
+            "full_cpu_ns": 31377115,
+            "reuse_ns": 15230351,
+            "reuse_cpu_ns": 15234022,
+            "generated_sha256": "3040e92c878cb1da4a489be9ee168aa0c6388e035c3354badfe74ad5e551be22"
+          },
+          {
+            "source_sha256": "fdc230d39d32a29e1be2a0c9661c9da8d897a8efc6be810049922d7a89d80028",
+            "reuse_ns": 14974563,
+            "reuse_cpu_ns": 14977762,
+            "full_ns": 30906881,
+            "full_cpu_ns": 30911524,
+            "generated_sha256": "cfeae06016a60d8c455e2125b173b342ecf58a5a282ef473a488c74d4116674c"
+          }
+        ],
+        "initial": {
+          "source_sha256": "e3aa82e7bfbaacf91301429db8bc531b9edf560c0e3b1ad8197edf9fba010f42",
+          "full_ns": 31353290,
+          "full_cpu_ns": 31346660,
+          "reuse_ns": 39811511,
+          "reuse_cpu_ns": 39816507,
+          "generated_sha256": "0a284a75902a13ef8040125729709dbb18ef8c7577b55c2de62601d0f0a8ce69"
+        },
+        "summary": {
+          "full_ns": 30898999,
+          "reuse_ns": 14789310,
+          "ratio": 2.075038744794642,
+          "interval": [
+            2.0639587946573132,
+            2.1148496819728235
+          ]
+        },
+        "cpu": {
+          "full_cpu_ns": 30904123,
+          "reuse_cpu_ns": 14792877,
+          "ratio": 2.07466104109871,
+          "interval": [
+            2.0638279604122434,
+            2.114535965164135
+          ]
+        }
+      }
+    }
+  }
+}

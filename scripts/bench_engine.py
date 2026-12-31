@@ -159,6 +159,24 @@ def benchmark(pairs):
                 summary=summarize(rows), raw=rows)
 
 
+LINKED = {"shared_helper": "Helper used by 179 callers", "all_dependencies": "Caller using 179 helpers"}
+
+
+def linked_documents(shape, pairs):
+    """Regenerate the original and each distinct edit for independent replay."""
+    require(shape in LINKED, "unknown Rust fixture")
+    callers = "".join(f"pub fn price_{i}(n:i64)->i64{{rate(n)+{i}}}\n" for i in range(179))
+    helpers = "".join(f"fn extra_{i}(n:i64)->i64{{n+{i}}}\n" for i in range(179))
+    body = "".join(f"    amount += extra_{i}(n);\n" for i in range(179))
+
+    for i in range(pairs + 1):
+        if shape == "shared_helper":
+            yield f"fn rate(n:i64)->i64{{n+{i}}}\n" + callers
+        else:
+            yield (helpers + "pub fn total(n:i64)->i64{\n"
+                   f"    let mut amount:i64={i};\n" + body + "    amount\n}\n")
+
+
 def linked_rust(pairs):
     """Send full Rust modules and compare the same handlers with and without reuse."""
     if __package__:
@@ -168,19 +186,7 @@ def linked_rust(pairs):
 
     require(1 <= pairs <= 200, "choose 1..200 pairs")
     start = identity()
-    callers = "".join(f"pub fn price_{i}(n:i64)->i64{{rate(n)+{i}}}\n" for i in range(179))
-    helpers = "".join(f"fn extra_{i}(n:i64)->i64{{n+{i}}}\n" for i in range(179))
-    body = "".join(f"    amount += extra_{i}(n);\n" for i in range(179))
-
-    def documents(shape):
-        for i in range(pairs + 1):
-            if shape == "shared_helper":
-                yield f"fn rate(n:i64)->i64{{n+{i}}}\n" + callers
-            else:
-                yield (helpers + "pub fn total(n:i64)->i64{\n"
-                       f"    let mut amount:i64={i};\n" + body + "    amount\n}\n")
-
-    cases = {shape: measure_edits(documents(shape), 180) for shape in ("shared_helper", "all_dependencies")}
+    cases = {shape: measure_edits(linked_documents(shape, pairs), 180) for shape in LINKED}
     require(identity() == start, "translation sources changed during timing")
     return dict(method="paired-linked-rust-v1", **start, pairs=pairs, functions=180,
                 system=platform.system(), machine=platform.machine(), python=platform.python_version(),

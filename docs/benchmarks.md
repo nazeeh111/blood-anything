@@ -83,23 +83,39 @@ of independent functions and is favorable to reuse.
 
 ### Editing linked Rust functions
 
+What you edit matters. Changing a tiny helper took 1.01 ms even with 179
+callers. Changing the much larger function that calls every helper took
+14.79 ms. All 22 edited replies matched a full translation byte for byte.
+
+| Rust edit | Full | Reuse | Paired speedup |
+| --- | ---: | ---: | ---: |
+| Helper used by 179 callers | 23.77 ms | 1.01 ms | 24.48× [22.31, 26.39] |
+| Caller using 179 helpers | 30.90 ms | 14.79 ms | 2.08× [2.06, 2.11] |
+
+[Raw pairs](../evidence/linked-rust.json) ·
+[Linux x64 job](https://github.com/nazeeh111/blood-anything/actions/runs/52998742304/job/164099310880) ·
+[Measured source](https://github.com/nazeeh111/blood-anything/tree/1e715ff13a3b6f2092eaaead604f61dba6b030bf)
+
+These medians cover synthetic edits to two 180-function modules on Python
+3.14.10. GitHub did not assign a Mac runner for this revision. Both handlers
+receive the complete source and an empty cache of exact replies. Each fixture
+alternates order across 11 pairs and records the initial document separately.
+Speedups are medians of paired ratios. They measure translation within the
+worker and exclude transport, compilation and application runtime.
+
+To repeat on the current checkout, choose a new output path.
+
 ```sh
-python3 scripts/bench_engine.py --linked-rust --pairs 11
+python3 scripts/bench_engine.py --linked-rust --pairs 11 --out edits.json
+python3 scripts/audit_trials.py --linked edits.json
 python3 scripts/check_migration.py edited_helpers
 ```
 
-The first command measures two 180-function modules. One edit changes a
-helper called by 179 functions. The other changes a function that calls 179
-helpers. Each pair alternates the order of a full translation and an incremental
-translation. Both handlers receive the complete source and an empty cache
-of exact replies. The initial document is recorded separately. The run fails
-if a reply differs byte for byte or an edit leaves the generated code unchanged.
-
-See `cases` for each set of raw pairs, CPU times and elapsed times. A
-`summary.ratio` above one favors reuse. These are synthetic translation
-measurements. The second command takes a separate edited package from the
-live worker, compares it to a clean translation and replays it against Rust
-on native and WebAssembly targets.
+The audit regenerates every input, retranslates without reuse and checks
+the output hashes, elapsed times, CPU summaries and intervals. The last
+command takes a separate edited package from the live worker, compares it
+to a clean translation and replays it against Rust on native and WebAssembly
+targets. Only that step needs compilers.
 
 ## Blood Anything vs rust2blood
 
@@ -176,7 +192,7 @@ Check the published numbers offline with Python 3.11+.
 python3 scripts/audit_trials.py
 ```
 
-To repeat the experiment, use a clean checkout of Blood Anything at
+To repeat the two-host trials in `trials.json`, use a clean checkout at
 `28922e5a9beb990451d7d7138d3afaee41ad8c21`. Run
 [the workflow](../.github/workflows/benchmarks.yml) or install the
 [toolchain](install.md#compile-ports), Python, Node 24, Git and Rust.

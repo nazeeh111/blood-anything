@@ -69,7 +69,7 @@ printf 'def fee(n): return 3 * n + 7\n' |
   blood-anything translate - --language python --agent
 ```
 
-Editing one function in a 2,201-line Rust file took **1.53 ms on Linux** and **2.05 ms on macOS** in the persistent worker. [Every edited reply matched full translation](docs/benchmarks.md#editing-a-2201-line-rust-module). These are median translation times for independent numeric functions.
+Editing one function in a 2,201-line Rust file took **1.53 ms on Linux** and **2.05 ms on macOS** in the persistent worker. [Every edited reply matched full translation](docs/benchmarks.md#editing-a-2201-line-rust-module). These are medians for independent numeric functions. [See what changes when 179 functions share a helper](docs/benchmarks.md#editing-linked-rust-functions).
 
 [Persistent translation](docs/agents.md#persistent-translator) · [Agent quickstart](docs/agents.md) · [Machine contract](docs/agents.md#machine-contract) · [Portable skill](src/blood_anything/skills/blood-anything/SKILL.md)
 

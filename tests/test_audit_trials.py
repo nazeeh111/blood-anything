@@ -1,4 +1,5 @@
 """Validate the cross-tool metadata contract apart from the individual scorecards."""
+from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
@@ -10,6 +11,37 @@ from blood_anything.core import Problem
 
 
 class Trials(unittest.TestCase):
+    def test_published_rust_edits_match_the_table_and_reject_drift(self):
+        root = audit_trials.ROOT
+        record = audit_trials.load(root / "evidence/linked-rust.json")
+        page = (root / "docs/benchmarks.md").read_text()
+        self.assertIn(audit_trials.published_edits(), page)
+        self.assertIn(record["raw"]["revision"], page)
+        self.assertIn(f"actions/runs/{record['run']}/job/{record['job']}", page)
+        for tamper in (
+            lambda case: case["pairs"].pop(),
+            lambda case: case["initial"].update(full_ns=0),
+            lambda case: case["pairs"][0].update(reuse_cpu_ns=True),
+            lambda case: case["pairs"][0].update(source_sha256="0" * 64),
+            lambda case: case["pairs"][0].update(generated_sha256=case["initial"]["generated_sha256"]),
+            lambda case: case["summary"].update(ratio=10),
+            lambda case: case["cpu"].update(interval=None),
+        ):
+            data = deepcopy(record["raw"])
+            tamper(data["cases"]["shared_helper"])
+            with self.assertRaises(Problem):
+                audit_trials.linked(data)
+
+    def test_replay_rejects_distinct_but_incorrect_output(self):
+        data = audit_trials.engine.linked_rust(1)
+        self.assertNotIn("[", audit_trials.linked(data, replay=True))
+        data["cases"]["shared_helper"]["initial"]["generated_sha256"] = "0" * 64
+        with self.assertRaisesRegex(Problem, "fresh Rust translation"):
+            audit_trials.linked(data, replay=True)
+        data["sources_sha256"] = "0" * 64
+        with self.assertRaisesRegex(Problem, "measured translation sources"):
+            audit_trials.linked(data, replay=True)
+
     @patch.object(audit_trials, "inline")
     @patch.object(audit_trials, "rust_module")
     @patch.object(audit_trials, "application")
