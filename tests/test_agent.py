@@ -145,6 +145,43 @@ class Client(unittest.TestCase):
         self.assertNotIn("next", occupied)
         self.assertTrue((self.cwd / "one-selected").is_symlink())
 
+    def test_directory_selector_explains_every_match_without_picking_a_file(self):
+        src = self.cwd / "--src"
+        (src / "tax rates").mkdir(parents=True)
+        for i in range(7):
+            (src / "tax rates" / f"cost{i}.py").write_text(f"def _fee(n): return n + {i}\n")
+        unselected = self.invoke("translate", "./--src", "--preview", "--agent")
+        self.assertIn("every match", unselected["hint"])
+        self.assertNotIn("next", unselected)
+
+        preview = self.invoke("translate", "./--src", "draft", "-f", "_fee", "--preview", "--agent")
+        self.assertEqual(preview["exports"], 7)
+        self.assertFalse(preview["next"]["runs_code"])
+        self.assertFalse((self.cwd / "draft").exists())
+        draft = self.invoke(*preview["next"]["argv"][1:])
+        self.assertNotIn("next", draft)
+        resumed = self.invoke("status", "draft", "--agent")
+        self.assertNotIn("next", resumed)
+        for reply in (preview, draft, resumed):
+            self.assertIn("source file", reply["hint"])
+            self.assertEqual(reply["matches"], [
+                dict(function="_fee", file=f"tax rates/cost{i}.py", line=1) for i in range(5)])
+            self.assertEqual(reply["more_matches"], 2)
+
+        (self.cwd / "rows").write_text('{"function":"_fee","inputs":[[2]]}\n')
+        blocked = self.invoke("translate", "./--src", "-f", "_fee", "--preview",
+                              "--cases", "rows", "--agent", code=2)
+        self.assertIn("source file", blocked["reason"])
+        blocked = self.invoke("verify", "draft", "--cases", "rows", "--compiler", "./missing", "--agent", code=2)
+        self.assertIn("source file", blocked["reason"])
+        single = self.invoke("translate", "./--src/tax rates/cost1.py", "one", "-f", "_fee",
+                             "--preview", "--cases", "rows", "--agent")
+        self.assertNotIn("matches", single)
+        self.assertEqual(single["exports"], 1)
+        selected = self.invoke(*single["next"]["argv"][1:])
+        self.assertTrue(selected["next"]["runs_code"])
+        self.assertIn("rows", selected["next"]["argv"])
+
     def test_helpful_errors_and_untouched_files(self):
         self.assertEqual(self.invoke("--agent", "status")["status"], "empty")
         self.assertFalse(list(self.cwd.iterdir()))

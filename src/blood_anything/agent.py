@@ -1,6 +1,7 @@
 """Small, stable handoffs for coding agents. Never attach a recorded workload."""
 from __future__ import annotations
 
+from collections import Counter
 from itertools import islice
 import os
 from pathlib import Path
@@ -44,17 +45,33 @@ def verification_command(out, pending):
 
 
 def selection_hint(data):
-    """Help recover an incomplete selection or explicitly choose a private body."""
+    """Explain what a name selects without choosing a file on the caller's behalf."""
     if data.get("missing"):
         return dict(hint="Retry with exact names using -f NAME. Translate files into a fresh directory.")
-    if data.get("kind", "library") != "library" or not data["emitted"] or data["exports"]:
+    if data.get("kind", "library") != "library" or not data["emitted"]:
         return {}
-    private = (dict(function=fn["name"], file=record["path"], line=fn["line"])
-               for record in data["files"] for fn in record["functions"]
-               if fn["status"] == "emitted" and not fn.get("exported"))
-    choices = list(islice(private, 5))
-    return dict(selectable=choices, more_selectable=data["emitted"] - len(choices),
-                hint="No callable exports. Translate with -f NAME into a new directory to select a function.")
+    if data["exports"] and (not data.get("selected") or data["exports"] == 1 or len(data["files"]) == 1):
+        return {}
+
+    def locations():
+        for record in data["files"]:
+            for fn in record["functions"]:
+                if fn["status"] == "emitted" and (not data["exports"] or fn.get("exported")):
+                    yield dict(function=fn["name"], file=record["path"], line=fn["line"])
+
+    # A file cannot emit the same function twice. Count beyond the preview's five entries.
+    counts = Counter(row["function"] for row in locations()) if len(data["files"]) > 1 else {}
+    repeated = sum(n for n in counts.values() if n > 1)
+    scope = "In a directory, -f NAME selects every match. For one self-contained function, pass its source file."
+    if not data["exports"]:
+        return dict(selectable=list(islice(locations(), 5)), more_selectable=max(0, data["emitted"] - 5),
+                    hint="No callable exports. " + (scope if repeated else
+                          "Translate with -f NAME into a new directory to select a function."))
+    if not repeated:
+        return {}
+    matches = (row for row in locations() if counts[row["function"]] > 1)
+    return dict(matches=list(islice(matches, 5)), more_matches=max(0, repeated - 5),
+                hint="The same name was selected in multiple files. " + scope)
 
 
 def _translation(data, out):
@@ -89,7 +106,7 @@ def _translation(data, out):
             view.update(plans=plans[:5], plan_count=len(plans))
         if data["status"] == "sampled":
             view["next"] = _command("status", out)
-        elif not data.get("missing") and (data["exports"] or data.get("kind") == "app"):
+        elif not view.get("hint") and (data["exports"] or data.get("kind") == "app"):
             options = verification_options(out, data.get("pending")) if not plans else []
             view["next"] = _command("verify", *options, out, runs=True)
     elif not data.get("preview"):
@@ -109,7 +126,7 @@ def preview(args, data, out):
     if not data["emitted"] or data["missing"] or (args.strict and data["partial"]):
         return report
     if os.path.lexists(out):
-        report["hint"] = f"{out} already exists. Choose a fresh destination."
+        report["hint"] = (report.get("hint", "") + f" {out} already exists. Choose a fresh destination.").strip()
         return report
     options = verification_options(out, data.get("pending"))
     if args.app:
@@ -288,7 +305,7 @@ def response(args, data, code):
         elif "draft" in data and data["status"] == "profiled":
             report["next"] = _command("status", data["draft"])
         elif data["status"] in {"emitted", "edited", "checked", "mismatch", "incomplete"}:
-            if (data.get("translation") and not data.get("missing")
+            if (data.get("translation") and not data.get("hint")
                     and (data.get("exports") or data.get("kind") == "app")):
                 out = data["translation"]
                 options = verification_options(out, data.get("pending"))

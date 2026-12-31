@@ -372,7 +372,8 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),
-                "example batches require a selected, unambiguous function")
+                "example batches require a selected, unambiguous function. For repeated names, "
+                "pass one self-contained source file.")
         _check_rows(units, custom)
     if app:
         require(digest(original) == records[0]["sha256"], "application changed during translation")
@@ -576,12 +577,13 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
     require(selected, "no callable exports to verify, select a function explicitly")
     if custom is not None:
         input_hints(custom, defer_width=True)
-        _check_rows(units, custom)
         names = Counter(name for _, exports in selected for name in exports)
         require(all(isinstance(b, dict) and isinstance(b.get("function"), str)
                     and names[b["function"]] == 1 for b in custom)
                 and {b["function"] for b in custom} == set(names),
-                "supply batches for every selected export, each with one unambiguous name")
+                "supply batches for every selected export, each with one unambiguous name. "
+                "For repeated names, translate one self-contained source file.")
+        _check_rows(units, custom)
     js = any(rec["language"] in _JS for rec, _ in selected)
     if js:
         atomic(out / "port.mjs", (ROOT / "runtime" / "port.mjs").read_bytes(), new=True)
@@ -908,6 +910,7 @@ def describe(report, out):
     elif report["status"] == "sampled" and len(plans) == 1:
         text.append(f"Audit   blood-anything audit --plan {quote(path_argument(out / plans[0]))}")
     elif not plans and not report["missing"] and (report.get("exports") or report.get("kind") == "app"):
-        from .agent import verification_command
-        text.append("Verify trusted source   " + verification_command(out, report.get("pending")))
+        from .agent import selection_hint, verification_command
+        if not selection_hint(report):
+            text.append("Verify trusted source   " + verification_command(out, report.get("pending")))
     return "\n".join(text)

@@ -167,8 +167,8 @@ def _translation(root, folder):
             if file_hash(source) != rec["sha256"]:
                 return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
         from .agent import selection_hint
+        result.update(selection_hint(data))
         if result.get("missing"):
-            result.update(selection_hint(data))
             # Saved reports are untrusted. Only surface bounded declaration locations.
             paths = {rec["path"] for rec in files}
             choices = [r for r in data.get("available", [])[:5]
@@ -198,8 +198,6 @@ def _translation(root, folder):
                     result["pending"] = _pending(folder, data["pending"], app)
                 except _ERRORS:
                     return dict(result, status="stale", reason="Check options or the cases path are invalid.")
-            if not result.get("missing"):
-                result.update(selection_hint(data))
             return dict(result, status="edited" if result["edited"] else data["status"])
         from .translate_plans import callers
         checks = [_plan(root, session.path, record=rec, sources=actual)

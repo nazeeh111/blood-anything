@@ -47,6 +47,13 @@ their source files and lines. `more_selectable` counts the rest. For a single
 clear choice, inspect `next.argv` and its proposed `-f NAME` before running
 it. This writes a separate draft and leaves the original selection intact.
 
+In a directory, `-f NAME` selects every match. If the same name is exported
+from multiple files, `matches` lists up to five source-relative locations
+with `file`, `function` and `line`. `more_matches` counts the rest. To narrow
+the selection, preview a self-contained source file. Otherwise review the
+full set and call `verify DRAFT` explicitly. Examples in `--cases` require a
+unique function name.
+
 Try this in an empty directory. No Blood compiler is needed for these steps.
 
 ```sh
