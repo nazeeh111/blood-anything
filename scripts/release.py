@@ -135,7 +135,9 @@ def agent_smoke(cli, cwd, env):
     calls = [("initialize", dict(protocolVersion="2025-11-25", capabilities={},
                                  clientInfo=dict(name="smoke", version="1"))),
              ("notifications/initialized", {}), ("tools/list", {}),
-             ("tools/call", dict(name="translate_source", arguments=dict(language="python", source=source)))]
+             ("tools/call", dict(name="translate_source", arguments=dict(language="python", source=source))),
+             ("tools/call", dict(name="translate_source", arguments=dict(language="python", source=source,
+                                                                         functions=["feee"])))]
     lines = []
     for index, (method, params) in enumerate(calls, 1):
         req = dict(jsonrpc="2.0", method=method, params=params)
@@ -144,14 +146,43 @@ def agent_smoke(cli, cwd, env):
         lines.append(json.dumps(req).encode())
     transport = run("mcp", stdin=b"\n".join(lines) + b"\n")
     replies = [json.loads(line) for line in transport.splitlines()]
-    require([r["id"] for r in replies] == [1, 3, 4] and
+    require([r["id"] for r in replies] == [1, 3, 4, 5] and
             replies[1]["result"]["tools"][0]["name"] == "translate_source" and
             replies[2]["result"]["structuredContent"]["code"] == preview["code"],
             "packaged MCP tool differs from static translator")
+    missed = replies[3]["result"]
+    result = missed["structuredContent"]
+    require(missed["isError"] and result["missing"] == ["feee"] and not result["code"]
+            and result["available"] == [{"name": "fee", "line": 2}], "wrong selector recovery in packaged MCP")
     require(not any(cwd.iterdir()), "read-only preview left project files")
     setup = json.loads(run("skill", "all", "--agent"))
     require(setup["current"] and setup == json.loads(run("skill", "all", "--check", "--agent")),
             "failed to install or inspect project skills")
+
+
+def check_selection(invoke, cwd, full):
+    """Follow an installed agent's suggestion only after checking the exact command."""
+    (cwd / "parts.py").write_text("def _needs_review(data: bytes):\n"
+                                  "    return any(b >= 192 for b in data if b != 255)\n")
+    options = ["--target", "both", "--count", "11"]
+    initial = json.loads(invoke("translate", "parts.py", "parts", *options, "--agent"))
+    saved = cwd / "parts/translation.json"
+    original = saved.read_bytes()
+    command = ["translate", "-f", "_needs_review", *options, "parts.py", "parts-selected", "--agent"]
+    require(initial["exports"] == 0 and initial["next"] == dict(
+        argv=["blood-anything", *command], runs_code=False), "unexpected private selection")
+    choice = json.loads(invoke(*command))
+    check = ["verify", *options, "parts-selected", "--agent"]
+    require(choice["exports"] == 1 and choice["next"] == dict(
+        argv=["blood-anything", *check], runs_code=True), "lost selected function or replay settings")
+    if full:
+        verified = json.loads(invoke(*check))
+        status = json.loads(invoke("status", "parts-selected", "--agent"))
+        require(verified["status"] == status["status"] == "sampled"
+                and verified["targets"] == status["targets"] == ["native", "wasm"]
+                and verified["verified_samples"] == status["verified_samples"] == 11,
+                "packaged verification did not match the saved request")
+    require(saved.read_bytes() == original, "the first draft changed during selection")
 
 
 def exercise(cli, cwd, env, full):
@@ -186,6 +217,7 @@ def exercise(cli, cwd, env, full):
             "missing Python text command")
     require(resumed["next"] == draft["next"] and resumed["next"]["argv"] ==
             ["blood-anything", "verify", *options, "review", "--agent"], "lost requested verification options")
+    check_selection(invoke, cwd, full)
     if cwd.parent.name == "wheel":
         check_wheel_api(cli.with_name("python"), cwd, env)
     (cwd / "fee.py").write_text("def fee(n): return n * 3 + 7\n")

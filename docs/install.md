@@ -26,7 +26,10 @@ blood-anything --help
 Open [Migration checks](https://github.com/nazeeh111/blood-anything/actions/workflows/ci.yml)
 and choose a successful Linux build on `main`. Check [macOS arm64](https://github.com/nazeeh111/blood-anything/actions/workflows/macos.yml)
 for the **same commit**. Each host runs the full suite and builds the packages
-independently. In the Linux run's **Artifacts**, select `blood-anything-`
+independently. Linux also downloads the uploaded archive by ID, checks its
+digest and compares every file with the tested build.
+
+In the Linux run's **Artifacts**, select `blood-anything-`
 followed by that commit's full revision. GitHub requires sign-in for Actions downloads.
 Unpack the artifact into a fresh directory. It contains the wheel, Python source package,
 npm tarball, source ZIP, offline demo and `SHA256SUMS`.

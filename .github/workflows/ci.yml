@@ -183,6 +183,7 @@ jobs:
         run: node scripts/check_page.mjs "$RUNNER_TEMP/local-release/blood-anything-demo.html"
 
       - name: Retain the checked packages for this exact commit
+        id: packages
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -190,3 +191,19 @@ jobs:
           path: ${{ runner.temp }}/local-release
           if-no-files-found: error
           compression-level: 0
+
+      - name: Download the exact artifact that users receive
+        if: steps.packages.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.packages.outputs.artifact-id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/received
+
+      - name: Compare every downloaded file with the tested build
+        if: steps.packages.outcome == 'success'
+        run: |
+          diff --recursive --brief --no-dereference "$RUNNER_TEMP/local-release" "$RUNNER_TEMP/received"
+          cd "$RUNNER_TEMP/received"
+          sha256sum --check --strict "$RUNNER_TEMP/local-release/SHA256SUMS"

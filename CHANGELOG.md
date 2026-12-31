@@ -2,6 +2,11 @@
 
 ## 0.1.0
 
+- Translate grouped Rust imports and shared 64-bit slice iterators. Replay both forms on native and WebAssembly.
+- Keep the draft and skip execution if any requested function name is missing.
+- Reference recorded inputs by digest in application timing reports. Check the result size before saving it.
+- Download the exact GitHub Actions artifact and compare its contents with the tested packages.
+
 - Translate Python `any` and `all`, byte predicates in JavaScript and TypeScript, and Rust struct updates.
 - Suggest exact source names after a missed selector and show how to select a private function in a separate draft.
 - Run the same migration suite in independent Linux and macOS queues.
