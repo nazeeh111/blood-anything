@@ -65,6 +65,35 @@ class Acceleration(unittest.TestCase):
                     accelerate(cmd, plain=True)
             self.assertEqual(verify.call_count, 2)
 
+    def test_input_replaced_while_reading_stdin(self):
+        from threading import Timer
+        from blood_anything.process import _stop
+
+        measured, newer = Path("input file"), Path("next input")
+        data = b"a" * (2 * 1024 * 1024)
+        measured.write_bytes(data)
+        newer.write_bytes(b"b" * len(data))
+        self.guard(stdin=str(measured), target=["/bin/cat"])
+        self.assertEqual(self.run_launcher(stdin=data).stdout, data)
+
+        with subprocess.Popen([self.launcher], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as child:
+            timer = Timer(30, _stop, args=(child.pid,))
+            timer.start()
+            try:
+                # Exceed the pipe capacity so the reader has started. Hold
+                # back the final byte to keep it blocked across an atomic save.
+                child.stdin.write(data[:-1])
+                child.stdin.flush()
+                newer.replace(measured)
+                out, err = child.communicate(data[-1:], timeout=30)
+            finally:
+                timer.cancel()
+                if child.poll() is None:
+                    _stop(child.pid)
+            self.assertEqual(child.returncode, 125, err)
+            self.assertFalse(out)
+
     def test_new_regression_or_tampered_decision_disables_the_launcher(self):
         from blood_anything.core import file_hash
         fixtures = self.root / "regressions"
@@ -93,7 +122,8 @@ class Acceleration(unittest.TestCase):
         path.write_bytes(data)
         self.guard(stdin=str(path), target=["/bin/cat"])
         self.assertEqual(self.run_launcher(stdin=data).stdout, data)
-        self.assertIn(b"unmeasured", self.run_launcher(stdin=data[:-1], code=125).stderr)
+        for changed in (data[:-1], data + b"\x00", data + b"x" * 8192, b"x" + data[1:]):
+            self.assertIn(b"unmeasured", self.run_launcher(stdin=changed, code=125).stderr)
         path.write_bytes(b"new input")
         self.assertIn(b"stale", self.run_launcher(stdin=b"new input", code=125).stderr)
 

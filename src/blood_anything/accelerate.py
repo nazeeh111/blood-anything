@@ -139,13 +139,14 @@ def _guard(root, command, files, absent, stdin, target, env, *, directories=(), 
                else ["/usr/bin/openssl", "dgst", "-sha256", "-r"])
     require(all(Path(exe).is_file() for exe in (scanner[0], stat[0], "/usr/bin/cmp")),
             "the launcher needs stat, cmp and sha256sum or openssl in /usr/bin")
-    source = "/dev/null" if stdin is None else str(root / stdin)
-    paths = sorted(files | ({Path(source)} if stdin is not None else set()))
+    source = root / stdin if stdin is not None else None
+    paths = sorted(files | ({source} if source is not None else set()))
     require(all(p.is_file() and not p.is_symlink() and not any(c in str(p) for c in '\n\r\\')
                 for p in paths), "expected regular files with single-line paths for the launcher")
     names = [os.path.relpath(p, root) if p.is_relative_to(root) else str(p) for p in paths]
     names = ["./" + x if x.startswith("-") else x for x in names]
-    expected = "\n".join(f"{file_hash(p)} *{name}" for p, name in zip(paths, names))
+    hashes = {p: file_hash(p) for p in paths}
+    expected = "\n".join(f"{hashes[p]} *{name}" for p, name in zip(paths, names))
     lines = [
         "#!/bin/sh", "set -eu",
         "stale() { echo 'Blood Anything: stale integration. Recheck or run the original.' >&2; exit 125; }",
@@ -154,6 +155,23 @@ def _guard(root, command, files, absent, stdin, target, env, *, directories=(), 
         f'[ "$#" -eq {len(command) - 2} ] || input',
     ]
     lines.extend(f'[ "${{{n}}}" = {quote(arg)} ] || input' for n, arg in enumerate(command[2:], 1))
+    # Finish blocking reads before inspecting any watched paths. A producer
+    # may atomically replace a watched file while the launcher waits for EOF.
+    if source is None:
+        lines.append('[ -t 0 ] || /usr/bin/cmp -s - /dev/null || input')
+    else:
+        require(all(Path(exe).is_file() for exe in ("/usr/bin/mktemp", "/usr/bin/head", "/bin/rm")),
+                "the stdin launcher needs mktemp, head and rm")
+        # Unlink while empty. Separate read offsets let the verifier and
+        # target consume exactly the same bounded snapshot, even on a pipe.
+        lines += ['[ ! -t 0 ] || input',
+                  'capture=$(/usr/bin/mktemp /tmp/ba-stdin.XXXXXXXXXX) || stale',
+                  """trap '/bin/rm -f "$capture"' 0""",
+                  'exec 3>"$capture" 4<"$capture" 5<"$capture"',
+                  '/bin/rm -f "$capture" || stale',
+                  'trap - 0',
+                  f'/usr/bin/head -c {source.stat().st_size + 1} >&3 || input',
+                  'exec 0<&5 3>&- 5<&-']
     # Pin interpreter startup without saving a copy of environment values.
     watched = ("LANG", "LC_ALL", "LC_CTYPE", "TZ") + (
         ("NODE_PATH", "NODE_OPTIONS", "NODE_NO_WARNINGS") if Path(command[0]).name == "node" else
@@ -196,12 +214,12 @@ def _guard(root, command, files, absent, stdin, target, env, *, directories=(), 
     else:
         lines += [f'actual=$({join(scanner)} "$@") || stale',
                   f'[ "$actual" = {quote(expected)} ] || stale']
-    if stdin is None:
-        lines.append('[ -t 0 ] || /usr/bin/cmp -s - /dev/null || input')
-    else:
-        lines.append(f'[ ! -t 0 ] && /usr/bin/cmp -s - {quote(source)} || input')
+    if source is not None:
+        lines += [f'stamp=$({join(scanner)} <&4) || input',
+                  f'[ "${{stamp%% *}}" = {quote(hashes[source])} ] || input',
+                  'exec 4<&-']
     lines.extend(f'export {k}={quote(v)}' for k, v in env.items())
-    lines.append(f'exec {join(target)} < {quote(source)}')
+    lines.append(f'exec {join(target)}' + (" < /dev/null" if source is None else ""))
     return ("\n".join(lines) + "\n").encode()
 
 

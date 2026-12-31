@@ -128,6 +128,11 @@ as the eventual decision file. This charges the candidate for that check
 before timing data is available. Each timing entry references an input by
 its SHA-256 digest. Auditing compares that digest with the recorded input,
 so the decision file stays small even for large stdin workloads.
+For `--stdin`, the launcher copies at most the measured length plus one byte
+into a private temporary file unlinked before use. After the read it checks
+the watched paths and passes the exact bytes it hashed to the candidate.
+The measured time includes this work.
+
 A stale or unmeasured input exits 125. Run the original command to roll back. A new verification can
 invalidate old launchers. Keep the local `.blood-anything` directory private.
 It contains arguments, input bytes, captured function values, recordings and paths.
