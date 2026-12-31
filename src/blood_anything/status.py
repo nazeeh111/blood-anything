@@ -152,10 +152,11 @@ def _translation(root, folder):
                 dict(file=rec["path"], line=fn["line"], function=fn["name"], reason=fn["reason"][:200])
                 for rec in files for fn in rec["functions"] if "reason" in fn][:3]
             result["missing"] = data.get("missing", [])[:3]
-        if not emitted:
+        if not emitted and not result.get("missing"):
             return dict(result, status="blocked", reason="No supported function bodies were emitted.")
-        port = _path(folder, "port")
-        result["port"] = os.path.relpath(port, root)
+        if emitted:
+            port = _path(folder, "port")
+            result["port"] = os.path.relpath(port, root)
     except _ERRORS:
         return dict(result, status="blocked", reason="Expected a valid translation.json and a local port.")
 
@@ -165,6 +166,20 @@ def _translation(root, folder):
             source = _path(base, rec["path"], inside=True)
             if file_hash(source) != rec["sha256"]:
                 return dict(result, status="stale", reason="Original source changed.", file=rec["path"])
+        from .agent import selection_hint
+        if result.get("missing"):
+            result.update(selection_hint(data))
+            # Saved reports are untrusted. Only surface bounded declaration locations.
+            paths = {rec["path"] for rec in files}
+            choices = [r for r in data.get("available", [])[:5]
+                       if isinstance(r, dict) and set(r) in ({"name", "line"}, {"name", "line", "file"})
+                       and isinstance(r["name"], str) and len(r["name"]) <= 96 and r["name"].isidentifier()
+                       and type(r["line"]) is int and r["line"] > 0
+                       and ("file" not in r or r["file"] in paths)]
+            if choices:
+                result["available"] = choices
+            if not emitted:
+                return dict(result, status="blocked", reason="No requested function was emitted.")
         from .translate_links import check_js_draft
         check_js_draft(base, data)
         from .sync_cases import bind_replays
@@ -183,8 +198,8 @@ def _translation(root, folder):
                     result["pending"] = _pending(folder, data["pending"], app)
                 except _ERRORS:
                     return dict(result, status="stale", reason="Check options or the cases path are invalid.")
-            from .agent import selection_hint
-            result.update(selection_hint(data))
+            if not result.get("missing"):
+                result.update(selection_hint(data))
             return dict(result, status="edited" if result["edited"] else data["status"])
         from .translate_plans import callers
         checks = [_plan(root, session.path, record=rec, sources=actual)

@@ -830,7 +830,8 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     pending = _sampling(out, target, inputs, count, seed, low, high)
     base, units, report = lower(source, out, functions=functions, languages=languages,
                                 app=app, custom=custom, pending=pending)
-    if not report["emitted"] or (not verify and not check):
+    # Keep any useful bodies but never run an implicit check on a different selection.
+    if report["missing"] or not report["emitted"] or (not verify and not check):
         return report
     if verify:
         return _verify(base, out, units, report, target=target, custom=custom, count=count,
@@ -852,7 +853,10 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
 
 def describe(report, out):
     total = report["emitted"] + report["blocked"]
-    text = [f"{report['emitted']}/{total} function bodies emitted · {len(report['files'])} source files"]
+    if report["missing"]:
+        text = [f"Selection incomplete · {report['emitted']} emitted · {len(report['missing'])} missing"]
+    else:
+        text = [f"{report['emitted']}/{total} function bodies emitted · {len(report['files'])} source files"]
     if report["emitted"]:
         text.append(f"Blood   {out / 'port'}")
     if report["status"] == "sampled":
@@ -885,7 +889,7 @@ def describe(report, out):
         text.append(f"Inspect both builds   blood-anything status {quote(path_argument(out))}")
     elif report["status"] == "sampled" and len(plans) == 1:
         text.append(f"Audit   blood-anything audit --plan {quote(path_argument(out / plans[0]))}")
-    elif not plans and (report.get("exports") or report.get("kind") == "app"):
+    elif not plans and not report["missing"] and (report.get("exports") or report.get("kind") == "app"):
         from .agent import verification_command
         text.append("Verify trusted source   " + verification_command(out, report.get("pending")))
     return "\n".join(text)

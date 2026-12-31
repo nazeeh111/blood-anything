@@ -1,6 +1,7 @@
 """Drive the agent interface as a new client with no state outside the project."""
 import json
 from pathlib import Path
+import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -48,9 +49,48 @@ class Client(unittest.TestCase):
         reply = self.invoke("translate", "source", "trial", "-f", "qoute", "--agent", code=2)
         self.assertEqual(reply["available"], [{"file": "fees.py", "name": "quote", "line": 1}])
         self.assertFalse((self.cwd / "trial/port").exists())
+        resumed = self.invoke("status", "trial", "--agent")
+        self.assertEqual(resumed["available"], reply["available"])
+        self.assertIn("-f NAME", resumed["hint"])
+        self.assertNotIn("next", resumed)
         fixed = self.invoke("translate", "source", "selected", "-f", "quote", "--agent")
         self.assertNotIn("available", fixed)
         self.assertEqual(fixed["exports"], 1)
+        (folder / "fees.py").write_text(source.replace("quote", "qoute"))
+        stale = self.invoke("status", "trial", "--agent")
+        self.assertEqual(stale["status"], "stale")
+        self.assertNotIn("available", stale)
+        self.assertNotIn("hint", stale)
+
+    def test_missing_selector_keeps_partial_draft_without_running_checks(self):
+        sentinel = self.cwd / "ran"
+        compiler = self.cwd / "compiler"
+        compiler.write_text(f"#!/bin/sh\n: > {shlex.quote(str(sentinel))}\nexit 1\n")
+        compiler.chmod(0o700)
+        source = f"open({str(sentinel)!r}, 'w').close()\n" + SOURCE + "def quote(n): return n + 1\n"
+        (self.cwd / "fee.py").write_text(source)
+        selection = ("-f", "fee", "-f", "qoute")
+        for flag in ("check", "verify"):
+            reply = self.invoke("translate", "fee.py", flag, *selection, "--" + flag,
+                                "--compiler", "./compiler", "--agent", code=2)
+            self.assertEqual((reply["status"], reply["exports"], reply["partial"]), ("emitted", 1, True))
+            self.assertTrue((self.cwd / reply["edit"][0]).is_file())
+            self.assertFalse((self.cwd / flag / "blood-anything.json").exists())
+            for result in (reply, self.invoke("status", flag, "--agent")):
+                self.assertEqual(result["available"], [{"name": "quote", "line": 3}])
+                self.assertIn("-f NAME", result["hint"])
+                self.assertNotIn("next", result)
+            self.assertFalse(sentinel.exists())
+
+        # A long list of unsupported bodies must not hide the missing selector.
+        skipped = "".join(f"def f{i}(x): return {{'value': x}}\n" for i in range(6))
+        filters = [arg for i in range(6) for arg in ("-f", f"f{i}")]
+        preview = self.invoke("translate", "-", "--language", "python", *selection, *filters,
+                              "--agent", code=2, data=(source + skipped).encode())
+        self.assertEqual(preview["issues"][0]["function"], "qoute")
+        self.assertIn("-f NAME", preview["hint"])
+        self.assertIn("port.blood", preview["code"])
+        self.assertFalse(sentinel.exists())
 
     def test_blank_compiler_or_comparison_is_rejected_before_replay(self):
         for option, value in (("--against", ""), ("--against", "  "), ("--compiler", "")):

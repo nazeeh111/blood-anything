@@ -145,6 +145,7 @@ program's response.
 | `status` | Distinguish generated code (`emitted`), compiler acceptance (`checked`) and observed agreement (`sampled`) |
 | `partial`, `issues`, `more_issues` | Inspect up to five translation issues. Open `report` for every skip. |
 | `edit`, `plans`, `evidence`, `regression` | Local paths when available |
+| `available`, `selectable`, `hint` | Recover an exact source name or choose a private function. A missing selector stops automatic verification. |
 | `next.argv`, `next.runs_code` | Review the proposed arguments and whether they run code. Pass arguments separately. |
 
 A successful `status` inspection can report `empty`, `stale` or `mismatch`.

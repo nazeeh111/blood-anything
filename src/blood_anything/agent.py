@@ -44,7 +44,9 @@ def verification_command(out, pending):
 
 
 def selection_hint(data):
-    """Show private bodies that can be explicitly selected for a library."""
+    """Help recover an incomplete selection or explicitly choose a private body."""
+    if data.get("missing"):
+        return dict(hint="Retry with exact names using -f NAME. Translate files into a fresh directory.")
     if data.get("kind", "library") != "library" or not data["emitted"] or data["exports"]:
         return {}
     private = (dict(function=fn["name"], file=record["path"], line=fn["line"])
@@ -60,7 +62,9 @@ def _translation(data, out):
                                  "unreadable", "verified_samples", "generated_samples", "targets", "compilers", "available")
             if k in data}
     view.setdefault("kind", "library")
-    failures, outputs, plans = [], [], []
+    failures = [dict(function=_short(name), reason="requested function not found")
+                for name in data.get("missing", [])]
+    outputs, plans = [], []
     for record in data["files"]:
         src = record["path"]
         if "error" in record:
@@ -73,8 +77,6 @@ def _translation(data, out):
             if "reason" in fn:
                 failures.append(dict(file=src, line=fn["line"], function=_short(fn["name"]),
                                      reason=_short(fn["reason"])))
-    for name in data.get("missing", []):
-        failures.append(dict(function=_short(name), reason="requested function not found"))
     view["issues"] = failures[:5]
     view["more_issues"] = max(0, len(failures) - 5)
     view["file_count"] = len(data["files"])
@@ -87,7 +89,7 @@ def _translation(data, out):
             view.update(plans=plans[:5], plan_count=len(plans))
         if data["status"] == "sampled":
             view["next"] = _command("status", out)
-        elif data["exports"] or data.get("kind") == "app":
+        elif not data.get("missing") and (data["exports"] or data.get("kind") == "app"):
             options = verification_options(out, data.get("pending")) if not plans else []
             view["next"] = _command("verify", *options, out, runs=True)
     else:
@@ -254,7 +256,8 @@ def response(args, data, code):
         elif "draft" in data and data["status"] == "profiled":
             report["next"] = _command("status", data["draft"])
         elif data["status"] in {"emitted", "edited", "checked", "mismatch", "incomplete"}:
-            if data.get("translation") and (data.get("exports") or data.get("kind") == "app"):
+            if (data.get("translation") and not data.get("missing")
+                    and (data.get("exports") or data.get("kind") == "app")):
                 out = data["translation"]
                 options = verification_options(out, data.get("pending"))
                 report["next"] = _command("verify", *options, out, runs=True)
