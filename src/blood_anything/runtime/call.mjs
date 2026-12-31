@@ -79,6 +79,38 @@ function result(kind, value) {
   return Object.is(checked, -0) ? "-0.0" : JSON.stringify(checked);
 }
 
+// One isolated Node process observes one explicitly selected local binding.
+// Keep the real module URL, dependency resolution and export table intact.
+async function localBinding(url, name, raw) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw Error("invalid local function name");
+  const { registerHooks } = await import("node:module");
+  if (typeof registerHooks !== "function") throw Error("local JS/TS verification requires Node 24");
+  const slot = "__blood_anything_" + spec.source_sha256;
+  if (slot in globalThis) throw Error("local observer already installed");
+  let observed;
+  const hook = registerHooks({
+    load(target, context, next) {
+      const result = next(target, context);
+      if (target !== url) return result;
+      if (!result.source || !raw.equals(Buffer.from(result.source)))
+        throw Error("local module bytes differ from the verified source");
+      // Either Node global alias may be shadowed by a module-local binding.
+      const key = JSON.stringify(slot);
+      const capture = "\n;(globalThis?.[" + key + "] ?? global?.[" + key + "])?.(" + name + ");\n";
+      return {...result, source: Buffer.concat([raw, Buffer.from(capture)])};
+    }
+  });
+  try {
+    Object.defineProperty(globalThis, slot, {configurable: true, value: value => { observed = value; }});
+    await import(url);
+  } finally {
+    hook.deregister();
+    delete globalThis[slot];
+  }
+  if (typeof observed !== "function") throw Error("missing local binding " + name);
+  return observed;
+}
+
 async function bind(name, fn) {
   if (mode === "blood") {
     const { BA_BUILD, BA_TARGET } = process.env;
@@ -91,7 +123,8 @@ async function bind(name, fn) {
   if (mode !== "original" || !["javascript", "typescript"].includes(spec.language))
     throw Error("expected original JS/TS or blood");
   const source = resolve(here, spec.source);
-  if (createHash("sha256").update(readFileSync(source)).digest("hex") !== spec.source_sha256)
+  const raw = readFileSync(source);
+  if (createHash("sha256").update(raw).digest("hex") !== spec.source_sha256)
     throw Error("original source changed, translate again");
   for (const [file, hash] of Object.entries(spec.imports || {}))
     if (createHash("sha256").update(readFileSync(resolve(here, file))).digest("hex") !== hash)
@@ -99,8 +132,13 @@ async function bind(name, fn) {
   for (const file of spec.absent_packages ?? [])
     if (lstatSync(resolve(here, file), {throwIfNoEntry: false}))
       throw Error("package.json changed, translate again");
-  const module = await import(pathToFileURL(source));
+  const url = pathToFileURL(source).href;
   const origin = fn.origin || name;
+  if (fn.local === true) {
+    if (origin !== name) throw Error("invalid local function alias");
+    return localBinding(url, name, raw);
+  }
+  const module = await import(url);
   if (Object.hasOwn(module, origin)) return module[origin];
   // Node exposes a CommonJS exports object as default, even without named exports.
   if (Object.hasOwn(module, "module.exports") && module.default && Object.hasOwn(module.default, origin))

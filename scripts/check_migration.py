@@ -92,6 +92,28 @@ def module(root):
         check(result == b"Meter__record () self Meter units= i64 3 visits= u64 5\n", result)
 
 
+def local_bindings(root):
+    """Select internal helpers without editing the modules or changing their public exports."""
+    src = root / "src"
+    src.mkdir()
+    sources = {
+        "rate.mjs": "export const tax = n => n + 2;\n",
+        "cart.mjs": "import {tax} from './rate.mjs';\nfunction cost(n) { return tax(n * 3); }\n",
+        "level.mts": "const tier = (n: number): number => n < 0 ? 0 : n + 1;\n",
+        "factor.cjs": "function scale(n) { return n * 2; }\n",
+    }
+    for name, source in sources.items():
+        (src / name).write_text(source)
+    flags = [v for name in ("cost", "tier", "scale") for v in ("-f", name)]
+    report = cli(root, "translate", "src", "draft", *flags, "--strict", "--verify",
+                 "--target", "both", "--count", "9")
+    check((report["emitted"], report["exports"], report["verified_samples"]) == (4, 3, 27), report)
+    check(cli(root, "status", "draft")["status"] == "sampled", "private draft evidence")
+    check({f.name: f.read_text() for f in src.iterdir()} == sources, "original modules changed")
+    (src / "rate.mjs").write_text(sources["rate.mjs"].replace("+ 2", "+ 3"))
+    check(cli(root, "status", "draft")["status"] == "stale", "missed a changed JS dependency")
+
+
 def predicates(root):
     """Single build across Python, JavaScript and TypeScript callers."""
     src = root / "src"
@@ -236,7 +258,7 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices):
+    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices, local_bindings):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

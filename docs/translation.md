@@ -24,6 +24,26 @@ both implementations repeatedly. Libraries target `native` by default. Choose
 Select Blood with `--compiler PATH`. Each output directory must be new.
 Give it positionally or with `--out`. The default is `blood-port`.
 
+## Preview a project
+
+```sh
+blood-anything translate . --preview
+blood-anything translate src draft --preview --agent
+blood-anything translate Cargo.toml --preview -f total --json
+```
+
+Preview runs the same translation pass as a draft. It reads source and
+explicit example files locally without writing the destination, compiling,
+or executing the project. It works with an existing destination too.
+`--agent` lists up to five entry points with file, line, parameter types and
+return type. `--json` includes every function record and the generated
+package in `code`. A preview cannot establish that the program will compile,
+match its original or run faster.
+
+If a function looks useful, select it by name and drop `--preview` to write
+the package. Add `--app` to preview a supported command. Use `--strict`
+to make partial coverage exit 2. `--check` and `--verify` require a real draft.
+
 ## Translate a Python command
 
 Save this as `fare.py`. The command reads one signed 32-bit decimal integer
@@ -113,7 +133,10 @@ package before running any project code, use
 one package with a file for each translated module.
 
 Use explicit, relative named imports in the entry directory or its children.
-Keep modules free of side effects. Read positional arguments in order with an
+Keep modules free of side effects. You can declare synchronous `const` arrow
+helpers before reading arguments, including typed arrows in an imported
+TypeScript module. Use previously declared bindings in these helpers.
+Read positional arguments in order with an
 empty string or zero default. You can also use
 `const [user = "", code = ""] = process.argv.slice(2)`. Number arguments
 accept signed decimal integers in the i32 range. Print one integer or boolean
@@ -159,6 +182,15 @@ dependency and build directories. Repeat `--language` to filter files.
   `rustc` directly for [selected in-tree path dependencies](rust.md#translate-a-cargo-workspace),
   including renamed imports. Registry dependencies, build scripts and features
   require separate work. Use a single Rust file for [records and methods](rust.md).
+
+**Checking a module-local JavaScript or TypeScript function** works with
+`-f NAME` on Node 24. For a selected internal function the reference caller
+uses a Node load hook in an isolated process. It checks the exact module
+bytes and adds an in-memory observation at the end of that module, leaving
+the file and its export table alone. Public functions still use the module's
+real exports. Like all verification, this executes top-level module code.
+Run `python3 scripts/check_migration.py local_bindings` to reproduce the
+native and WebAssembly checks.
 
 During verification the CLI fingerprints local Python siblings, explicit Node
 dependencies (including side-effect imports), in-tree package manifests, Rust

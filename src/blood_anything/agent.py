@@ -92,9 +92,41 @@ def _translation(data, out):
         elif not data.get("missing") and (data["exports"] or data.get("kind") == "app"):
             options = verification_options(out, data.get("pending")) if not plans else []
             view["next"] = _command("verify", *options, out, runs=True)
-    else:
+    elif not data.get("preview"):
         view["code"] = data["code"]
     return view
+
+
+def preview(args, data, out):
+    """Show a few real signatures and offer a static next step."""
+    report = _translation(data, None)
+    entries = (dict(file=rec["path"], line=fn["line"], function=fn["name"],
+                    params=fn["params"], result=fn["result"])
+               for rec in data["files"] for fn in rec["functions"] if fn.get("exported") or fn.get("entry"))
+    choices = list(islice(entries, 5))
+    count = data["exports"] + int(data.get("kind") == "app")
+    report.update(preview=True, entries=choices, more_entries=max(0, count - len(choices)))
+    if not data["emitted"] or data["missing"] or (args.strict and data["partial"]):
+        return report
+    if os.path.lexists(out):
+        report["hint"] = f"{out} already exists. Choose a fresh destination."
+        return report
+    options = verification_options(out, data.get("pending"))
+    if args.app:
+        options.append("--app")
+    if args.strict:
+        options.append("--strict")
+    for language in args.language or []:
+        options.extend(["--language", language])
+    for name in args.function:
+        options.extend(["-f", name])
+    if report.get("selectable"):
+        if report["partial"] or report["emitted"] != 1:
+            return report
+        # Let the caller inspect the new public interface before writing it.
+        options.extend(["--preview", "-f", report["selectable"][0]["function"]])
+    report["next"] = _command("translate", *options, path_argument(args.source), out)
+    return report
 
 
 def _evidence(data):
@@ -265,6 +297,8 @@ def response(args, data, code):
                 report["next"] = _command("verify", "--plan", data["plan"], runs=True)
         elif data["status"] == "stale":
             report["review"] = "Review changed sources and saved evidence before rechecking. Keep the original active."
+    elif name == "translate" and data.get("preview"):
+        report.update(preview(args, data, args.out or args.destination or Path("blood-port")))
     elif name == "translate" or name == "verify" and args.draft:
         out = args.draft if name == "verify" else args.out or args.destination or Path("blood-port")
         report.update(_translation(data, None if "code" in data else out))

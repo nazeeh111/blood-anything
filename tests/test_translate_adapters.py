@@ -243,6 +243,40 @@ export default () => -1;
         self.spec("mts", "export const sum = (a: Uint8Array): number => a.length;", functions)
         self.assertEqual(self.invoke("node", "f", [[[2, 4, 8]]]), [3])
 
+    @unittest.skipUnless(NODE, "Node 24 is needed for JS/TS")
+    def test_hidden_function_keeps_module_identity_and_public_exports(self):
+        hidden = {"cost": dict(fn(["i32"], "i32"), local=True)}
+        (self.root / "tax.mjs").write_text("export const tax = n => n + 2;\n")
+        for suffix, code in [
+            ("mjs", "import {tax} from './tax.mjs';\n"
+                    "function cost(n) { return import.meta.url.includes('source%20%231.mjs') ? tax(n) : -1; }\n"
+                    "export const publicFee = n => n + 5; // end"),
+            ("cjs", "module.exports = { add: 2 }; function cost(n) { return n + module.exports.add; }"),
+            ("mjs", "const globalThis = null; function cost(n) { return n + 2; }"),
+            ("mts", "const cost = (n: number): number => n + 2;"),
+            ("ts", "function cost(n: number): number { return n + 2; }"),
+            ("js", "#!/usr/bin/env node\nfunction cost(n) { return n + 2; }"),
+        ]:
+            with self.subTest(suffix=suffix):
+                path = self.spec(suffix, code, hidden)
+                self.assertEqual(self.invoke("node", "cost", [[-3], [40]]), [-1, 42])
+                self.assertEqual(path.read_text(), code)
+        self.spec("mjs", "const globalThis = 7, global = 9; function cost(n) { return n; }", hidden)
+        self.invoke("node", "cost", [[2]], error="missing local binding")
+        self.spec("mjs", "function cost(n) { return n + 2; }", {"cost": fn(["i32"], "i32")})
+        self.invoke("node", "cost", [[2]], error="missing original export")
+        self.spec("mjs", "function cost(n) { return n; }", hidden)
+        self.invoke("node", "cost", [[1]], "blood", error="bridge.mjs")
+
+    @unittest.skipUnless(NODE, "Node 24 is needed for JS")
+    def test_local_selector_must_be_an_identifier_before_module_execution(self):
+        name = "fee); process.exit(0); //"
+        self.spec("mjs", "throw Error('must not run');", {name: dict(fn(["i32"], "i32"), local=True)})
+        self.invoke("node", name, [[1]], error="invalid local function name")
+        path = self.spec("mjs", "function cost(x){return x;}", {"cost": dict(fn(["i32"], "i32"), local=True)})
+        path.write_text("throw Error('changed module ran');")
+        self.invoke("node", "cost", [[1]], error="original source changed")
+
     @unittest.skipUnless(NODE, "Node 24 is needed for JS")
     def test_mutated_read_only_bytes(self):
         self.spec("mjs", "export function f(a) { a[0] = 42; return 1; }",

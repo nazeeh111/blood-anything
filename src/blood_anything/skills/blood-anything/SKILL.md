@@ -13,7 +13,8 @@ Work from the user's project on Linux or macOS. Use `blood-anything` on PATH or
 | Starting point | Command |
 | --- | --- |
 | Existing work | `blood-anything status --agent` or `blood-anything status PORT --agent` |
-| New file, source folder or Cargo.toml | `blood-anything translate PATH PORT --agent` in an unused destination |
+| Unfamiliar project | `blood-anything translate PATH --preview --agent` to inspect signatures and skips without writing |
+| Selected file, folder or Cargo.toml | `blood-anything translate PATH PORT --agent` in an unused destination |
 | Source changed | `blood-anything sync PORT --agent` to inspect impact and conflicts |
 | Trusted workload | `blood-anything go --agent -- COMMAND` to profile and draft |
 

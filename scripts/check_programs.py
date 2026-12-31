@@ -162,11 +162,12 @@ def js_command(root):
     """Exercise CLI arguments, missing defaults and a changed imported helper."""
     source = root / "ticket.mjs"
     source.write_text("""import { price } from './rules.mts'
+const total = (label, count) => price(label, count)
 const id = process.argv[2] ?? ''
 const n = Number(process.argv[3] ?? 0)
-console.log(price(id, n))
+console.log(total(id, n))
 """)
-    (root / "rules.mts").write_text("""export function price(id: string, n: number): number {
+    (root / "rules.mts").write_text("""export const price = (id: string, n: number): number => {
     return id.startsWith("X-") ? 0 : n + id.length
 }
 """)
@@ -174,10 +175,15 @@ console.log(price(id, n))
     cases = root / "args.jsonl"
     cases.write_text("".join(json.dumps(values) + "\n" for values in rows))
     env = {**os.environ, "BLOOD_DB": str(root / "store")}
+    preview = run_json(root, env, "translate", source.name, "--app", "--preview")
+    if preview["status"] != "preview" or (root / "blood-port").exists():
+        raise ValueError("preview wrote a draft or failed to lower the command")
     first = run_json(root, env, "go", "--", "node", source.name, "𝄞", "-7")
     if first["draft"]["kind"] != "app":
         raise ValueError("go missed the Node command")
     draft = root / first["draft"]["directory"]
+    if preview["code"] != {p.name: p.read_text() for p in (draft / "port").iterdir()}:
+        raise ValueError("Node application preview differs from the generated package")
     report = run_json(root, env, "verify", draft, "--target", "both", "--cases", cases)
     if (report["verified_samples"] != len(rows) or report["targets"] != ["native", "wasm"]
             or run_json(root, env, "status", draft)["status"] != "sampled"):

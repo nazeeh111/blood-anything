@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- Preview real source files, directories and Cargo workspaces without writing a draft or running user code.
+- Check explicitly selected internal JS and TS functions and translate named arrow helpers in supported Node commands.
+
 - Translate grouped Rust imports and shared 64-bit slice iterators. Replay both forms on native and WebAssembly.
 - Keep the draft and skip execution if any requested function name is missing.
 - Reference recorded inputs by digest in application timing reports. Check the result size before saving it.

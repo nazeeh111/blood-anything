@@ -207,6 +207,10 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
                 narrow = getattr(fn, "rust_narrow", {})
                 exports[fn.name] = dict(symbol=symbol, origin=fn.origin or fn.name,
                                         params=[narrow.get(n, t) for n, t in fn.params], result=fn.result)
+                if record["language"] in _JS and not fn.public:
+                    # Explicit -f on a module-local function. Keep public calls
+                    # bound to the original export, even if that later fails.
+                    exports[fn.name]["local"] = True
                 if hints and fn.name in hints:
                     row.update(params=exports[fn.name]["params"], result=fn.result)
                 if fn.result in TAGGED:
@@ -239,10 +243,11 @@ def _library_files(units):
 
 
 def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None,
-          custom=None, pending=None, primary=None):
-    """Generate a manifest and package. Do not run the input or any compiler."""
+          custom=None, pending=None, primary=None, preview=False):
+    """Render one package and optionally write it. Never run input or a compiler."""
     out = out.parent.resolve() / out.name
-    require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
+    if not preview:
+        require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
     selection = dict(file=None if source.is_dir() else source.name,
                      paths=list(map(str, paths)) if paths is not None else None,
                      languages=sorted(languages) if languages is not None else None)
@@ -261,6 +266,14 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
         summary["sampling"] = pending
         if files:
             summary["pending"] = pending
+    if preview:
+        for record, _, exports in units:
+            for row in record["functions"]:
+                if row.get("exported") or row.get("entry"):
+                    spec = exports[row["name"]]
+                    row.update(params=spec["params"], result=row.get("result", spec["result"]))
+        summary.update(preview=True, status="preview" if files else "blocked", code=files)
+        return base, units, summary
     out.mkdir(parents=True, mode=0o700)
     if files:
         package = mkdir(out / "port")
@@ -822,14 +835,15 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
 
 
 def translate(source: Path, out: Path, *, functions=(), languages=None, verify=False, check=False, app=False,
-              target="native", inputs=None, count=32, seed=42, low=-16, high=16, compiler="blood"):
+              target="native", inputs=None, count=32, seed=42, low=-16, high=16, compiler="blood", preview=False):
+    require(not preview or not (check or verify), "--preview cannot run --check or --verify")
     out = out.parent.resolve() / out.name
     require(not app or target != "wasm", "choose native or both for applications")
     require(verify or not app or inputs is None, "use --verify for --app with --cases")
     custom = _batches(inputs)
     pending = _sampling(out, target, inputs, count, seed, low, high)
     base, units, report = lower(source, out, functions=functions, languages=languages,
-                                app=app, custom=custom, pending=pending)
+                                app=app, custom=custom, pending=pending, preview=preview)
     # Keep any useful bodies but never run an implicit check on a different selection.
     if report["missing"] or not report["emitted"] or (not verify and not check):
         return report

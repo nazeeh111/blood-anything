@@ -34,7 +34,8 @@ def parser(machine=None):
     p = _Parser(prog="blood-anything", allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Translate code to Blood. Check it against the original. Measure the result.",
-        epilog="Start with source    blood-anything translate src draft --agent\n"
+        epilog="Preview a project    blood-anything translate . --preview\n"
+               "Start with source    blood-anything translate src draft --agent\n"
                "Start with a run     blood-anything go -- python3 workload.py\n"
                "Resume safely        blood-anything status --agent\n"
                "Set up agents        blood-anything skill all\n"
@@ -146,6 +147,7 @@ def parser(machine=None):
     a.add_argument("--out", type=Path, help="output directory instead of a positional destination")
     a.add_argument("--function", "-f", action="append", default=[], help="select a function with its helpers, repeatable")
     a.add_argument("--language", action="append", choices=["python","javascript","typescript","go","rust","c","cpp","ruby","bash"])
+    a.add_argument("--preview", action="store_true", help="show translatable entries and skips without writing a draft")
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
@@ -235,10 +237,34 @@ def _verdict(data):
     return "\n".join(lines)
 
 
+def _preview_text(data):
+    from shlex import join
+    counts = f"{data['emitted']} translated · {data['blocked']} blocked · {data['unreadable']} unreadable"
+    lines = [f"Preview · {counts}"]
+    for row in data["entries"] or data.get("selectable", []):
+        name = "main" if data["kind"] == "app" else row["function"]
+        signature = f"({', '.join(row['params'])}) → {row['result']}" if "params" in row else ""
+        lines.append(f"  {row['file']}:{row['line']}  {name}{signature}")
+    for issue in data["issues"]:
+        where = f"{issue['file']}:{issue.get('line', 1)} " if issue.get("file") else ""
+        lines.append(f"  {where}{issue.get('function', '')} · {issue['reason']}")
+    if data.get("available"):
+        lines.append("Available  " + ", ".join(row["name"] for row in data["available"]))
+    if data.get("hint"):
+        lines.append(data["hint"])
+    if data["more_entries"] or data["more_issues"]:
+        lines.append("Use --json for all entries, skipped bodies and generated code.")
+    if data.get("next"):
+        label = "Preview selection" if data.get("selectable") else "Write a draft"
+        lines.append(f"{label}   " + join(data["next"]["argv"][:-1]))
+    return "\n".join(lines)
+
+
 def _translate(a):
-    from .agent import selection_hint
+    from .agent import preview, selection_hint
     from .translate import _batches, describe, translate
     if a.source == Path("-"):
+        require(not a.preview, "stdin is already a static preview. Omit --preview.")
         from .snippet import MAX_SOURCE_BYTES, snippet
         require(a.language and len(a.language) == 1, "use exactly one --language with stdin")
         require(not (a.out or a.destination or a.check or a.verify),
@@ -263,7 +289,9 @@ def _translate(a):
     out = a.out or a.destination or Path("blood-port")
     data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
                      check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
-                     seed=a.seed, low=a.min, high=a.max, compiler=a.compiler)
+                     seed=a.seed, low=a.min, high=a.max, compiler=a.compiler, preview=a.preview)
+    if a.preview:
+        return data, "" if a.agent or a.json else _preview_text(preview(a, data, out))
     message = describe(data, out)
     if data.get("missing") or not (a.json or a.agent):
         if selection := selection_hint(data):

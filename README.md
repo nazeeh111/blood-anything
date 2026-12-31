@@ -40,10 +40,10 @@ Use [uv](https://github.com/astral-sh/uv) with Python 3.11+ on macOS or Linux.
 
 ```sh
 uv tool install git+https://github.com/nazeeh111/blood-anything.git
-blood-anything doctor
+blood-anything translate . --preview
 ```
 
-From a checkout, use `./bin/blood-anything`. Translation works without a compiler. For verification and acceleration, [install Blood and Clang](docs/install.md#compile-ports).
+Try it at the root of a project. [Preview](docs/translation.md#preview-a-project) shows callable functions, inferred types and skips without running your code or writing a draft. Translation needs no compiler. For verification and acceleration, [install Blood and Clang](docs/install.md#compile-ports) and run `blood-anything doctor`. From a checkout, use `./bin/blood-anything`.
 
 **Track official Blood releases.** [Connect once](docs/install.md#follow-official-blood-releases) for hourly checks on compiler use. If `verify` finds an update, it tries your project with the new compiler before switching. A mismatch keeps the current version active.
 
@@ -57,7 +57,7 @@ For [live checks while idle](docs/install.md#follow-the-release-feed-while-idle)
 
 ```sh
 blood-anything skill codex       # or claude, opencode, all
-blood-anything status --agent
+blood-anything translate src --preview --agent
 ```
 
 > Translate the hot function in src/score.py to Blood. Keep my edits. Test real inputs and edge cases. Show me the smallest failure or the evidence, and how to roll back.

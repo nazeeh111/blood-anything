@@ -165,7 +165,11 @@ def check_selection(invoke, cwd, full):
     (cwd / "parts.py").write_text("def _needs_review(data: bytes):\n"
                                   "    return any(b >= 192 for b in data if b != 255)\n")
     options = ["--target", "both", "--count", "11"]
+    planned = json.loads(invoke("translate", "parts.py", "parts", *options, "--preview", "--json"))
+    require(planned["status"] == "preview" and not (cwd / "parts").exists(), "project preview wrote a draft")
     initial = json.loads(invoke("translate", "parts.py", "parts", *options, "--agent"))
+    require(planned["code"] == {p.name: p.read_text() for p in (cwd / "parts/port").iterdir()},
+            "installed preview differed from the draft")
     saved = cwd / "parts/translation.json"
     original = saved.read_bytes()
     command = ["translate", "-f", "_needs_review", *options, "parts.py", "parts-selected", "--agent"]

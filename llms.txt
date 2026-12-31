@@ -16,7 +16,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 
 - [Agent workflow](docs/agents.md#machine-contract) — Resume with `blood-anything status --agent`. Use `--agent` for concise JSON and `--json` for full evidence.
 - [MCP](docs/agents.md#optional-mcp-server) — Translate inline source without running it or altering the project.
-- [Automatic translation](docs/translation.md) — Translate a file, directory or Cargo workspace. Inspect emitted functions and skips.
+- [Automatic translation](docs/translation.md#preview-a-project) — Use `translate PATH --preview --agent` for signatures and skips without writing. Drop `--preview` for editable Blood.
 - [Standalone commands](docs/translation.md#translate-a-python-command) — Python text and integer input or [Node argument arrays](docs/translation.md#translate-a-node-command) with local JS/TS helpers.
 - [Python Unicode example](docs/translation.md#translate-unicode-text) — Translate two unmodified edit-distance algorithms and call them on text.
 - [Python API](docs/translation.md#call-a-verified-port-from-python) — Switch between Python, shadow and native execution.

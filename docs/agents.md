@@ -26,6 +26,19 @@ or point the agent to the [portable skill](../src/blood_anything/skills/blood-an
 > edge cases. Time the application. Show the smallest failure or the evidence
 > path and how to roll back. Keep the original selected.
 
+## Preview an unfamiliar project
+
+```sh
+blood-anything translate src draft --preview --agent
+```
+
+Look at `entries` for source locations and inferred signatures, then read
+`issues` and `more_issues`. For a full inventory and the actual generated
+Blood, use `--preview --json`. No project code runs and no draft is written.
+When the destination is free, `next.argv` can propose writing a draft.
+For a single private function it offers a second preview with an explicit
+selection, so you can review the resulting interface before writing.
+
 ## First port
 
 For a library, check `exports` before running verification. When a draft
@@ -142,7 +155,7 @@ program's response.
 | Key | How to use it |
 | --- | --- |
 | `version`, `command`, `exit` | Schema version 1, command name and process exit code |
-| `status` | Distinguish generated code (`emitted`), compiler acceptance (`checked`) and observed agreement (`sampled`) |
+| `status` | Distinguish an in-memory project preview (`preview`), generated code (`emitted`), compiler acceptance (`checked`) and observed agreement (`sampled`) |
 | `partial`, `issues`, `more_issues` | Inspect up to five translation issues. Open `report` for every skip. |
 | `edit`, `plans`, `evidence`, `regression` | Local paths when available |
 | `available`, `selectable`, `hint` | Recover an exact source name or choose a private function. A missing selector stops automatic verification. |
