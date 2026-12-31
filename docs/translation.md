@@ -150,7 +150,10 @@ dependency and build directories. Repeat `--language` to filter files.
   fall outside this resolver.
 * **Rust** resolves declared modules such as `mod prices;` in `lib.rs` or
   `main.rs`. Supply exactly one of `prices.rs` and `prices/mod.rs`. Call
-  `crate::prices::discount(n)` or use `use crate::prices::discount as rebate;`.
+  `crate::prices::discount(n)` or import it with
+  `use crate::prices::{cost, discount as rebate};`. A flat group can name
+  functions from a sibling module or direct Cargo dependency. Nested groups
+  and wildcard imports require explicit names.
   Pass `Cargo.toml` for the root package and in-tree workspace `members`, subject
   to `exclude`. Discovery skips crate-root `build.rs`. Verification uses
   `rustc` directly for [selected in-tree path dependencies](rust.md#translate-a-cargo-workspace),
@@ -178,7 +181,11 @@ including helpers. `exports` counts callable entry points. Check `partial`,
 
 Partial output can exit successfully. Add `--strict` to exit 2 on any partial
 result. A missing requested name, no emitted bodies or a setup error also exits
-2. A `mismatch` exits 1 and reports the reduced failing request.
+2. When a requested name is missing, `translate` preserves the partial draft
+and skips both `--check` and `--verify`. Check `available` for exact names,
+then retry in a fresh directory. If two modules declare the same name,
+select a single source file when it is self-contained.
+A `mismatch` exits 1 and reports the reduced failing request.
 
 ## Choose library inputs
 

@@ -14,6 +14,68 @@ def methods(source):
 
 
 class RustModel(unittest.TestCase):
+    def test_immutable_slice_iterators_share_the_direct_value_loop(self):
+        for binding, source, item in (
+                ("x", "xs", "*x"), ("&x", "xs.iter()", "x"), ("x", "xs.iter()", "*x"),
+                ("x", "xs.into_iter()", "*x"), ("x", "xs.iter().copied()", "x"),
+                ("x", "xs.iter().cloned()", "x"), ("x", "xs.into_iter().copied()", "x")):
+            with self.subTest(binding=binding, source=source):
+                fn = methods(f"""
+                    pub fn sum(xs: &[i64]) -> i64 {{
+                        let mut n: i64 = 0;
+                        for {binding} in {source} {{ n = n.wrapping_add({item}); }}
+                        n
+                    }}
+                """)["sum"]
+                self.assertFalse(fn.reason, fn.reason)
+                self.assertIn("for v_x in v_xs {", fn.code)
+                self.assertIn("v_n = (v_n).wrapping_add(v_x)", fn.code)
+                self.assertFalse(fn.calls)
+
+    def test_slice_loop_does_not_elide_invalid_or_effectful_methods(self):
+        for binding, source, item in (
+                ("x", "xs.iter()", "x"), ("&x", "xs.iter()", "*x"),
+                ("x", "xs.iter().cloned()", "*x"), ("&x", "xs.iter().copied()", "x"),
+                ("x", "xs.iter().copied().cloned()", "x"), ("x", "xs.copied()", "x"),
+                ("x", "xs.iter_mut()", "*x"), ("x", "xs.iter(1)", "*x"),
+                ("x", "xs.iter().copied(1)", "x"), ("x", "xs.iter().rev()", "*x"),
+                ("x", "n.iter()", "*x")):
+            with self.subTest(binding=binding, source=source, item=item):
+                fns = methods(f"""
+                    fn bad(xs: &[i64]) -> i64 {{
+                        let mut n: i64 = 0;
+                        for {binding} in {source} {{ n = n.wrapping_add({item}); }}
+                        n
+                    }}
+                    fn sibling(xs: &[i64]) -> i64 {{ 1 }}
+                """)
+                self.assertTrue(fns["bad"].reason, fns["bad"].code)
+                self.assertFalse(fns["bad"].code)
+                self.assertTrue(fns["sibling"].code)
+
+    def test_local_trait_can_change_slice_iteration(self):
+        fns = methods("""
+            mod ext {
+                pub trait Head<'a> { fn iter(self) -> std::slice::Iter<'a, i64>; }
+                impl<'a> Head<'a> for &'a [i64] {
+                    fn iter(self) -> std::slice::Iter<'a, i64> { self[..1].iter() }
+                }
+            }
+            use ext::Head;
+            fn ambiguous(xs: &[i64]) -> i64 {
+                let mut n: i64 = 0;
+                for x in xs.iter() { n += *x; }
+                n
+            }
+            fn direct(xs: &[i64]) -> i64 {
+                let mut n: i64 = 0;
+                for x in xs { n += *x; }
+                n
+            }
+        """)
+        self.assertIn("ambiguous Rust slice iterator", fns["ambiguous"].reason)
+        self.assertTrue(fns["direct"].code)
+
     def test_record_updates_inherit_in_order_from_the_right_binding(self):
         fns = methods("""
             pub struct State { pub hits: i64, pub visits: u64, pub active: bool }

@@ -145,14 +145,40 @@ def generics(root):
     check((report["emitted"], report["exports"], report["verified_samples"]) == (4, 4, 128), report)
 
 
+def slices(root):
+    """Replay the same extreme i64 values through borrowed and by-value loops."""
+    loops = [("x in xs", "*x"), ("&x in xs.iter()", "x"), ("x in xs.iter()", "*x"),
+             ("x in xs.into_iter()", "*x"), ("x in xs.iter().copied()", "x"),
+             ("x in xs.iter().cloned()", "x"), ("x in xs.into_iter().copied()", "x")]
+    inputs = [[xs] for xs in ([], [0], [-5, 8, 1], [2**63-1, 1], [-2**63, -1], [-2**63, 2**63-1])]
+    source, cases = [], []
+    for i, (binding, item) in enumerate(loops):
+        source.append(f"""pub fn sum{i}(xs: &[i64]) -> i64 {{
+    let mut n: i64 = 0;
+    for {binding} {{ n = n.wrapping_add({item}); }}
+    n
+}}
+""")
+        cases.append(json.dumps(dict(function=f"sum{i}", inputs=inputs)))
+    (root / "slices.rs").write_text("".join(source))
+    (root / "calls.jsonl").write_text("\n".join(cases) + "\n")
+    report = cli(root, "translate", "slices.rs", "draft", "--strict", "--verify",
+                 "--cases", "calls.jsonl", "--target", "both")
+    check(report["exports"] == len(loops) and report["verified_samples"] == len(inputs) * len(loops), report)
+
+
 def workspace(root):
-    for name, text in WORKSPACE.items():
+    files = {**WORKSPACE,
+             "unit/src/lib.rs": "pub fn price(x:i32)->i32 { x*2 }\npub fn tax(x:i32)->i32 { x+1 }\n",
+             "rates/src/lib.rs": "use unit_cost::{price, tax as levy,};\n"
+                                 "pub fn adjust(x:i32)->i32 { price(x) + levy(x) }\n"}
+    for name, text in files.items():
         path = root / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(text)
     report = cli(root, "translate", "Cargo.toml", "draft", "-f", "total", "--strict", "--verify",
                  "--target", "both")
-    check((report["emitted"], report["exports"], report["verified_samples"]) == (3, 1, 32), report)
+    check((report["emitted"], report["exports"], report["verified_samples"]) == (4, 1, 32), report)
     path = root / "unit/Cargo.toml"
     path.write_text(path.read_text() + "\n# changed\n")
     check(cli(root, "status", "draft")["status"] == "stale", "manifest drift")
@@ -210,7 +236,7 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell, predicates, records):
+    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

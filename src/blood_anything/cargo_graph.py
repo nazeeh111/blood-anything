@@ -9,6 +9,7 @@ import re
 import tomllib
 
 from .core import Problem, digest, require
+from .translate_links import rust_imports
 from .translate_rust import _SCALARS, _items
 from .translate_tokens import Cursor, lex
 
@@ -217,19 +218,17 @@ def _imports(items, dependencies):
                     if words[i+1] == "::" and words[i+3] == "(" and (i == 0 or words[i-1] != "::"):
                         calls.add((words[i], words[i+2]))
             continue
-        require(len(head) >= 2 and not item.reason and item.body is None and "*" not in head,
-                "expected unconditional, individual Rust imports")
-        alias = head[-1]
-        require(alias not in used, f"ambiguous Rust alias {alias}")
-        used.add(alias)
-        path = head[1:-2] if head[-2] == "as" else head[1:]
-        if len(path) == 1 and path[0] in dependencies and alias != path[0]:
-            require(alias not in crates, f"ambiguous Rust crate alias {alias}")
-            crates[alias] = dependencies[path[0]]
-        if len(path) == 3 and path[1] == "::" and path[0] in dependencies:
-            exports = dependencies[path[0]]
-            if path[2] in exports:
-                bindings[alias] = exports[path[2]]
+        require(not item.reason, "expected unconditional Rust imports")
+        for path, alias in rust_imports(head, item.body):
+            require(alias not in used, f"ambiguous Rust alias {alias}")
+            used.add(alias)
+            if len(path) == 1 and path[0] in dependencies and alias != path[0]:
+                require(alias not in crates, f"ambiguous Rust crate alias {alias}")
+                crates[alias] = dependencies[path[0]]
+            if len(path) == 3 and path[1] == "::" and path[0] in dependencies:
+                exports = dependencies[path[0]]
+                if path[2] in exports:
+                    bindings[alias] = exports[path[2]]
     require(not used.intersection(dependencies), "Rust declaration shadows a Cargo dependency")
     for crate, name in sorted(calls):
         if crate in crates and name in crates[crate]:

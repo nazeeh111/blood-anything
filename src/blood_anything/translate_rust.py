@@ -177,6 +177,8 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
                 raise c.error(f"Rust {kind} requires an identifier")
             result.append(_Item(module, header, body, visible and public, reason))
         elif kind == "use":
+            if body is not None:
+                c.take(";")
             result.append(_Item(module, header, body, visible and public, reason))
         elif foreign and not header and body is not None:
             result.extend(_items(Cursor(body, "rust"), module, visible, reason))

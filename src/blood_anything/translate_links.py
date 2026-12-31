@@ -132,7 +132,31 @@ def _rust_items(tokens):
                 c.take()
         head = [t.text for t in tokens[start:c.i]]
         body = None if c.accept(";") else c.group()
+        if head[:1] == ["use"] and body is not None:
+            c.take(";")
         yield head, body, public, active
+
+
+def rust_imports(head, body):
+    """Expand a flat Rust use group into the same paths and aliases as individual imports."""
+    require(len(head) > 1 and "*" not in head, "expected an explicit Rust import")
+    if body is None:
+        path = head[1:-2] if head[-2] == "as" else head[1:]
+        yield path, head[-1]
+        return
+    reserved = {"self", "Self", "super", "crate", "_"}
+    prefix = head[3:] if head[1:3] == ["crate", "::"] else head[1:]
+    require(len(prefix) == 2 and prefix[1] == "::" and prefix[0].isidentifier()
+            and prefix[0] not in reserved and body, "expected named imports from a direct Rust module")
+    names = Cursor(body, "rust")
+    while names.peek():
+        require(names.peek() != "*", "Rust glob imports need an explicit list of names")
+        name = names.identifier()
+        alias = names.identifier() if names.accept("as") else name
+        require(name not in reserved and alias not in reserved and names.peek() in {"", ","},
+                "expected a flat Rust import group with named leaves and optional aliases")
+        names.accept(",")
+        yield [*head[1:], name], alias
 
 
 def _rust_module(path, source):
@@ -145,17 +169,15 @@ def _rust_module(path, source):
         kind, name = head[:2]
         if kind == "mod":
             _add(children, name, active and body is None)
-        if kind == "use" and body is None:
-            alias = head[-1]
-            parts = head[1:-2] if head[-2] == "as" else head[1:]
-            if parts[:2] == ["crate", "::"]:
-                parts = parts[2:]
-            elif not root:
-                active = False
-            if active and len(parts) == 3 and parts[1] == "::" and alias.isidentifier():
-                imports.append((alias, parts[0], parts[2]))
-            else:
-                _add(module.bindings, alias, None)
+        if kind == "use":
+            for parts, alias in rust_imports(head, body):
+                absolute = parts[:2] == ["crate", "::"]
+                if absolute:
+                    parts = parts[2:]
+                if active and (root or absolute) and len(parts) == 3 and parts[1] == "::" and alias.isidentifier():
+                    imports.append((alias, parts[0], parts[2]))
+                else:
+                    _add(module.bindings, alias, None)
         if kind == "fn":
             # A widened narrow result would lose the original arithmetic width.
             safe = active and body is not None and head[-1] not in _NARROW

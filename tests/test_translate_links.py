@@ -108,6 +108,19 @@ class StaticLinks(unittest.TestCase):
             "src/score.rs": {"add": ("src/math/mod.rs", "increment"),
                              "math__increment": ("src/math/mod.rs", "increment")}})
 
+    def test_rust_grouped_siblings_and_root_aliases(self):
+        files = {"lib.rs": "mod fees; mod cart; use fees::{price, tax as levy};",
+                 "fees.rs": "pub fn price(n:i32)->i32{n*2} pub(crate) fn tax(n:i32)->i32{n+1}",
+                 "cart.rs": "use crate::fees::{price, tax as levy,};"}
+        expected = {"price": ("fees.rs", "price"), "levy": ("fees.rs", "tax")}
+        self.assertEqual(resolve(files), {"lib.rs": expected, "cart.rs": expected})
+        for statement in ("use fees::{price, tax};", "#[cfg(test)] use crate::fees::{price};",
+                          "use crate::fees::{price, *};", "use crate::fees::{price} as other;",
+                          "use crate::fees::{price, tax as price};",
+                          "use crate::fees::{price}; fn price(n:i32)->i32{n}"):
+            with self.subTest(statement=statement):
+                self.assertNotIn("cart.rs", resolve(files | {"cart.rs": statement}))
+
     def test_rust_refuses_guessed_or_conditional_modules(self):
         files = {"lib.rs": "mod math; mod score;",
                  "score.rs": "use crate::math::add;",

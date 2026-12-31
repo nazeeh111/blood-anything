@@ -142,6 +142,41 @@ class CargoGraph(unittest.TestCase):
                 self.assertIn(self.mid, errors)
                 self.assertNotIn(self.mid, links)
 
+    def test_grouped_imports_use_the_same_workspace_edges_and_visibility(self):
+        self.write(self.mid, """pub fn amount(n:i32)->i32{n*2}
+            pub fn tax(n:i32)->i32{n+1}
+            pub(crate) fn private(n:i32)->i32{n}""")
+        caller = "pub fn checkout(n:i32)->i32{amount(n)+levy(n)}"
+        self.write(self.top, "use fees::amount; use fees::tax as levy; " + caller)
+        expected = self.snapshot()[3][self.top]
+        self.write(self.top, "use fees::{amount, /* renamed */ tax as levy,}; " + caller)
+        self.assertEqual(self.snapshot()[3][self.top], expected)
+        report = translate(self.workspace, self.base / "draft", functions=["checkout"])
+        self.assertEqual((report["emitted"], report["exports"]), (3, 1))
+        rows = {r["path"]: r["functions"] for r in report["files"]}
+        self.assertEqual(rows[self.top][0]["calls"], [self.mid + ":amount", self.mid + ":tax"])
+        self.write(self.top, "use fees::{amount, private as levy}; " + caller)
+        self.assertEqual(self.snapshot()[3][self.top], {"amount": (self.mid, "amount")})
+
+    def test_unsupported_or_ambiguous_group_never_publishes_partial_imports(self):
+        for statement, reason in [
+            ("use fees::{adjust, *};", "glob"),
+            ("use fees::{adjust, nested::{helper}};", "flat Rust import"),
+            ("use fees::{self, adjust};", "named leaves"),
+            ("use fees::{adjust as _};", "named leaves"),
+            ("use fees::{adjust} as other;", "expected ';'"),
+            ("use fees::{adjust}", "expected ';'"),
+            ("#[cfg(test)] use fees::{adjust};", "unconditional"),
+            ("use fees::{adjust, item as adjust};", "ambiguous Rust alias"),
+            ("use fees::{adjust}; use fees::adjust;", "ambiguous Rust alias"),
+            ("use fees::{adjust as fees};", "shadows a Cargo dependency"),
+        ]:
+            with self.subTest(statement=statement):
+                self.write(self.top, statement)
+                _, _, _, links, errors = self.snapshot()
+                self.assertIn(reason, errors[self.top])
+                self.assertNotIn(self.top, links)
+
     def test_one_pass_for_shared_and_transitive_imports(self):
         from unittest.mock import patch
         from blood_anything import cargo_graph as graph_module

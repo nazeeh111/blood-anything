@@ -550,9 +550,23 @@ class _Emit(Emitter):
         return super().statement(node)
 
     def for_header(self, node):
-        source = self.expr(node.iter, _SLICE)
+        # A Blood slice loop already yields values. Track the Rust borrow
+        # depth separately so only borrowed items allow an explicit *.
+        source, copied = node.iter, node.copied
+        if isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute):
+            if source.func.attr in {"copied", "cloned"}:
+                require(not source.args and not copied,
+                        "copied() and cloned() yield values, use a plain loop binding")
+                require("." + source.func.attr not in self.shadowed, "ambiguous Rust iterator adapter")
+                source, copied = source.func.value, True
+            require(isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute)
+                    and source.func.attr in {"iter", "into_iter"} and not source.args,
+                    "expected an immutable slice iterator, optionally followed by copied() or cloned()")
+            require("." + source.func.attr not in self.shadowed, "ambiguous Rust slice iterator")
+            source = source.func.value
+        source = self.expr(source, _SLICE)
         var = self.fresh("v_" + node.target.id)
-        self.env[node.target.id] = Value(var, "i64" if node.copied else "&i64")
+        self.env[node.target.id] = Value(var, "i64" if copied else "&i64")
         return [], f"for {var} in {source.code}", []
 
 
@@ -618,6 +632,11 @@ def lower_records(source: str, path: str, *, scalars: list[Function] | None = No
     items = list(_items(Cursor(tokens, "rust")))
     model = Model()
     declarations, shadowed = {}, set()
+    # A local extension trait can bind a method on a reference before
+    # autoderef reaches the slice. Include traits in nested modules.
+    if any(t.text == "trait" for t in tokens):
+        shadowed.update("." + name.text for prev, name in pairwise(tokens)
+                        if prev.text == "fn" and name.text in {"iter", "into_iter", "copied", "cloned"})
     types = {i.head[1].text for i in items if not i.owner and i.head[0].text in {"struct", "enum"}}
     blocked = {name: f"shadowed Rust type {name}" for i in items if not i.owner
                for name in shadowed_types(i.head, i.body)}

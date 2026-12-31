@@ -81,6 +81,37 @@ Manifests and source hashes protect the replay. After a source change, `sync`
 reports affected callers and can write a new, unverified draft while preserving
 nonconflicting edits. If nothing changed, the original draft remains current.
 
+The [workspace replay](../scripts/check_migration.py) also tests a flat
+group of named imports across crates. The call to `adjust` reaches both
+`price` and `tax`, including the local alias.
+
+```rust
+use unit_cost::{price, tax as levy};
+
+pub fn adjust(x: i32) -> i32 { price(x) + levy(x) }
+```
+
+## Iterate over borrowed integers
+
+```rust
+pub fn total(xs: &[i64]) -> i64 {
+    let mut n: i64 = 0;
+    for x in xs.iter().copied() {
+        n = n.wrapping_add(x);
+    }
+    n
+}
+```
+
+For a shared slice, `iter()` and `into_iter()` yield references. Use
+`*x` to read the value or `for &x` to bind it directly. Adding `.copied()`
+or `.cloned()` yields the integer itself. Mutable iterators and custom
+iterator methods are outside this subset.
+
+Run `python3 scripts/check_migration.py slices workspace` to compare
+Rust with native and WebAssembly builds. The slice tests include empty
+input and wraparound at both signed 64-bit limits.
+
 ## Call a generic helper from concrete Rust
 
 Select the public, concrete wrapper. Blood Anything can specialize a single
