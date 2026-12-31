@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .core import require
-from .translate_js import parse
+from .translate_js import _JS, parse
 from .translate_links import _relative
 from .translate_text import string_literal
 from .translate_tokens import Cursor, _number, lex
@@ -43,12 +43,40 @@ class _Command(Cursor):
         names.add(name)
         return name
 
+    def arrow(self, names, constants):
+        """Consume exactly one synchronous arrow. Leave subsequent statements visible."""
+        parser = _JS(self.tokens, self.language, names, constants)
+        parser.i = self.i
+        grouped = parser.accept("(")
+        while not grouped or parser.peek() != ")":
+            name = self.bind(parser.parameters, parser.identifier())
+            parser.declare(name, True)
+            if not grouped:
+                break
+            parser.annotation()
+            if not parser.accept(","):
+                break
+        if grouped:
+            parser.take(")")
+            parser.annotation()
+        if parser.newline():
+            raise parser.error("line break before arrow")
+        parser.take("=>")
+        # Reuse the expression grammar for ASI. Scanning to the next ';'
+        # can swallow a top-level effect following a semicolon-free arrow.
+        if parser.peek() == "{":
+            parser.block()
+        else:
+            parser.expr()
+        parser.end()
+        self.i = parser.i
+
     def declarations(self, path, *, module=False):
-        names = set()
-        allowed = {"import", "export", "function", ";"}
-        if module:
-            allowed.add("const")
-        while self.peek() in allowed:
+        names, constants = set(), {}
+        while self.peek() in {"import", "export", "function", "const", ";"}:
+            if not module and self.peek() == "const" and not (
+                    self.peek(2) == "=" and (self.peek(3) == "(" or self.peek(4) == "=>")):
+                break  # The remaining const declarations must match the exact argv grammar.
             if self.accept(";"):
                 continue
             if self.accept("import"):
@@ -64,14 +92,20 @@ class _Command(Cursor):
                 self.end()
             else:
                 self.accept("export")
-                if module and self.accept("const"):
-                    self.bind(names, self.identifier())
-                    if self.language == "typescript" and self.accept(":"):
+                if self.accept("const"):
+                    name = self.bind(names, self.identifier())
+                    annotated = module and self.language == "typescript" and self.accept(":")
+                    if annotated:
                         self.take("number")
                     self.take("=")
+                    if not annotated and (self.peek() == "(" or self.peek(1) == "=>"):
+                        self.arrow(names, constants)
+                        continue
+                    if not module:
+                        raise self.error("expected a named arrow helper")
                     value = self.take()
                     try:
-                        _number(value, self.language)
+                        constants[name] = _number(value, self.language).value
                     except ValueError:
                         raise self.error("expected a numeric literal constant") from None
                     self.end()
@@ -167,7 +201,7 @@ def validate_helper(source: str, path: str) -> None:
     c, _ = _cursor(source, path)
     c.declarations(str(path), module=True)
     if c.peek():
-        raise c.error("expected only named imports, literal constants and function declarations")
+        raise c.error("expected only named imports, literal constants and named helpers")
 
 
 def parse_command(source: str, path: str) -> Command:
