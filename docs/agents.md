@@ -87,6 +87,60 @@ replays an unchanged control and temporary edits. Only repeatable differences
 count as `detected`. A survivor may need a better test or be equivalent. Build
 failures, timeouts and traps are inconclusive. Use `--json` for each outcome.
 
+## Find one wrong answer in 4,294,967,296
+
+A one-character edit can change exactly one answer. Try this in a fresh
+directory. The first two commands need only Blood Anything.
+
+```sh
+printf 'def charge(n): return 9 if n < 1000003 else 23\n' > rates.py
+blood-anything translate rates.py rates --target both
+```
+
+Change `<` to `<=` in `rates/port/port.blood`. Check the full signed 32-bit
+range and save the failing input for replay.
+
+```sh
+blood-anything prove rates --min -2147483648 --max 2147483647 --case-out edge.jsonl --agent
+```
+
+Expect exit 1. Python returns 23 and the edited Blood returns 9 at
+**1,000,003**. The checker partitions the domain using thresholds from
+both bodies. Here the two comparisons split the domain into three regions,
+including the single input where the answers differ. Use `--json` to see the
+bounds and polynomial for each region examined.
+
+The saved file contains one line.
+
+```json
+{"function":"charge","inputs":[[1000003]]}
+```
+
+With the [toolchain](install.md#compile-ports) installed, replay that case
+against the compiled port. This runs your source and should exit 1 with a
+regression path. Change `<=` back to `<` before the last two commands.
+
+```sh
+blood-anything verify rates --target both --cases edge.jsonl
+# Restore the strict comparison in rates/port/port.blood.
+blood-anything prove rates --min -2147483648 --max 2147483647
+blood-anything verify rates
+```
+
+The proof covers the return values for all integers in the requested range.
+The compiled check covers the saved input. Run the [complete repair](../scripts/check_migration.py)
+with `python3 scripts/check_migration.py guarded_return` from a checkout.
+
+- Supported guards compare one integer parameter to a constant with `<`,
+  `<=`, `==`, `!=`, `>=` or `>`. Each path must return a polynomial built
+  from parameters, integer literals, addition, subtraction and multiplication.
+  Branches with assignments or calls are outside this grammar.
+- At most 128 regions are checked. Possible overflow or an unresolved identity
+  gives `inconclusive` unless another region supplies a concrete mismatch.
+- `--case-out` writes a **new** file outside a single-export draft only on a
+  counterexample. Check `case_path` or `case_error`. A fresh draft can suggest
+  the replay in `next.argv`. Existing verification plans keep their inputs.
+
 ## After a Blood upgrade
 
 For [live release events](install.md#follow-the-release-feed-while-idle), consume

@@ -25,6 +25,36 @@ class Client(unittest.TestCase):
         self.assertEqual((doc["version"], doc["exit"]), (1, code))
         return doc
 
+    def test_counterexample_to_replay_does_not_run_code_or_overwrite_a_case(self):
+        sentinel = self.cwd / "ran"
+        (self.cwd / "rates.py").write_text(f"open({str(sentinel)!r}, 'w').close()\n"
+                                           "def charge(n): return 9 if n < 1000003 else 23\n")
+        self.invoke("translate", "rates.py", "draft", "--target", "both", "--agent")
+        args = ("prove", "draft", "--min", "-2147483648", "--max", "2147483647", "--agent")
+        dest = self.cwd / "--rare case.jsonl"
+        proof = self.invoke(*args, "--case-out", "./--rare case.jsonl")
+        self.assertEqual(proof["status"], "proved")
+        self.assertEqual(proof["functions"][0]["region_count"], 2)
+        self.assertFalse(dest.exists())
+        path = self.cwd / "draft/port/port.blood"
+        path.write_text(path.read_text().replace(" < ", " <= "))
+        reply = self.invoke(*args, "--case-out", "./--rare case.jsonl", code=1)
+        self.assertEqual(reply["case"], {"function": "charge", "inputs": [[1000003]]})
+        self.assertEqual(json.loads(dest.read_text()), reply["case"])
+        self.assertEqual(reply["next"], {
+            "argv": ["blood-anything", "verify", "--target", "both", "--cases", "./--rare case.jsonl",
+                     "draft", "--agent"], "runs_code": True})
+        dest.write_text("keep\n")
+        for arg in ("./--rare case.jsonl", "draft/port/other.blood"):
+            refused = self.invoke(*args, "--case-out", arg, code=1)
+            self.assertEqual(refused["status"], "counterexample")
+            self.assertIn("case_error", refused)
+            self.assertNotIn("next", refused)
+            self.assertNotIn("case_path", refused)
+        self.assertEqual(dest.read_text(), "keep\n")
+        self.assertFalse((self.cwd / "draft/port/other.blood").exists())
+        self.assertFalse(sentinel.exists())
+
     def test_stdin_is_static_and_returns_real_source(self):
         app = "raise RuntimeError('never run me')\n" + SOURCE
         result = self.invoke("translate", "-", "--language", "python", "--agent", data=app.encode())

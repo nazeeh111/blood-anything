@@ -77,6 +77,30 @@ def arithmetic(root):
     check(cli(root, "prove", "fresh")["status"] == "proved", "updated fee")
 
 
+def guarded_return(root):
+    """A one-in-2**32 error must turn into a real, replayable regression."""
+    (root / "rates.py").write_text("def charge(n):\n    if n < 1000003:\n        return 9\n    return 23\n")
+    cli(root, "translate", "rates.py", "draft", "--target", "both")
+    args = ("prove", "draft", "--min", "-2147483648", "--max", "2147483647")
+    path = root / "draft/port/port.blood"
+    initial = path.read_text()
+    check(initial.count(" < ") == 1, "expected an exclusive threshold")
+    path.write_text(initial.replace(" < ", " <= "))
+    failure = cli(root, *args, "--case-out", "edge.jsonl", code=1)
+    case = {"function": "charge", "inputs": [[1000003]]}
+    check(failure["status"] == "counterexample" and failure["case"] == case
+          and json.loads((root / "edge.jsonl").read_text()) == case, failure)
+    replay = ["verify", "--target", "both", "--cases", "edge.jsonl", "draft"]
+    check(failure["next"] == {"argv": ["blood-anything", *replay, "--agent"], "runs_code": True}, failure)
+    mismatch = cli(root, *replay, "--budget", "0", code=1)
+    check(mismatch["status"] == "mismatch" and (root / mismatch["regression"]).is_file(), mismatch)
+    path.write_text(initial)
+    check(cli(root, *args)["status"] == "proved", "guard repair failed")
+    fixed = cli(root, "verify", "draft")
+    check(fixed["status"] == "sampled" and fixed["targets"] == ["native", "wasm"], fixed)
+    check((root / mismatch["regression"]).is_file(), "lost saved regression")
+
+
 def module(root):
     (root / "meter.rs").write_text(RUST)
     cli(root, "translate", "meter.rs", "draft", "--strict")
@@ -282,7 +306,7 @@ if __name__ == "__main__":
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
     for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices,
-                 local_bindings, edited_helpers):
+                 local_bindings, edited_helpers, guarded_return):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

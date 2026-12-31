@@ -9,7 +9,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 - [Accelerate a command](docs/accelerate.md) — `go --accelerate` tests trusted Python and Node workloads. Switch only on a measured win. [Try multiple input sizes](docs/accelerate.md#try-several-input-sizes).
 - [Rust to Blood](docs/rust.md) — Concrete types, mutable methods, bounded iterators and local Cargo path dependencies.
 - [Persistent translator](docs/agents.md#persistent-translator) — Send inline source over JSON Lines to `blood-anything serve`.
-- [Proof and replay](docs/agents.md#first-port) — Separate supported integer proofs, sampled behavior and mutation tests.
+- [Proof and replay](docs/agents.md#find-one-wrong-answer-in-4294967296) — Check bounded Python and Blood integer returns, save an exact counterexample and replay it against compiled code.
 - [Compiler upgrades](docs/install.md#follow-official-blood-releases) — Opt in with `toolchain sync --follow`. If `verify` discovers a release, the project must pass before switching. Use [toolchain watch](docs/install.md#follow-the-release-feed-while-idle) for live SDK checks and [compare both versions](docs/install.md#compare-your-application-after-an-upgrade) with `verify PORT --against previous`.
 - [Continuous updates](docs/agents.md#resume-after-a-change) — Inspect affected functions and preserve edits in a sibling draft.
 - [Verified exports](docs/accelerate.md#export-the-verified-build) — Copy and check the exact native or Wasm build.

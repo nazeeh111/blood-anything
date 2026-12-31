@@ -1,4 +1,4 @@
-"""A read-only equivalence check for straight-line Python and editable Blood.
+"""A read-only equivalence check for integer Python and editable Blood.
 
 Both readers consume the *current* definitions. Neither runs the source, uses the
 translator's expression rewrites, or assumes that an edited file still behaves
@@ -9,13 +9,15 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from .core import Problem, blood_sources, digest, file_hash, key, load, require
+from .proof_regions import MAX, MIN, regions
 from .status import _path
 from .translate_py import _check_encoding
 
-MIN, MAX = -(2**31), 2**31 - 1
+_MAX_REGIONS = 128
 _SCOPE = ("Return values of the listed Python and Blood function bodies for all "
           "integer arguments in the inclusive domain. Excludes module execution, "
           "compilation, ABI and runtime behavior.")
@@ -75,7 +77,7 @@ def _substitute(poly, name, value):
     return out
 
 
-def _witness(a, b, names, low, high):
+def _witness(a, b, names, bounds):
     """Specialize one variable at a time, pruning identically zero branches.
 
     A nonzero coefficient of degree d in that variable has at most d roots.
@@ -89,6 +91,7 @@ def _witness(a, b, names, low, high):
         if index == len(names):
             return []
         name = names[index]
+        low, high = bounds[name]
         degree = max(term.count(name) for term in difference)
         for value in range(low, min(high, low + degree) + 1):
             attempts += 1
@@ -117,10 +120,10 @@ class _Value:
 
 
 class _Arithmetic:
-    def __init__(self, names, parameters, low, high):
-        self.env = {p: _Value({(n,): 1}, low, high)
-                    for n, p in zip(names, parameters, strict=True)}
-        self.domain = low, high
+    def __init__(self, bounds, parameters):
+        self.env = {p: _Value({(n,): 1}, *bounds[n])
+                    for n, p in zip(bounds, parameters, strict=True)}
+        self.bounds = bounds
         self.operations = 0
 
     def checked(self, poly, low, high):
@@ -131,7 +134,7 @@ class _Arithmetic:
             low = high = poly.get((), 0)
             for term, coefficient in poly.items():
                 if term:
-                    a, b = self.domain
+                    a, b = self.bounds[term[0]]
                     low += coefficient * (a if coefficient > 0 else b)
                     high += coefficient * (b if coefficient > 0 else a)
         if low < MIN or high > MAX:
@@ -182,7 +185,7 @@ def _annotation(node):
             "expected int or i32 annotations")
 
 
-def _python(fn, low, high):
+def _signature(fn):
     args = fn.args
     require(not (fn.decorator_list or getattr(fn, "type_params", None) or args.defaults
                  or args.kwonlyargs or args.vararg or args.kwarg or fn.type_comment),
@@ -192,8 +195,12 @@ def _python(fn, low, high):
         _annotation(arg.annotation)
     _annotation(fn.returns)
     names = [arg.arg for arg in positional]
-    arithmetic = _Arithmetic(names, names, low, high)
-    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    written = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    parameters = [("arg_" if name in written else "v_") + name for name in names]
+    return names, parameters, fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+
+
+def _python(body, arithmetic):
     require(body and isinstance(body[-1], ast.Return), "expected a final Python return")
     for stmt in body[:-1]:
         if isinstance(stmt, ast.Assign):
@@ -216,9 +223,7 @@ def _python(fn, low, high):
         require(all(isinstance(t, ast.Name) for t in targets), "expected simple local names")
         for target, value in zip(targets, values, strict=True):
             arithmetic.env[target.id] = value
-    written = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    parameters = [("arg_" if name in written else "v_") + name for name in names]
-    return names, parameters, arithmetic.expr(body[-1].value), arithmetic.operations
+    return arithmetic.expr(body[-1].value)
 
 
 # Parse a closed Blood grammar. In particular, no token is discarded by a
@@ -298,8 +303,8 @@ def _definitions(text):
         depth = 1
         while i < len(lines):
             line = lines[i]
-            # Keep unrelated functions with loops and branches distinct. The
-            # selected body's statement parser still rejects all control flow.
+            # Keep unrelated functions distinct. Only the selected body
+            # has to satisfy the proof grammar.
             require(not any(c in line for c in '"\'') and "//" not in line,
                     "unsupported Blood quote or inline comment")
             for char in line:
@@ -318,13 +323,8 @@ def _definitions(text):
     return definitions
 
 
-def _blood(symbol, definition, names, parameters, low, high):
-    export, args, result, body = definition
-    expected = ", ".join(f"{name}: i32" for name in parameters)
-    require(export == symbol and result == "i32" and args == expected,
-            "Blood export or i32 signature does not match the Python function")
+def _blood(body, parameters, arithmetic):
     require(body and body[-1].startswith("return "), "expected a final Blood return")
-    arithmetic = _Arithmetic(names, parameters, low, high)
     for line in body[:-1]:
         store = _STORE.fullmatch(line)
         require(store, "expected a local assignment before the final Blood return")
@@ -334,8 +334,7 @@ def _blood(symbol, definition, names, parameters, low, high):
         else:
             require(old in arithmetic.env and old not in parameters, "invalid Blood assignment")
         arithmetic.env[new or old] = arithmetic.expr(_expression(text))
-    value = arithmetic.expr(_expression(body[-1][7:].strip()))
-    return value, arithmetic.operations
+    return arithmetic.expr(_expression(body[-1][7:].strip()))
 
 
 def _evidence(value, operations):
@@ -348,22 +347,69 @@ def _evidence(value, operations):
     return evidence
 
 
+def _region(evidence, box, parameters, source, candidate):
+    """Check two local blocks or the two return expressions selected by a region."""
+    names = list(box)
+    py, blood = _Arithmetic(box, names), _Arithmetic(box, parameters)
+    original = py.expr(source) if isinstance(source, ast.expr) else _python(source, py)
+    evidence["python"] = _evidence(original, py.operations)
+    port = blood.expr(candidate) if isinstance(candidate, ast.expr) else _blood(candidate, parameters, blood)
+    evidence["blood"] = _evidence(port, blood.operations)
+    a, b = original.polynomial, port.polynomial
+    if a == b:
+        return None
+    # A threshold can isolate one value. Only specialize after checking
+    # every intermediate on the whole region, including that endpoint.
+    for variable, (lo, hi) in box.items():
+        if lo == hi:
+            a, b = _substitute(a, variable, lo), _substitute(b, variable, lo)
+    return _witness(a, b, names, box) if a != b else None
+
+
 def _compare(row, module, definitions, low, high):
     name, symbol = row["name"], row["symbol"]
     matches = [fn for fn in module.body if isinstance(fn, ast.FunctionDef) and fn.name == name]
     require(len(matches) == 1 and matches[0].lineno == row["line"],
             "original Python definition is missing or ambiguous")
-    names, parameters, original, ops = _python(matches[0], low, high)
-    row.update(parameters=names, python=_evidence(original, ops))
+    names, parameters, block = _signature(matches[0])
+    row["parameters"] = names
     require(symbol in definitions, f"missing Blood function {symbol}")
-    port, ops = _blood(symbol, definitions[symbol], names, parameters, low, high)
-    row.update(blood=_evidence(port, ops))
-    if original.polynomial == port.polynomial:
-        row.update(status="proved")
+    export, args, result, body = definitions[symbol]
+    expected = ", ".join(f"{parameter}: i32" for parameter in parameters)
+    require(export == symbol and result == "i32" and args == expected,
+            "Blood export or i32 signature does not match the Python function")
+    bounds = dict.fromkeys(names, (low, high))
+    guarded = (any(isinstance(n, (ast.If, ast.IfExp)) for n in ast.walk(matches[0]))
+               or any(line.startswith("if ") or "(if " in line for line in body))
+    if guarded:
+        pieces = list(islice(regions(block, body, parameters, bounds, _expression), _MAX_REGIONS + 1))
+        if len(pieces) > _MAX_REGIONS:
+            raise _Inconclusive(f"guard partition exceeds {_MAX_REGIONS} regions")
+        require(pieces, "empty guard partition")
+        row.update(region_count=len(pieces), regions=[])
     else:
-        example = _witness(original.polynomial, port.polynomial, names, low, high)
-        row.update(status="counterexample", counterexample=example,
-                   reason="return values differ on an in-domain input")
+        pieces = [(bounds, block, body)]
+
+    pending = None
+    for box, source, candidate in pieces:
+        evidence = row
+        if guarded:
+            evidence = dict(bounds={name: list(pair) for name, pair in box.items()})
+            row["regions"].append(evidence)
+        try:
+            example = _region(evidence, box, parameters, source, candidate)
+        except _Inconclusive as exc:
+            # A hard region need not hide a concrete mismatch in a later one.
+            evidence["reason"] = str(exc)
+            pending = pending or str(exc)
+            continue
+        if example is not None:
+            row.update(status="counterexample", counterexample=example,
+                       reason="return values differ on an in-domain input")
+            return
+    if pending:
+        raise _Inconclusive(pending)
+    row.update(status="proved")
 
 
 def _check_exports(draft):
@@ -452,6 +498,13 @@ def _check(out, report, function, low, high):
         for row in report["functions"]:
             if row["status"] == status:
                 report.update(status=status, reason=row["reason"])
+                if status == "counterexample" and draft["exports"] == 1:
+                    report["case"] = dict(function=row["name"], inputs=[row["counterexample"]["inputs"]])
+                    pending = draft.get("pending", {})
+                    if (not draft.get("missing") and not any("plan" in rec for rec in files)
+                            and isinstance(pending, dict) and pending.keys() <= {"target"}
+                            and pending.get("target", "native") in ("native", "wasm", "both")):
+                        report["replay_target"] = pending.get("target", "native")
                 return
     require(function is not None or not (draft.get("partial") or draft.get("missing")
             or draft.get("blocked") or draft.get("unreadable")),
@@ -464,7 +517,7 @@ def prove(out: Path, *, low=-16, high=16, function=None):
     require(type(low) is int and type(high) is int and MIN <= low <= high <= MAX,
             "expected --min <= --max, both signed i32 integers")
     report = {"version": 1, "scope": _SCOPE, "domain": {"min": low, "max": high}, "functions": [],
-              "method": "integer polynomial identity and conservative i32 interval checks"}
+              "method": "integer polynomial identity and conservative i32 interval checks per region"}
     try:
         _check(Path(out), report, function, low, high)
     except _Stale as exc:

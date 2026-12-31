@@ -285,9 +285,18 @@ def response(args, data, code):
     elif name == "prove":
         report.update(status=data["status"], scope=data["scope"], domain=data["domain"])
         functions = sorted(data.get("functions", []), key=lambda row: row["status"] != data["status"])
-        report["functions"] = [{k: r[k] for k in ("name", "status", "reason", "counterexample") if k in r}
-                               for r in functions[:5]]
+        fields = ("name", "status", "reason", "counterexample", "region_count")
+        report["functions"] = [{k: r[k] for k in fields if k in r} for r in functions[:5]]
         report["more_functions"] = max(0, len(functions) - 5)
+        if "case" in data:
+            report["case"] = data["case"]
+        if "case_error" in data:
+            report["case_error"] = _short(data["case_error"])
+        if "case_path" in data:
+            report["case_path"] = data["case_path"]
+            if target := data.get("replay_target"):
+                report["next"] = _command("verify", "--target", target, "--cases",
+                                          path_argument(args.case_out), args.draft, runs=True)
         if data.get("reason"):
             report["reason"] = _short(data["reason"])
     elif name == "status":

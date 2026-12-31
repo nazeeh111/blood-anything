@@ -74,6 +74,8 @@ def parser(machine=None):
     a.add_argument("-f", "--function")
     a.add_argument("--min", type=int, default=-16)
     a.add_argument("--max", type=int, default=16)
+    a.add_argument("--case-out", type=Path, metavar="FILE",
+                   help="write a counterexample as a new JSONL verification case for a single-export draft")
     a = command("mutate", "challenge a verified translation with small changes on its recorded targets")
     a.add_argument("draft", type=Path)
     a.add_argument("--limit", type=int, default=8, help="number of changes to try, 1 to 100")
@@ -341,7 +343,26 @@ def dispatch(a):
         lines = [f"{data['status'].capitalize()} · integer arguments from {a.min} to {a.max} inclusive"]
         for row in data.get("functions", []):
             detail = row.get("counterexample") or row.get("reason") or ""
+            if row["status"] == "proved" and "region_count" in row:
+                count = row["region_count"]
+                detail = f"across {count} input region" + ("" if count == 1 else "s")
             lines.append(f"  {row['name']}  {row['status']}  {detail}".rstrip())
+        if "case" in data:
+            lines.append("Replay case  " + wire(data["case"]).decode())
+        if a.case_out and data["status"] == "counterexample":
+            from .core import atomic
+            try:
+                require("case" in data, "replay needs a draft with one exported function")
+                require(not a.case_out.resolve().is_relative_to(a.draft.resolve()),
+                        "save the counterexample outside the draft")
+                atomic(a.case_out, wire(data["case"]) + b"\n", new=True)
+            except (Problem, OSError, RuntimeError) as exc:
+                # The mathematical counterexample still stands if the file cannot be saved.
+                data["case_error"] = str(exc)
+                lines.append(f"Case not saved. {exc}")
+            else:
+                data["case_path"] = str(a.case_out)
+                lines.append(f"Saved   {a.case_out}")
         if data.get("reason"):
             lines.append(data["reason"])
         lines.append(data["scope"])

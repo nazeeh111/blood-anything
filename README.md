@@ -180,7 +180,7 @@ blood-anything compare --cases inputs.jsonl -- ./original ::: ./candidate
 | In a configured project | Command |
 | --- | --- |
 | Translate a directory offline | `blood-anything translate src draft --agent` |
-| Check a bounded arithmetic identity | [`blood-anything prove draft`](docs/agents.md) |
+| Find [one wrong answer in 4,294,967,296](docs/agents.md#find-one-wrong-answer-in-4294967296) | `blood-anything prove draft --min -2147483648 --max 2147483647 --case-out edge.jsonl` |
 | Test whether the checks catch a changed operator | `blood-anything mutate draft --limit 1` |
 | Recheck trusted upstream edits | [`blood-anything sync draft --out next --verify`](docs/agents.md#resume-after-a-change) |
 | Copy a verified binary or library | [`blood-anything export draft bundle`](docs/accelerate.md#export-the-verified-build) |

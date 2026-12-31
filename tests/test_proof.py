@@ -258,6 +258,115 @@ class ProofTests(unittest.TestCase):
                 path.unlink()
                 other.rename(path)
 
+    def test_one_wrong_input_in_the_entire_i32_domain(self):
+        old = self.translate("def charge(n):\n    if n < 1000003:\n        return 9\n    return 23\n")
+        row, = self.check("proved", low=MIN, high=MAX)["functions"]
+        self.assertEqual(row["region_count"], 2)
+        self.port.write_text(old.replace(" < ", " <= "))
+        failure = self.check("counterexample", low=MIN, high=MAX)
+        self.assertEqual(failure["case"], {"function": "charge", "inputs": [[1000003]]})
+        row, = failure["functions"]
+        self.assertEqual(row["counterexample"], {"inputs": [1000003], "python": 23, "blood": 9})
+        self.assertEqual(row["region_count"], 3)
+        self.assertEqual(row["regions"][-1]["bounds"], {"n": [1000003, 1000003]})
+        self.check("proved", low=MIN, high=1000002)
+        self.check("proved", low=1000004, high=MAX)
+
+    def test_split_at_thresholds_from_both_sources_and_both_parameters(self):
+        old = self.translate("def cost(n,zone):\n    if n == 0:\n        return 0\n"
+                             "    elif zone != 2:\n        return n\n    else:\n        return n+n\n")
+        # Different guard order. At n == 0 the two polynomials agree only there.
+        self.port.write_text(old[:old.index("    if ")] +
+                             "    if (2i32 == v_zone) {\n        return v_n * 2i32\n    }\n    return v_n\n}\n")
+        row, = self.check("proved", low=-4, high=4)["functions"]
+        self.assertEqual(row["region_count"], 9)
+        for n in range(-4, 5):
+            for zone in range(-4, 5):
+                boxes = [r["bounds"] for r in row["regions"]]
+                self.assertEqual(sum(b["n"][0] <= n <= b["n"][1] and
+                                     b["zone"][0] <= zone <= b["zone"][1] for b in boxes), 1)
+        with patch.object(proof, "_MAX_REGIONS", 8):
+            self.assertIn("regions", self.check("inconclusive")["reason"])
+        self.port.write_text(old.replace("v_zone != 2i32", "v_zone != 3i32"))
+        failure = self.check("counterexample", low=-4, high=4)
+        example = failure["functions"][0]["counterexample"]
+        n, zone = example["inputs"]
+        self.assertNotEqual(n, 0)
+        self.assertIn(zone, (2, 3))
+        self.assertEqual(example["python"], n * (2 if zone == 2 else 1))
+        self.assertEqual(example["blood"], n * (2 if zone == 3 else 1))
+
+    def test_threshold_partitions_cover_i32_once_for_both_operand_orders(self):
+        import ast
+        import operator
+
+        ops = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
+               ">": operator.gt, ">=": operator.ge}
+        for token, predicate in ops.items():
+            for k in (MIN, MIN+1, -1, 0, 1, MAX-1, MAX):
+                for reverse in (False, True):
+                    with self.subTest(token=token, k=k, reverse=reverse):
+                        literal = "std.i32.MIN" if k == MIN else f"{k}i32"
+                        cond = f"{k} {token} x" if reverse else f"x {token} {k}"
+                        guard = f"{literal} {token} v_x" if reverse else f"v_x {token} {literal}"
+                        block = ast.parse(f"def f(x): return 1 if {cond} else 0").body[0].body
+                        port = ["if (" + guard + ") {", "return 1i32", "}", "return 0i32"]
+                        pieces = proof.regions(block, port, ["v_x"], {"x": (MIN, MAX)}, proof._expression)
+                        cursor = MIN
+                        for box, py, blood in pieces:
+                            a, b = box["x"]
+                            self.assertEqual(a, cursor)
+                            self.assertLessEqual(a, b)
+                            for x in {a, b, min(b, max(a, k))}:
+                                expected = int(predicate(k, x) if reverse else predicate(x, k))
+                                self.assertEqual((py.value, blood.value), (expected, expected))
+                            cursor = b+1
+                        self.assertEqual(cursor, MAX+1)
+
+    def test_guarded_overflow_and_fallthrough(self):
+        old = self.translate("def safe(n):\n    if n == -2147483648:\n        return 42\n    return -n\n"
+                             "def narrow(n):\n    if n >= -46340:\n        if n <= 46340:\n"
+                             "            return n*n\n        return 0\n    return 1\n"
+                             "def tier(n):\n    if n < -2:\n        return -5\n    elif n > 4:\n"
+                             "        return 7\n    return n+1\n")
+        self.check("proved", low=MIN, high=MAX)
+        self.port.write_text(old.replace("== std.i32.MIN", "< std.i32.MIN"))
+        self.assertIn("overflow", self.check("inconclusive", low=MIN, high=MAX)["reason"])
+        self.port.write_text(old.replace("<= 46340i32", "<= 46341i32"))
+        self.assertIn("overflow", self.check("inconclusive", low=MIN, high=MAX)["reason"])
+        self.port.write_text(old.replace("-5i32", "-4i32"))
+        self.assertNotIn("case", self.check("counterexample", function="tier"))
+
+    def test_guarded_inline_and_unsupported_branches(self):
+        old = self.translate("def special(n): return n if 0 >= n else 2\n")
+        self.check("proved", low=MIN, high=MAX)
+        self.port.write_text(old.replace("0i32 >= v_n", "0i32 > v_n"))
+        self.assertEqual(self.check("counterexample")["case"]["inputs"], [[0]])
+        for before, after in (
+                ("0i32 >= v_n", "v_n > v_n"), ("0i32 >=", "v_n * 2i32 >="),
+                ("{ 2i32 }", "{ v_bad }"), ("{ 2i32 }", "{ extra() }"),
+                ("{ 2i32 }", "{ 2i32 } + 5i32"), ("{ 2i32 }", "{ 2i32 } else { 3i32 }"),
+                ("{ 2i32 }", "{ 2i32 } //"), ("{ 2i32 }", "{ 2i32 } ) (")):
+            with self.subTest(after=after):
+                self.port.write_text(old.replace(before, after))
+                self.check("unsupported", low=-10, high=-1)
+
+    def test_do_not_ignore_missing_or_extra_guarded_statements(self):
+        old = self.translate("def f(x):\n    if x == 0:\n        return 1\n    return x\n")
+        for replacement in ("", "    return v_x\n    return 0i32\n", "    assert(true)\n    return v_x\n",
+                            "    if (v_x > 7i32) {\n        return v_x\n    }\n"):
+            self.port.write_text(old.replace("    return v_x\n", replacement))
+            self.check("unsupported")
+        self.port.write_text(old.replace("    }\n    return v_x",
+                                         "    } else {\n        return v_x\n    }\n    return v_x"))
+        self.check("unsupported")
+
+    def test_inconclusive_region_cannot_hide_a_later_counterexample(self):
+        old = self.translate("def f(x): return x*(x-1) if x < 2 else 1\n")
+        self.port.write_text(old[:old.index("    return")] + "    return 0i32\n}\n")
+        self.check("inconclusive", low=0, high=1)
+        self.assertEqual(self.check("counterexample", low=0, high=2)["case"]["inputs"], [[2]])
+
     def test_zero_argument_witness(self):
         old = self.translate("def f(): return 0\n")
         self.port.write_text(old.replace("0i32", "-3i32"))
