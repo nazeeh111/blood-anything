@@ -9,6 +9,7 @@ import ast
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
 from importlib import import_module
+from itertools import chain
 import os
 from pathlib import Path
 import re
@@ -126,7 +127,10 @@ def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=Fal
 
 
 def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *,
-                  track_bodies=True, primary=None):
+                  track_bodies=True, primary=None, interfaces=()):
+    # An editor can supply checked sibling signatures for name resolution.
+    # Only parsed bodies are emitted, even when a changed body calls a sibling.
+    require(not interfaces or len(records) == 1, "expected one module for an incremental edit")
     defs, bindings, tags, output_names = {}, {}, {}, {}
     counts = Counter()
     for rel, items in parsed.items():
@@ -136,7 +140,7 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
         tags[rel] = "port" if default else "m_" + stem + "_" + key(rel)[:10]
         prefix = tags[rel] + "_"
         table = bindings[rel] = dict(links.get(rel, {}))
-        for fn in items:
+        for fn in chain(items, interfaces):
             ref = (rel, fn.name)
             defs[ref] = fn
             counts[ref] += 1

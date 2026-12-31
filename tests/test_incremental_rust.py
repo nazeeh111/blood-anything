@@ -1,4 +1,4 @@
-"""Only isolated public Rust scalar bodies may be reused by the persistent worker."""
+"""A Rust edit must exactly match full translation, including after changing calls."""
 from collections import OrderedDict
 from pathlib import Path
 import sys
@@ -76,9 +76,69 @@ class RustEdits(unittest.TestCase):
                     MODULE + "pub fn extra(n:i64)->i64 { n-3 }\n"):
             self.compare(src)
 
+    def test_new_and_removed_calls_resolve_against_exact_sibling_types(self):
+        self.compare(MODULE)
+        linked = MODULE.replace("x * 5", "base(x)")
+        changed, = self.compare(linked)
+        self.assertIn("pub fn fee", changed)
+        self.assertNotIn("pub fn base", changed)
+        self.assertNotIn("pub fn credit", changed)
+        changed, = self.compare(linked.replace("base(x)", "x - 3"))
+        self.assertIn("pub fn fee", changed)
+        self.assertNotIn("pub fn base", changed)
+
+    def test_private_helper_shared_by_forward_and_transitive_callers(self):
+        linked = """pub fn cart(n:i64)->i64{tax(n)+1}
+fn tax(n:i64)->i64{rate(n)*3}
+pub fn total(n:i64)->i64{cart(n)+tax(n)}
+fn rate(n:i64)->i64{n+2}
+pub fn separate(n:i64)->i64{n-10}
+pub fn other(n:i64)->i64{separate(n)*2}
+"""
+        self.compare(linked)
+        self.assertEqual(len(self.edits.entries), 6)
+        changed, = self.compare(linked.replace("n+2", "n-7"))
+        self.assertEqual(changed.strip(), "fn rate(n:i64)->i64{n-7}")
+        changed, = self.compare(linked.replace("n+2", "n-7").replace("cart(n)+tax(n)", "cart(n)-tax(n)"))
+        self.assertEqual(changed.count("fn "), 1)
+        self.assertIn("pub fn total", changed)
+        for old, new in (("n+2", "n*2"), ("n+2", "total(n)"), ("n+2", "rate(n)"),
+                         ("rate(n)*3", "separate(n)*3"), ("rate(n)*3", "bad(n)"),
+                         ("rate(n)*3", "rate(n, n)"), ("fn rate", "pub fn rate"),
+                         ("rate(n:i64)->i64", "rate(n:i64)->bool"), ("fn tax", "fn duplicate")):
+            with self.subTest(edit=new):
+                self.compare(linked)
+                self.compare(linked.replace(old, new))
+        self.compare(linked.replace("fn rate(n:i64)", "fn rate(n:i32)"))
+
+    def test_shared_helper_reuses_179_callers_but_type_changes_force_a_full_pass(self):
+        callers = "".join(f"pub fn price_{i}(n:i64)->i64{{rate(n)+{i}}}\n" for i in range(179))
+        base = "fn rate(n:i64)->i64{n*5}\n" + callers
+        self.compare(base)
+        self.assertEqual(len(self.edits.entries), 180)
+        updated = base.replace("n*5", "n*7")
+        changed, = self.compare(updated)
+        self.assertEqual(changed.strip(), "fn rate(n:i64)->i64{n*7}")
+        for incompatible in (updated.replace("->i64", "->i32", 1), updated.replace("n*7", "missing(n)"),
+                             updated.replace("fn rate", "pub fn rate")):
+            self.assertIn(incompatible, self.compare(incompatible))
+            self.compare(updated)
+
+    def test_large_caller_uses_declared_types_of_every_unchanged_helper(self):
+        helpers = "".join(f"fn part_{i}(n:i64)->i64{{n+{i}}}\n" for i in range(179))
+        body = "".join(f"    total += part_{i}(n);\n" for i in range(179))
+        source = helpers + "pub fn sum(n:i64)->i64{\n    let mut total:i64=1;\n" + body + "    total\n}\n"
+        self.compare(source)
+        changed, = self.compare(source.replace("total:i64=1", "total:i64=3"))
+        self.assertEqual(changed.count("fn "), 1)
+        self.assertIn("pub fn sum", changed)
+        for bad in ("part_0(true)", "part_0(n, n)", "part_0()"):
+            altered = source.replace("part_0(n);", bad + ";")
+            self.assertIn(altered, self.compare(altered))
+
     def test_ambiguous_inputs_and_dependencies_return_to_normal_translator(self):
         changes = [
-            ("x * 5", "base(x)"), ("x * 5", "fee(x)"), ("x * 5", "unresolved(x)"),
+            ("x * 5", "fee(x)"), ("x * 5", "unresolved(x)"),
             ("x * 5", "0; let cost = x"), ("x * 5", "0; let x = x"),
             ("x * 5", "i64::MAX"), ("x * 5", "3.5"), ("x * 5", "println!()"),
             ("x * 7", "x * 7 /*"), ("x * 7", "x /* test */ * 7"),
@@ -107,7 +167,7 @@ class RustEdits(unittest.TestCase):
                 self.compare(MODULE.replace("x * 7", "x * 17"))
 
     def test_unsupported_shapes_never_enter_the_cache(self):
-        for source in (MODULE.replace("x * 5", "base(x)"), MODULE.replace("x * 5", "x; let cost = x"),
+        for source in (MODULE.replace("x * 5", "fee(x)"), MODULE.replace("x * 5", "x; let cost = x"),
                        MODULE.replace("x * 5", "x; let x = x"), MODULE.replace("x * 5", "x /* local */"),
                        MODULE.replace("Integer rates", "Rátes"), MODULE + "const MAX: i64 = 8;\n",
                        MODULE.replace("pub fn fee", "#[inline] pub fn fee")):

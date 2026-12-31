@@ -40,7 +40,7 @@ def _variant_bindings(item: _Item) -> set[str]:
     return _VARIANTS & {item.header[1].text}
 
 
-def parse(source: str, path: str, *, tokens=None) -> list[Function]:
+def parse(source: str, path: str, *, tokens=None, imported=None) -> list[Function]:
     from .rust_bindings import shadowed_types
     items = _items(Cursor(lex(source, "rust") if tokens is None else tokens, "rust"))
     parser_type = _Rust
@@ -59,6 +59,8 @@ def parse(source: str, path: str, *, tokens=None) -> list[Function]:
             constants[key] = None if key in constants else _constant(item)
     results = {"__".join((*i.module, i.header[1].text)): i.header[-1].text.replace("size", "64")
                for i in items if i.header[0].text == "fn" and i.header[-2].text == "->"}
+    if imported:
+        results.update(imported)
     functions = []
     for module, header, body, public, reason in items:
         if header[0].text != "fn":

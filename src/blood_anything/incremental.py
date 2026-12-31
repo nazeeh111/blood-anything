@@ -1,14 +1,15 @@
 """Reuse one successful module in one live editor stream.
 
-Python still validates the complete input. Rust reuse requires standalone
-scalar functions with no references to one another. No source text, AST,
+Python still validates the complete input. Rust reuse requires top-level
+scalar functions with stable bindings. No source text, AST,
 malformed output, or caller-supplied examples survive in this cache.
 """
 from __future__ import annotations
 
 import ast
+from typing import NamedTuple
 
-from .core import Problem, digest
+from .core import Problem, digest, key
 from .snippet import MAX_RESPONSE_BYTES
 
 MAX_FUNCTIONS = 256
@@ -39,32 +40,52 @@ _RUST_CONTEXT = {"::", "!", "const", "use", "struct", "enum", "impl", "mod", "ex
                  "trait", "type", "static", "fn", "macro", "macro_rules", "unsafe", "pub"}
 
 
-def _rust_lines(data, siblings=()):
+class _Signature(NamedTuple):
+    line: int
+    fingerprint: str
+    params: tuple[str, ...]
+    result: str
+
+
+def _rust_index(tokens, siblings=(), references=None):
     """Account for every token. The Rust parser otherwise skips unknown items."""
     from .translate_rust import _items
-    from .translate_tokens import Cursor, lex
+    from .translate_tokens import Cursor
 
-    tokens = lex(data.decode("ascii"), "rust")
     items = _items(Cursor(tokens, "rust"))
     names = {item.header[1].text for item in items if len(item.header) > 1}
-    if not items or len(names) != len(items) or names & _RUST_SCALARS:
+    if not items or len(names) != len(items) or names & (_RUST_SCALARS | {"Some", "None", "Ok", "Err"}):
         return None
     names.update(siblings)
-    lines, start = {}, 0
+    index, start = {}, 0
     for item in items:
         h, body = item.header, item.body
-        if (not item.public or item.reason or item.module or not body or len(h) < 6
-                or h[0].text != "fn" or h[2].text != "(" or h[-1].text not in _RUST_SCALARS):
+        if (item.reason or item.module or not body or len(h) < 6
+                or h[0].text != "fn" or h[2].text != "(" or h[-2].text != "->"
+                or h[-1].text not in _RUST_SCALARS):
             return None
-        end = start + len(h) + len(body) + 3  # pub, opening brace, closing brace
-        if (end > len(tokens) or tokens[start].text != "pub" or tokens[start + 1] is not h[0]
+        name = h[1].text
+        fn = start + int(item.public)
+        end = fn + len(h) + len(body) + 2  # opening brace, closing brace
+        params = tuple(h[i+1].text for i, token in enumerate(h) if token.text == ":")
+        if (end > len(tokens) or tokens[fn] is not h[0] or item.public and tokens[start].text != "pub"
                 or tokens[start].line != h[0].line or tokens[end - 1].text != "}"
                 or end < len(tokens) and tokens[end].line <= tokens[end - 1].line
-                or any(t.text in names or t.text in _RUST_CONTEXT for t in h[2:] + body)):
+                or any(t.text in names or t.text in _RUST_CONTEXT for t in h[2:])
+                or any(kind not in _RUST_SCALARS for kind in params)):
             return None
-        # Keep name-resolution changes on the full path, including shadowing.
+        # Only direct calls are dependencies. A binding, path or method
+        # with the same spelling needs the complete module's name resolution.
+        calls = set()
         bound = {t.text for t in h[3:]}
         for i, token in enumerate(body):
+            if token.text in _RUST_CONTEXT:
+                return None
+            if token.text in names:
+                if (token.text == name or i and body[i-1].text == "."
+                        or i+1 == len(body) or body[i+1].text != "("):
+                    return None
+                calls.add(token.text)
             if token.text in {"let", "for"}:
                 j = i + 1
                 if j < len(body) and body[j].text == "mut":
@@ -72,13 +93,16 @@ def _rust_lines(data, siblings=()):
                 if j >= len(body) or not body[j].text.isidentifier() or body[j].text in bound:
                     return None
                 bound.add(body[j].text)
-        lines[h[1].text] = h[0].line
+        if references is not None:
+            references[name] = calls
+        index[name] = _Signature(h[0].line, key([item.public, [t.text for t in h]]), params, h[-1].text)
         start = end
-    return lines if start == len(tokens) else None
+    return index if start == len(tokens) else None
 
 
-def _rust_parts(data, starts):
+def _rust_parts(data, index):
     """Include every byte between items. A changed gap invalidates the preceding item."""
+    starts = {name: signature.line for name, signature in index.items()}
     lines = data.split(b"\n")
     if any(line.strip() for line in lines[:next(iter(starts.values())) - 1]):
         return None
@@ -90,17 +114,45 @@ def _rust_parts(data, starts):
     return parts
 
 
-def _entries(units, report):
-    if report["partial"] or len(units) != 1:
+def _chunks(parts, affected):
+    chunks, line = [], 1
+    for name, (start, chunk, _) in parts.items():
+        if name in affected:
+            chunks.extend((b"\n" * (start - line), chunk))
+            line = start + chunk.count(b"\n")
+    return b"".join(chunks)
+
+
+def _rust_update(filename, source, tokens, signatures, imports):
+    """Resolve direct calls using unchanged Rust signatures from a full translation."""
+    from .translate import _emit_modules
+    from .translate_rust import parse
+    from .translation import Function
+
+    interfaces = []
+    for name in sorted(imports):
+        sig = signatures[name]
+        params = [("", kind) for kind in sig.params]
+        interfaces.append(Function(name, params, sig.result, [], sig.line))
+    functions = parse(source, filename, tokens=tokens, imported={fn.name: fn.result for fn in interfaces})
+    record = dict(path=filename, language="rust", functions=[])
+    _, units = _emit_modules({filename: record}, {filename: functions}, {}, set(),
+                             interfaces=interfaces, track_bodies=False)
+    return _entries(units)
+
+
+def _entries(units):
+    if len(units) != 1:
         return None
     record, code, exports = units[0]
+    if len(code) != len(record["functions"]):
+        return None
     rust = record["language"] == "rust"
     allowed = _RUST_SCALARS if rust else {"i32"}
-    if (rust and any(row["calls"] for row in record["functions"]) or
-            len(exports) != len(record["functions"]) or sum(map(len, code)) > MAX_RESPONSE_BYTES or
+    if ((not rust and len(exports) != len(record["functions"])) or sum(map(len, code)) > MAX_RESPONSE_BYTES or
             any(s["result"] not in allowed or any(p not in allowed for p in s["params"]) for s in exports.values())):
         return None
-    return {row["name"]: (row, block, exports[row["name"]])
+    return {row["name"]: (row, block, exports.get(row["name"]))
             for row, block in zip(record["functions"], code, strict=True)}
 
 
@@ -140,7 +192,10 @@ class ModuleEdits:
                     if isinstance(item, ast.Name) and item.id in parts:
                         refs.add(item.id)
             if self._same(filename, stamps) and len(dirty) < len(parts):
-                result = self._edit(filename, data, source, tree, parts, references)
+                from .translate_py import _check_encoding
+                _check_encoding(source, filename)
+                compile(tree, filename, "exec", dont_inherit=True)
+                result = self._edit_python(filename, data, parts, references)
                 if result:
                     self.stamps = stamps
                     return None, result
@@ -162,33 +217,51 @@ class ModuleEdits:
         if any(t in code for t in (b"//", b"/*", b"#", b"'", b'"', b"\\")):
             return None, None
         if self.report and self.report["files"][0]["path"] == filename:
-            starts = {name: stamp[0] for name, stamp in self.stamps.items()}
-            if parts := _rust_parts(code, starts):
+            signatures = {name: sig for name, (sig, _) in self.stamps.items()}
+            if parts := _rust_parts(code, signatures):
                 dirty = {name for name, (_, _, sha) in parts.items() if sha != self.stamps[name][1]}
-                if len(dirty) < len(parts):
-                    result = self._merge(filename, data, parts, dirty)
-                    if result:
-                        self.stamps = {name: (line, sha) for name, (line, _, sha) in parts.items()}
-                        return None, result
-        starts = _rust_lines(code)
-        if starts and 3 <= len(starts) <= MAX_FUNCTIONS and (parts := _rust_parts(code, starts)):
-            return {name: (line, sha) for name, (line, _, sha) in parts.items()}, None
+                if not dirty:
+                    return None, self._merge(data, {})
+                if len(dirty) < len(parts) and (result := self._edit_rust(filename, data, parts, signatures, dirty)):
+                    return None, result
+        from .translate_tokens import lex
+        index = _rust_index(lex(code.decode("ascii"), "rust"))
+        if index and 3 <= len(index) <= MAX_FUNCTIONS and (parts := _rust_parts(code, index)):
+            return {name: (index[name], part[2]) for name, part in parts.items()}, None
         return None, None
 
+    def _edit_rust(self, filename, data, parts, signatures, dirty):
+        # Rust callers depend on the declared signature, not the helper body.
+        # Any change to the header, visibility or line layout forces a full pass.
+        from .translate_tokens import lex
+        refs = {}
+        source = _chunks(parts, dirty).decode("ascii")
+        tokens = lex(source, "rust")
+        if _rust_index(tokens, signatures, refs) != {name: signatures[name] for name in dirty}:
+            return None
+        imports = set().union(*refs.values()) - dirty
+        changed = _rust_update(filename, source, tokens, signatures, imports)
+        if not changed or changed.keys() != dirty:
+            return None
+        if any(set(row["calls"]) != refs[name] for name, (row, _, _) in changed.items()):
+            return None
+        result = self._merge(data, changed)
+        if result:
+            for name in dirty:
+                self.stamps[name] = (signatures[name], parts[name][2])
+        return result
+
     def remember(self, stamps, units, report):
-        entries = _entries(units, report)
+        entries = None if report["partial"] else _entries(units)
         if entries and list(entries) == list(stamps):
             self.entries, self.stamps = entries, stamps
             self.report = {k: v for k, v in report.items() if k != "code"}
 
-    def _edit(self, filename, data, source, tree, parts, references):
-        from .translate import _closure
-        from .translate_py import _check_encoding
+    def _edit_python(self, filename, data, parts, references):
+        from .translate import _closure, lower_snippet
 
-        _check_encoding(source, filename)
-        compile(tree, filename, "exec", dont_inherit=True)
-        # Traverse both directions. Newly referenced helpers enter through the
-        # changed AST, existing callers through the previous emitted call graph.
+        # Python infers return types. Revisit callers and dependencies,
+        # including both the old and the new edges of an edited function.
         graph = {name: set(row["calls"]) for name, (row, _, _) in self.entries.items()}
         for name, refs in references.items():
             graph[name].update(refs)
@@ -198,34 +271,23 @@ class ModuleEdits:
         affected = _closure(references, graph)
         if len(affected) == len(parts):
             return None
-        return self._merge(filename, data, parts, affected)
+        if not affected:
+            return self._merge(data, {})
+        units, report, _ = lower_snippet(filename, _chunks(parts, affected))
+        changed = None if report["partial"] else _entries(units)
+        if not changed or changed.keys() != affected:
+            return None
+        return self._merge(data, changed)
 
-    def _merge(self, filename, data, parts, affected):
-        from .translate import _library_files, lower_snippet
-        entries = self.entries.copy()
-        if affected:
-            chunks, line = [], 1
-            for name, (start, chunk, _) in parts.items():
-                if name in affected:
-                    chunks.extend((b"\n" * (start - line), chunk))
-                    line = start + chunk.count(b"\n")
-            changed_data = b"".join(chunks)
-            if filename == "snippet.rs":
-                # Changed bodies must still be independent, with exactly the
-                # same names and line starts. Invalidate on insertions or shifts.
-                expected = {name: parts[name][0] for name in affected}
-                if _rust_lines(changed_data, self.stamps) != expected:
-                    return None
-            units, report, _ = lower_snippet(filename, changed_data)
-            changed = _entries(units, report)
-            if not changed or changed.keys() != affected:
-                return None
-            entries.update(changed)
+    def _merge(self, data, changed):
+        from .translate import _library_files
+        entries = {**self.entries, **changed}
         rows, bodies, specs = zip(*entries.values())
         if sum(map(len, bodies)) > MAX_RESPONSE_BYTES:
             return None
         record = dict(self.report["files"][0], sha256=digest(data), functions=list(rows))
-        units = [(record, list(bodies), dict(zip(entries, specs)))]
+        exports = {name: spec for name, spec in zip(entries, specs, strict=True) if spec is not None}
+        units = [(record, list(bodies), exports)]
         files = _library_files(units)
         hashes = {name: digest(text.encode()) for name, text in files.items()}
         self.entries = entries

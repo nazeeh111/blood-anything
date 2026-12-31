@@ -92,6 +92,29 @@ def module(root):
         check(result == b"Meter__record () self Meter units= i64 3 visits= u64 5\n", result)
 
 
+def edited_helpers(root):
+    """Compile exactly the last package returned by one Rust editor stream."""
+    first = """fn discount(x:i64)->i64 { x - 4 }
+pub fn net(x:i64)->i64 { discount(x) + 3 }
+pub fn due(x:i64)->i64 { net(x) * 2 }
+pub fn tax(x:i64)->i64 { x + 1 }
+"""
+    second = first.replace("x - 4", "x - 8")
+    final = second.replace("net(x) * 2", "net(x) + tax(x)")
+    stream = "".join(json.dumps(dict(id=i, language="rust", source=s)) + "\n"
+                     for i, s in enumerate((first, second, final)))
+    replies = subprocess.check_output([ROOT / "bin/blood-anything", "serve"], cwd=root,
+                                      input=stream.encode(), timeout=120).splitlines()
+    outputs = [json.loads(reply)["result"]["code"] for reply in replies]
+    check(len(outputs) == len({output["port.blood"] for output in outputs}) == 3, "missing Rust edit")
+    (root / "snippet.rs").write_text(final)
+    report = cli(root, "translate", "snippet.rs", "draft", "--strict")
+    port = root / "draft/port"
+    check({p.name: p.read_text() for p in port.iterdir()} == outputs[-1], "stale incremental package")
+    verified = cli(root, "verify", "draft", "--count", "8", "--target", "both")
+    check(report["exports"] == 3 and verified["verified_samples"] == 24, verified)
+
+
 def local_bindings(root):
     """Select internal helpers without editing the modules or changing their public exports."""
     src = root / "src"
@@ -258,7 +281,8 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices, local_bindings):
+    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices,
+                 local_bindings, edited_helpers):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

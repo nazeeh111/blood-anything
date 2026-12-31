@@ -188,12 +188,14 @@ Supply a string or integer `id`. `version` defaults to `1`. Match replies by
 inspect `emitted`, `partial`, `missing` and `files` inside `result` before
 using `result.code["port.blood"]`. A valid request can yield zero translated bodies.
 The worker keeps up to 16 translations in memory for its lifetime. Use a
-separate worker per client. For modules of 3–256 public functions, a worker
-can reuse unchanged bodies when the edit is isolated. Python `i32` functions
-use the full syntax tree and invalidate connected callers and dependencies.
-Rust reuse is limited to independent public scalar functions with stable
-line boundaries. Shared state, uncertain bindings, selections and other
-unsupported edit shapes take the ordinary translation path.
+separate worker per client. For modules of 3–256 functions, the worker can
+reuse unchanged bodies. Python `i32` functions use the full syntax tree and
+invalidate connected callers and dependencies. Rust supports direct calls
+between public and private scalar functions. With stable signatures and
+line boundaries, changing a helper body does not require retranslating
+all its callers. Signature edits, a visibility change, shared state,
+uncertain bindings or explicit selections trigger a full translation.
+The worker still takes a full document per request. It stores no files.
 [Matched cold and persistent measurements](benchmarks.md#how-fast-is-translation-for-a-coding-agent)
 include both a changed function and a full-session comparison.
 
