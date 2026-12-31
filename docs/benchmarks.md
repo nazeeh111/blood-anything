@@ -83,21 +83,36 @@ of independent functions and is favorable to reuse.
 
 ### Editing linked Rust functions
 
-What you edit matters. Changing a tiny helper took 1.01 ms even with 179
-callers. Changing the much larger function that calls every helper took
-14.79 ms. All 22 edited replies matched a full translation byte for byte.
+Changing a small helper used by 179 functions took **1.20 ms on Linux**
+and **0.79 ms on macOS**. Changing a much larger function that calls all
+179 helpers still required translating that function. All 22 edited replies
+on each host matched full translation byte for byte.
+
+**Linux x64 · Python 3.14.10**
 
 | Rust edit | Full | Reuse | Paired speedup |
 | --- | ---: | ---: | ---: |
-| Helper used by 179 callers | 23.77 ms | 1.01 ms | 24.48× [22.31, 26.39] |
-| Caller using 179 helpers | 30.90 ms | 14.79 ms | 2.08× [2.06, 2.11] |
+| Helper used by 179 callers | 29.23 ms | 1.20 ms | 24.18× [23.91, 27.10] |
+| Caller using 179 helpers | 35.51 ms | 15.91 ms | 2.23× [2.21, 2.25] |
+
+**macOS arm64 · Python 3.14.11**
+
+| Rust edit | Full | Reuse | Paired speedup |
+| --- | ---: | ---: | ---: |
+| Helper used by 179 callers | 16.46 ms | 0.79 ms | 20.94× [18.96, 21.92] |
+| Caller using 179 helpers | 21.47 ms | 10.63 ms | 2.03× [1.94, 2.05] |
 
 [Raw pairs](../evidence/linked-rust.json) ·
-[Linux x64 job](https://github.com/nazeeh111/blood-anything/actions/runs/52998742304/job/164099310880) ·
-[Measured source](https://github.com/nazeeh111/blood-anything/tree/1e715ff13a3b6f2092eaaead604f61dba6b030bf)
+[Linux job](https://github.com/nazeeh111/blood-anything/actions/runs/53016890679/job/164160176006) ·
+[macOS job](https://github.com/nazeeh111/blood-anything/actions/runs/53016890914/job/164160176829) ·
+[Measured source](https://github.com/nazeeh111/blood-anything/tree/f525850348eb824562d2cae335a332ecc938b522)
 
-These medians cover synthetic edits to two 180-function modules on Python
-3.14.10. GitHub did not assign a Mac runner for this revision. Both handlers
+The tables use the matched hosts in `repeat`. The raw file retains the
+[first Linux run](https://github.com/nazeeh111/blood-anything/actions/runs/52998742304/job/164099310880)
+at [1e715ff](https://github.com/nazeeh111/blood-anything/tree/1e715ff13a3b6f2092eaaead604f61dba6b030bf).
+The audit checks that all three runs produced the same Blood for every edit.
+
+The fixtures are synthetic 180-function Rust modules. Both handlers
 receive the complete source and an empty cache of exact replies. Each fixture
 alternates order across 11 pairs and records the initial document separately.
 Speedups are medians of paired ratios. They measure translation within the

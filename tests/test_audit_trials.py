@@ -16,8 +16,9 @@ class Trials(unittest.TestCase):
         record = audit_trials.load(root / "evidence/linked-rust.json")
         page = (root / "docs/benchmarks.md").read_text()
         self.assertIn(audit_trials.published_edits(), page)
-        self.assertIn(record["raw"]["revision"], page)
-        self.assertIn(f"actions/runs/{record['run']}/job/{record['job']}", page)
+        for run in [record, *record["repeat"]]:
+            self.assertIn(run["raw"]["revision"], page)
+            self.assertIn(f"actions/runs/{run['run']}/job/{run['job']}", page)
         for tamper in (
             lambda case: case["pairs"].pop(),
             lambda case: case["initial"].update(full_ns=0),

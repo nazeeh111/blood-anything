@@ -81,9 +81,24 @@ def linked(data, *, replay=False):
 
 def published_edits():
     record = load(ROOT / "evidence/linked-rust.json")
-    require(key(record) == "2f8b24b90afd3a7c18a56df4e9d029b17535c330d28a39f3972c400622661f36",
+    require(key(record) == "0624084c06d2991aca017bddb11d8541de9037dd77790318bf8ad7400bc108ea",
             "published Rust edit record changed")
-    return linked(record["raw"])
+    first = record["raw"]
+    linked(first)
+    hosts = [r["raw"] for r in record["repeat"]]
+    require([(h["system"], h["machine"]) for h in hosts] == [("Linux", "x86_64"), ("Darwin", "arm64")]
+            and len({(h["revision"], h["sources_sha256"]) for h in hosts}) == 1,
+            "expected matched Rust edit runners")
+    tables = []
+    for label, host in zip(("Linux x64", "macOS arm64"), hosts, strict=True):
+        tables.append(f"**{label} · Python {host['python']}**\n\n" + linked(host))
+        for name, case in host["cases"].items():
+            original = first["cases"][name]
+            require(case["initial"]["generated_sha256"] == original["initial"]["generated_sha256"]
+                    and [r["generated_sha256"] for r in case["pairs"]] ==
+                        [r["generated_sha256"] for r in original["pairs"]],
+                    "generated Rust edits differ across published runs")
+    return "\n\n".join(tables)
 
 
 def cold(stage, expected, local=False):
