@@ -63,6 +63,8 @@ def parser(machine=None):
     a.add_argument("draft", type=Path, help="complete, verified translation")
     a.add_argument("out", type=Path, help="new destination outside the draft")
     a.add_argument("--target", choices=["native", "wasm"], default="native")
+    a.add_argument("--npm", metavar="NAME@VERSION", help="add npm package files to a Wasm library, without publishing")
+    a.add_argument("--license-file", type=Path, metavar="PATH", help="license to ship as LICENSE, required with --npm")
     a = command("sync", "inspect changed sources and optionally regenerate an editable sibling draft")
     a.add_argument("draft", type=Path)
     a.add_argument("--out", type=Path, help="write a new draft here, keeping the previous one intact")
@@ -454,7 +456,7 @@ def dispatch(a):
                 "sampling and target options need a translation directory")
     if a.action == "export":
         from .export import export, describe_export
-        report = export(a.draft, a.out, target=a.target)
+        report = export(a.draft, a.out, target=a.target, npm=a.npm, license_file=a.license_file)
         return report, describe_export(report)
     if a.action == "audit" and a.export:
         from .export import audit_export, describe_export

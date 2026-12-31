@@ -168,3 +168,53 @@ bindings for the chosen target. An export is a standalone build, independent
 of the guarded workload launcher. Its manifest records sampled verification.
 Auditing a detached copy only checks the files and manifest. Recheck the
 original draft to detect upstream changes.
+
+### Package a library for npm
+
+For a library verified on Wasm, add a package name, an exact version and a license.
+
+```sh
+blood-anything export draft npm-out --target wasm --npm @scope/name@1.2.3 --license-file LICENSE
+```
+
+The port derives from the original code, so choose a license that its terms allow.
+There is no default. The command copies your file to `LICENSE` and adds `package.json`
+and the TypeScript declarations from the verified build. The manifest digests all three,
+and `audit --export` checks them. The package has no scripts or dependencies. Native
+targets and commands are refused.
+
+`import port from "@scope/name"` loads the Node bridge. The subpaths `web.mjs`, `port.wasm`
+and `abi.json` serve browsers and other runtimes. Nothing is published. Review the file
+list, then publish from that directory yourself.
+
+```sh
+cd npm-out
+npm pack --dry-run --ignore-scripts
+```
+
+[BloodKit](https://github.com/z99wE/BloodKit) is one optional third-party check. It is not
+a dependency and this repository's tests do not run it. Save a `release.json` beside
+`npm-out`. List your own exports and choose your own size limits.
+
+```json
+{
+  "directory": "npm-out",
+  "wasm": "port.wasm",
+  "exports": ["port_fee"],
+  "maxWasmBytes": 2000000,
+  "maxPackageBytes": 1000000,
+  "requireTypes": true,
+  "allowImports": false
+}
+```
+
+Install `@viktosou/bloodkit` in the project that holds `release.json`, then run the check there.
+
+```sh
+npx --no-install bloodkit release-check release.json
+```
+
+This configuration passed with BloodKit 0.2.1 on a package exported from the small
+hand-encoded module in [the export tests](../tests/test_export.py). That run did not
+use the Blood compiler. The check covers the file list, sizes and signatures.
+It does not test behavior.
