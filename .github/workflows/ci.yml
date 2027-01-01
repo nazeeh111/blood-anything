@@ -97,6 +97,7 @@ jobs:
               ./bin/blood-anything verify --plan "$trial/blood-anything.json" --against "$BLOOD_BIN/blood"
             done
             python3 scripts/check_migration.py --against "$BLOOD_BIN/blood"
+            python3 scripts/hosted_blood.py "$RUNNER_TEMP/upgrade-cli" "$BLOOD_BIN/blood"
           fi
           ./bin/blood-anything toolchain pin
           ./bin/blood-anything toolchain rollback

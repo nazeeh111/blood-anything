@@ -185,29 +185,47 @@ def audit_compilers():
     check(len(trace) == 5, "compiler corpus drift")
     # Derive the recorded release sequence from the artifacts alone.
     links = {p.stem.removeprefix("compilers-"): p for p in EVIDENCE.glob("compilers-*.json")}
-    check({"0.0.26", "0.0.27"} <= links.keys(), "missing compiler replay")
+    pins = document(ROOT / "src/blood_anything/releases.json")
+    check("0.0.25" in pins and set(links) == set(pins) - {"0.0.25"}, "incomplete compiler replay chain")
     chain = ["0.0.24", "0.0.25", *sorted(links, key=lambda v: tuple(map(int, v.split("."))))]
-    previous = None
+    previous = {}
     for prior, current in zip(chain, chain[1:]):
-        versions = prior, current
         report = document(links[current] if previous else EVIDENCE / "compilers.json")
-        a, b = report["runs"]
-        check(report["status"] == a["status"] == b["status"] == "sampled", "compiler pass required")
-        check(a["compiler"]["sha256"] != b["compiler"]["sha256"], "same compiler")
-        check(a["recording"] == b["recording"], "compiler recording changed")
-        if previous:
-            check(previous["compiler"] == a["compiler"], "reference compiler changed")
-        for row, version in zip((a, b), versions):
-            build = row["build"]
-            check(row["compiler"] == build["compiler"] and row["compiler"]["version"].split()[1] == version,
-                  "compiler version mismatch")
-            check(row["cases"] == len(trace) and row["trace"] == identity(trace)
-                  and row["targets"] == ["native", "wasm"], "compiler output drift")
-            hashes(ROOT / "examples/cli/port", build["sources"])
-            for target in row["targets"]:
-                item = build[target]
-                check(item["sha256"] == build["artifacts"][item["file"]], "compiler artifact changed")
-        previous = b
+        pairs = {"darwin": {"status": report["status"], "runs": report["runs"]}}
+        if "hosted" in report:
+            meta = report["hosted"]
+            check(meta["release"]["version"] == current and meta["release"]["sha256"] == pins[current]
+                  and re.fullmatch("[0-9a-f]{40}", meta["revision"]), "compiler release metadata changed")
+            pairs["linux"] = meta["linux"]
+            check(all(a["compiler"]["sha256"] != b["compiler"]["sha256"] for a, b in
+                      zip(report["runs"], meta["linux"]["runs"], strict=True)), "duplicate compiler image")
+        for host, pair in pairs.items():
+            a, b = pair["runs"]
+            if "hosted" in report:
+                job = meta["jobs"][host]
+                check(identity(pair) == job["sha256"] and all(type(job[k]) is int and job[k] > 0
+                      for k in ("job", "run", "attempt")), "hosted compiler record changed")
+            check(pair["status"] == a["status"] == b["status"] == "sampled", "compiler pass required")
+            check(a["compiler"]["sha256"] != b["compiler"]["sha256"], "same compiler")
+            check(a["recording"] == b["recording"], "compiler recording changed")
+            if host in previous:
+                check(previous[host] == a["compiler"], "reference compiler changed")
+            for row, version in zip((a, b), (prior, current)):
+                build = row["build"]
+                check(build["os"] == host and row["compiler"] == build["compiler"]
+                      and row["compiler"]["version"].split()[1] == version, "compiler identity mismatch")
+                check(row["cases"] == len(trace) and row["trace"] == identity(trace)
+                      and row["targets"] == ["native", "wasm"], "compiler output drift")
+                hashes(ROOT / "examples/cli/port", build["sources"])
+                artifacts = build["artifacts"]
+                check(set(artifacts) == {"app", "app.wasm", "wasi.mjs"} and len(set(artifacts.values())) == 3
+                      and all(re.fullmatch("[0-9a-f]{64}", v) for v in artifacts.values()),
+                      "incomplete compiler artifacts")
+                for target, name in (("native", "app"), ("wasm", "app.wasm")):
+                    item = build[target]
+                    check(item["file"] == name and item["sha256"] == artifacts[name], "compiler artifact changed")
+            previous[host] = b["compiler"]
+        previous = {host: previous[host] for host in pairs}
     print(f"Compiler replay   {', '.join(chain)}, five line counts on native and WASI")
 
 

@@ -62,6 +62,32 @@ def _versions():
 
 def _link(path, compiler, version, anchor):
     link = parse(path.read_bytes(), path.name)
+    if "hosted" in link:
+        meta = link["hosted"]
+        release = meta["release"]
+        require(re.fullmatch("[0-9a-f]{40}", meta["revision"]) and release["version"] == version
+                and (version not in BLOOD or release["sha256"] == BLOOD[version]), "incorrect hosted release")
+        mac = dict(status=link["status"], runs=link["runs"])
+        linux = meta["linux"]
+        for system, machine, pair in (("darwin", "arm64", mac), ("linux", "x86_64", linux)):
+            job = meta["jobs"][system]
+            require(all(type(job[k]) is int and job[k] > 0 for k in ("job", "run", "attempt"))
+                    and job["sha256"] == checksum(pair) and all(
+                        (row["build"]["os"], row["build"]["machine"]) == (system, machine) for row in pair["runs"]),
+                    "incorrect compiler job or host")
+        _pair(linux, linux["runs"][0]["compiler"], version, anchor)
+        for a, b in zip(mac["runs"], linux["runs"], strict=True):
+            require(_vintage(a["compiler"]["version"]) == _vintage(b["compiler"]["version"])
+                    and a["compiler"]["sha256"] != b["compiler"]["sha256"],
+                    "expected distinct compiler images of the same release across hosts")
+    return _pair(link, compiler, version, anchor)
+
+
+def _vintage(version):
+    return re.sub(r"\(#[0-9a-f]{8}, store vintage ", "(store vintage ", version)
+
+
+def _pair(link, compiler, version, anchor):
     old, new = link["runs"]
     require(link["status"] == old["status"] == new["status"] == "sampled"
             and old["compiler"] == compiler and old["recording"] == new["recording"]
@@ -74,10 +100,14 @@ def _link(path, compiler, version, anchor):
                 and row["targets"] == ["native", "wasm"] and type(row["cases"]) is int
                 and row["cases"] == anchor["cases"] and row["trace"] == anchor["trace"]
                 and build["sources"] == anchor["build"]["sources"], "compiler replay changed")
-        for target in row["targets"]:
+        artifacts = build["artifacts"]
+        require(set(artifacts) == {"app", "app.wasm", "wasi.mjs"}
+                and len(set(artifacts.values())) == 3
+                and all(re.fullmatch("[0-9a-f]{64}", v) for v in artifacts.values()),
+                "wrong compiler artifact inventory")
+        for target, name in (("native", "app"), ("wasm", "app.wasm")):
             item = build[target]
-            require(item["sha256"] == build["artifacts"][item["file"]]
-                    and re.fullmatch("[0-9a-f]{64}", item["sha256"]), "compiler artifact changed")
+            require(item["file"] == name and item["sha256"] == artifacts[name], "compiler artifact changed")
     return new["compiler"]
 
 
@@ -127,8 +157,7 @@ def compare(saved, current, path="replay"):
         raise SystemExit(f"{path} invalid binary fingerprint")
     if path == "replay/compiler/version" and isinstance(current, str) and isinstance(saved, str):
         # Blood can also put the image hash inside --version. Keep the store vintage.
-        saved, current = (re.sub(r"\(#[0-9a-f]{8}, store vintage ", "(store vintage ", v)
-                          for v in (saved, current))
+        saved, current = _vintage(saved), _vintage(current)
     if type(saved) is not type(current) or saved != current:
         raise SystemExit(f"{path} expected {saved!r}, got {current!r}")
 

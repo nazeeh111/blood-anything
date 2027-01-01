@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the repository's next compiler pin from a verified local upgrade."""
+"""Prepare the next compiler pin from a local upgrade or two verified CI jobs."""
 from __future__ import annotations
 
 import argparse
@@ -17,8 +17,10 @@ from blood_anything.blood_releases import BLOOD, DEFAULT, REGISTRY, latest, vers
 from blood_anything.core import Problem, atomic, file_hash, load, open_seal, require, save
 from blood_anything.toolchains import home, previous_compiler, toolchain
 if __package__:
+    from . import hosted_blood
     from .verify_translations import _link, reference
 else:
+    import hosted_blood
     from verify_translations import _link, reference
 
 
@@ -34,34 +36,46 @@ def replay(folder):
     return open_seal(folder / ".blood-anything/compilers.json")
 
 
-def promote(*, apply):
+def promote(*, apply, ci=False):
     # Lock the stable checkout directory. The registry itself is atomically
     # replaced, so a lock on its old inode could let another writer through.
     fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _promote(apply)
+        _promote(apply, ci)
     finally:
         os.close(fd)
 
 
-def _promote(apply):
+def _promote(apply, ci):
     require(load(REGISTRY) == BLOOD and not REGISTRY.is_symlink(), "release pins changed, retry")
     original = REGISTRY.read_bytes()
-    active = toolchain("status")
-    require(active["version"] and active["test"]["targets"] == ["native", "wasm"],
-            "first run blood-anything toolchain sync --follow --wasm")
-    version = active["version"]
-    release = latest(known=open_seal(home() / "active.json")["known"])
-    require(release["version"] == version, "the active SDK must match the latest official release")
+    if ci:
+        head = hosted_blood.revision()
+        release = latest()
+        version = release["version"]
+    else:
+        active = toolchain("status")
+        require(active["version"] and active["test"]["targets"] == ["native", "wasm"],
+                "first run blood-anything toolchain sync --follow --wasm")
+        version = active["version"]
+        release = latest(known=open_seal(home() / "active.json")["known"])
+        require(release["version"] == version, "the active SDK must match the latest official release")
+
+    def unchanged():
+        if ci:
+            return hosted_blood.revision() == head and hosted_blood.current(fresh["hosted"])
+        return active == toolchain("status")
+
     previous = reference("translated.json", DEFAULT)["compiler"]
     if version == DEFAULT:
         print(f"Repository already pinned to Blood {DEFAULT}.")
         return
-    require(version_key(version) > version_key(DEFAULT) and active["previous"] == DEFAULT,
+    require(version_key(version) > version_key(DEFAULT) and (ci or active["previous"] == DEFAULT),
             f"expected an upgrade from the repository pin {DEFAULT}")
-    old = previous_compiler(Path(active["compiler"]))
-    require(file_hash(old) == previous["sha256"], "use the reference host of the previous compiler replay")
+    if not ci:
+        old = previous_compiler(Path(active["compiler"]))
+        require(file_hash(old) == previous["sha256"], "use the reference host of the previous compiler replay")
     anchor = load(ROOT / "evidence/compilers.json")["runs"][-1]
     evidence = ROOT / "evidence" / f"compilers-{version}.json"
     badge = ROOT / "docs/assets/compiler.svg"
@@ -77,14 +91,19 @@ def _promote(apply):
         edits[path] = raw, raw.replace(before.encode(), after.encode())
     require(not evidence.is_symlink() and not REGISTRY.is_symlink(), "refusing symlinked release evidence")
     with TemporaryDirectory(prefix="ba-upgrade-") as tmp:
-        fresh = replay(Path(tmp))
+        fresh = hosted_blood.collect(head, release) if ci else replay(Path(tmp))
         result = Path(tmp) / "result.json"
         save(result, fresh, new=True)
         compiler = _link(result, previous, version, anchor)
-        require(compiler["sha256"] == active["test"]["sha256"], "replayed a different compiler")
+        if ci:
+            require(fresh["hosted"]["release"] == release and latest(known=release) == release,
+                    "official release changed during promotion")
+        else:
+            require(compiler["sha256"] == active["test"]["sha256"], "replayed a different compiler")
         if evidence.exists():
             require(_link(evidence, previous, version, anchor) == compiler, "different existing evidence")
-    require(active == toolchain("status") and load(REGISTRY) == BLOOD, "selection or pins changed during replay")
+            require(not ci or load(evidence) == fresh, "existing hosted replay differs")
+    require(unchanged() and load(REGISTRY) == BLOOD, "selection or pins changed during replay")
     if not apply:
         print(f"Verified Blood {DEFAULT} → {version}. Use --apply to update the checkout.")
         return
@@ -99,7 +118,7 @@ def _promote(apply):
     pins = {**BLOOD, version: release["sha256"]}
     require(all(not p.is_symlink() and p.read_bytes() == new for p, (_, new) in edits.items()),
             "compiler labels changed during promotion")
-    require(active == toolchain("status") and not evidence.is_symlink()
+    require(unchanged() and not evidence.is_symlink()
             and evidence.read_bytes() == proof and _link(evidence, previous, version, anchor) == compiler,
             "active compiler or replay changed during promotion")
     require(not REGISTRY.is_symlink() and REGISTRY.read_bytes() == original,
@@ -112,7 +131,9 @@ def _promote(apply):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write verified pins, replay and compiler labels")
+    parser.add_argument("--ci", action="store_true",
+                        help="use successful Linux and Mac pushes at HEAD via gh, without a local SDK")
     try:
-        promote(apply=parser.parse_args().apply)
-    except (OSError, Problem, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        promote(**vars(parser.parse_args()))
+    except (OSError, Problem, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Compiler pin unchanged or incomplete: {exc}\n")

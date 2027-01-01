@@ -218,8 +218,9 @@ and Unicode edit distance with both binaries. A [mixed Python and JavaScript
 draft](../scripts/check_migration.py) exercises build reuse, missing artifacts
 and a deliberate mismatch. To repeat the latter check from the repo, run
 `python3 scripts/check_migration.py --against /opt/blood-old/blood`.
-The stable pin advances with
-a reviewed [compiler replay](evidence.md#automatic-translation-of-upstream-functions).
+Maintainers can [prepare the next pin from both successful push jobs](../CONTRIBUTING.md#use-both-ci-replays)
+without keeping a second SDK locally. The repository pin changes only after
+reviewing the [compiler replay](evidence.md#toolchain-and-bindings).
 Read the release's upgrade notes before porting existing Blood code.
 Use separate stores for different versions.
 

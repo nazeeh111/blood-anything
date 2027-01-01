@@ -30,9 +30,34 @@ and the result through the caller. Keep failed attempts and unprofitable ports i
 ## Refresh the repository's compiler pin
 
 The [release feed](docs/install.md#follow-the-release-feed-while-idle) updates the
-local SDK. The repository keeps a separate, reproducible pin. Run the following
-on the reference host (currently macOS arm64) with the prior pinned SDK active,
-Node, Clang and a Wasm linker. Review the upstream release and its upgrade notes.
+local SDK. The repository keeps a separate, reproducible pin. Read the
+upstream release and its upgrade notes before updating that pin.
+
+### Use both CI replays
+
+After an official release, the next push to `main` tests the new compiler
+alongside the pinned one on Linux x64 and macOS arm64. With both checks
+green, check out that exact commit and use Python 3.11+ and an authenticated
+GitHub CLI. This path needs no local SDK or compiler downloads.
+
+```sh
+python3 scripts/promote_blood.py --ci
+python3 scripts/promote_blood.py --ci --apply
+python3 scripts/audit.py
+python3 scripts/check_docs.py
+git diff
+```
+
+The first command reads the two job receipts and cross-checks their revision,
+attempt, release checksums, compiler versions, artifacts and observed results.
+The second repeats the checks before preparing a local diff. Review the new
+evidence file as well as the tracked changes. Neither command pushes or changes
+your installed compiler. Keep historical benchmark pins fixed.
+
+### Replay on a local Mac
+
+Use a Mac with Apple Silicon, the prior pinned SDK active, Node, Clang
+and a Wasm linker.
 
 ```sh
 ./bin/blood-anything toolchain sync --follow --wasm
