@@ -371,10 +371,17 @@ For other installations pass the older executable to `--against`. The
 The [second replay](../evidence/compilers-0.0.26.json) compared 0.0.25 to
 0.0.26. The [third](../evidence/compilers-0.0.27.json) compared 0.0.26 to
 0.0.27. The [fourth](../evidence/compilers-0.0.28.json) compared 0.0.27 to
-0.0.28. Each used separate stores. All five compilers produced the same five
-observed line counts on native and WASI, including binary input and an
-unterminated line. `python3 scripts/audit.py` recomputes the expected responses
-and checks the full chain. This covers one program and five inputs.
+0.0.28. The [fifth replay](../evidence/compilers-0.0.29.json) compares 0.0.28
+and [0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) on
+[Linux x64](https://github.com/nazeeh111/blood-anything/actions/runs/53064898599/job/164318445534)
+and [macOS arm64](https://github.com/nazeeh111/blood-anything/actions/runs/53064898631/job/164318445927)
+at [the same commit](https://github.com/nazeeh111/blood-anything/tree/22826439a1748b24994ec2a50dac5bf1039dd245).
+
+Each compiler used a separate store. All six produced the same five observed
+line counts on native and WASI, including binary input and an unterminated
+line. `python3 scripts/audit.py` recomputes the expected responses and checks
+the full chain. This covers one program and five inputs. The 0.0.29 replay
+also records both job attempts and their compiler and artifact hashes.
 
 The recorded native callers ran with Apple Clang 21, Go 1.26.12 and a Rust 1.95.0-dev
 host compiler at 96d65bc22 from [Anza platform-tools v1.59](https://github.com/anza-xyz/platform-tools/releases/tag/v1.59).
