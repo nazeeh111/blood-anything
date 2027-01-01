@@ -35,6 +35,7 @@ class Method:
     calls: set[str] = field(default_factory=set)
     origin: str = ""
     scalar: bool = False
+    mutable_params: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -177,9 +178,13 @@ def _signature(item, fn, model):
     c = Cursor(item.head[2:], "rust")
     c.take("(")
     while c.peek() != ")":
-        if owner and not fn.params and c.peek() in {"&", "self"}:
-            borrow = ("&mut " if c.accept("mut") else "&") if c.accept("&") else ""
-            fn.receiver = borrow + c.take("self")
+        mutable = c.accept("mut")
+        if owner and not fn.params and (c.peek() == "self" or not mutable and c.peek() == "&"):
+            if c.accept("&"):
+                prefix = "&mut " if c.accept("mut") else "&"
+            else:
+                prefix = "mut " if mutable else ""
+            fn.receiver = prefix + c.take("self")
             fn.params.append(("self", owner))
         else:
             key = c.identifier()
@@ -189,6 +194,10 @@ def _signature(item, fn, model):
             kind = _type(c, owner, model)
             require(kind not in {"()", _OPTION, _RESULT}, f"unsupported Rust parameter {kind}")
             fn.params.append((key, kind))
+        if mutable:
+            name, kind = fn.params[-1]
+            require(kind != _SLICE, "mutable slice bindings are unsupported")
+            fn.mutable_params.add(name)
         if not c.accept(","):
             break
     c.take(")")
@@ -366,6 +375,7 @@ class _Emit(Emitter):
         super().__init__(scalar, symbols, {}, "rust")
         self.names = names
         self.model, self.receiver, self.shadowed = model, fn.receiver, shadowed
+        self.mutable_params = fn.mutable_params
         self.mutable, self.calls = set(), set()
         # A name reused in a different scope may denote a narrower integer
         # than the binding returned by this function.
@@ -385,11 +395,18 @@ class _Emit(Emitter):
             if name == "self" and self.receiver == "&mut self":
                 self.mutable.add(var)
                 var = "mut " + var
+            elif name in self.mutable_params:
+                # Rust `mut self` consumes a value. Only `&mut self` writes back
+                # to the caller, so mutations here apply to a private local.
+                self.mutable.add(var)
+                arg = self.fresh("arg_" + name)
+                self.prelude.append(f"let {var}: {kind} = {arg}")
+                var = arg
             params.append(f"{var}: {kind.removeprefix('&')}")
         body, stopped = self.statements(self.fn.body)
         require(stopped or self.fn.result == "()", "a value must be returned on every path")
         result = "" if self.fn.result == "()" else f" -> {self.fn.result}"
-        return f"pub fn {self.target(self.fn.name)}({', '.join(params)}){result} {block(body)}"
+        return f"pub fn {self.target(self.fn.name)}({', '.join(params)}){result} {block(self.prelude + body)}"
 
     def hint(self, node):
         if isinstance(node, (_Record, _Path, _Temporary, ast.Attribute, ast.Starred, ast.Call)):

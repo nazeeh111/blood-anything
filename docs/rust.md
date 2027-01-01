@@ -53,6 +53,35 @@ JSONL
 blood-anything translate meter.rs tested --verify --cases calls.jsonl
 ```
 
+### What changes when a method takes ownership?
+
+With `mut self`, the method updates its local value. With `&mut self`, the
+caller observes the changed fields. For example, a consuming builder can
+call a borrowing helper before returning the updated record.
+
+```rust
+#[derive(Copy, Clone)]
+pub struct Quote { pub cents: i64, pub active: bool }
+
+impl Quote {
+    pub fn adjust(&mut self, fee: i64) {
+        self.cents = self.cents.wrapping_add(fee);
+    }
+
+    pub fn with_fee(mut self, fee: i64) -> Self {
+        self.adjust(fee);
+        self.active = true;
+        self
+    }
+}
+```
+
+Structured modules also accept `mut` on named, by-value parameters. Mutable
+slice bindings are still unsupported. Run `python3 scripts/check_migration.py builders`
+to check the return, the caller's original copy and wraparound on both targets.
+
+### Inspect generated files
+
 In a `module` draft, `types.blood` contains declarations, `port.blood` holds
 the editable operations, and `wire.blood` handles calls. Each line starts
 with a numeric operation ID from `translation.json`. Arguments follow in

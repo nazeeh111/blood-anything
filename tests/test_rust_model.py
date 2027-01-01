@@ -9,11 +9,76 @@ from blood_anything.rust_model import lower_records
 from blood_anything.translate_rust import parse
 
 
+BUILDER = """#[derive(Copy, Clone)]
+pub struct Quote { pub cents: i64, pub active: bool }
+impl Quote {
+    pub fn adjust(&mut self, fee: i64) { self.cents = self.cents.wrapping_add(fee); }
+    pub fn with_fee(mut self, mut fee: i64) -> Self {
+        fee = fee.wrapping_add(1);
+        self.adjust(fee);
+        self.active = true;
+        self
+    }
+}
+pub fn checkout(mut quote: Quote, fee: i64) -> i64 {
+    quote = quote.with_fee(fee);
+    quote.cents
+}
+pub fn changed(quote: Quote, fee: i64) -> bool {
+    let active = quote.with_fee(fee).active;
+    active && !quote.active
+}
+"""
+
+
 def methods(source):
     return {f.name: f for f in lower_records(source, "state.rs").functions}
 
 
 class RustModel(unittest.TestCase):
+    def test_consuming_builder_mutates_copies_and_keeps_the_callers_receiver(self):
+        from blood_anything.rust_wire import blood_dispatch, rust_program
+
+        source = BUILDER
+        model = lower_records(source, "price.rs")
+        self.assertEqual([f.reason for f in model.functions], [""] * 4)
+        adjust, builder, checkout, changed = model.functions
+        self.assertEqual((adjust.receiver, builder.receiver), ("&mut self", "mut self"))
+        self.assertIn("port_Quote__with_fee(arg_self: Quote, arg_fee: i64) -> Quote", builder.code)
+        self.assertIn("let v_self: Quote = arg_self", builder.code)
+        self.assertIn("let v_fee: i64 = arg_fee", builder.code)
+        self.assertIn("port_Quote__adjust(mut v_self, v_fee)", builder.code)
+        self.assertIn("let v_quote: Quote = arg_quote", checkout.code)
+        self.assertIn("v_quote = port_Quote__with_fee(v_quote, v_fee)", checkout.code)
+        self.assertIn("port_Quote__with_fee(v_quote, v_fee).active", changed.code)
+        rust, blood = rust_program(model, source), blood_dispatch(model)
+        self.assertIn("let result = arg0.with_fee(arg1)", rust)
+        self.assertIn("let result = port_Quote__with_fee(arg0, arg1)", blood)
+        # Only adjust borrows the original record mutably.
+        self.assertEqual((rust.count('" self"'), blood.count('" self"')), (1, 1))
+
+    def test_mutable_parameter_scope_and_refusals(self):
+        fns = methods("""
+            struct Meter { value: i64 }
+            impl Meter {
+                fn wrong(&self) { self.value = 1; }
+                fn reused(mut self, n: i64) -> Self { self = Self { value: n }; self }
+                fn local(mut self, mut q: i64) -> i64 {
+                    let q = self.value;
+                    q = 9;
+                    q
+                }
+                fn slice(mut self, mut rows: &[i64]) -> Self { self }
+                fn invalid(n: i64, mut self) -> i64 { n }
+                fn duplicate(mut self, mut mut q: i64) -> Self { self }
+                fn borrowed(mut &self) -> i64 { self.value }
+            }
+        """)
+        self.assertEqual({n for n, f in fns.items() if f.code}, {"Meter__reused"})
+        self.assertIn("v_self = Meter { value: v_n }", fns["Meter__reused"].code)
+        self.assertIn("mutable", fns["Meter__local"].reason)
+        self.assertIn("mutable slice", fns["Meter__slice"].reason)
+
     def test_immutable_slice_iterators_share_the_direct_value_loop(self):
         for binding, source, item in (
                 ("x", "xs", "*x"), ("&x", "xs.iter()", "x"), ("x", "xs.iter()", "*x"),
