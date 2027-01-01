@@ -99,8 +99,8 @@ def _translation(data, out):
     if data["status"] == "sampled" and len(data["files"]) == 1:
         replay = data["files"][0].get("replay", {})
         if tests := replay.get("rust_tests"):
-            view["rust_tests"] = dict(passed=tests["passed"], ignored=tests["ignored"],
-                                      calls=tests["calls"], distinct=replay["count"])
+            from .rust_tests import summary
+            view["rust_tests"] = summary(tests, replay["count"], data.get("rust_suite"))
     view["issues"] = failures[:5]
     view["more_issues"] = max(0, len(failures) - 5)
     view["file_count"] = len(data["files"])

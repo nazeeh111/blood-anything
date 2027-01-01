@@ -98,6 +98,8 @@ def _snapshot(draft, target):
         library = {"exports": exports, target: {"file": binary, "sha256": abi[target]["sha256"]}}
     version = re.match(r"blood \d+\.\d+\.\d+", abi["compiler"]["version"])
     require(version, "missing Blood compiler version")
+    if kind == "library" and target == "native":
+        extras.add("bridge.rs")
     artifacts = {n: abi["artifacts"][n] for n in {binary, *extras} - {"abi.json"}}
     manifest = dict(version=1, kind=kind, target=target, platform=host, artifacts=artifacts,
                     compiler=version[0], compiler_sha256=abi["compiler"]["sha256"],
@@ -123,6 +125,9 @@ def audit_export(out, *, sha256=None):
             "invalid export scope")
     binary, extras = _layout(data["kind"], data["target"], data["platform"])
     expected = {binary, *extras}
+    # Older native bundles predate inclusion of the measured Rust binding.
+    if data["kind"] == "library" and data["target"] == "native" and "bridge.rs" in data["artifacts"]:
+        expected.add("bridge.rs")
     require(set(data["artifacts"]) == expected and {p.name for p in out.iterdir()} == expected | {_MANIFEST},
             "incomplete export or unexpected files")
     for name, sha in data["artifacts"].items():
@@ -168,7 +173,7 @@ def describe_export(report):
     lines = [f"{label} · {report['platform']} · {folder}",
              f"Original verification covered {report['verified_samples']} samples. No code was rerun."]
     if report["kind"] == "library":
-        files = "checked.h or native.py (python3 -B)" if report["target"] == "native" else "bridge.mjs"
+        files = "bridge.rs, checked.h or native.py (python3 -B)" if report["target"] == "native" else "bridge.mjs"
         lines.append(f"Use the library through {files}.")
     else:
         command = ([str(folder / "app")] if report["target"] == "native" else

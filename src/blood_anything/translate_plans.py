@@ -41,6 +41,10 @@ def callers(out, report):
                     and caller.original[1] in {f"{label}/call.{suffix}" for suffix in ("py", "mjs", "rb")}
                     and caller.original[2:4] == ["original", relative], "caller source binding changed")
             spec = load(spec_path)
+            tests = rec.get("replay", {}).get("rust_tests", {})
+            if "boundary" in tests or "rust_suite" in caller.plan:
+                require("boundary" in tests and caller.plan.get("rust_suite") == tests,
+                        "Rust test policy changed")
             require(spec["source"] == os.path.relpath(source, folder)
                     and spec["source_sha256"] == rec["sha256"] and spec["language"] == rec["language"]
                     and set(spec["functions"]) == {fn["name"] for fn in rec["functions"] if fn.get("exported")},

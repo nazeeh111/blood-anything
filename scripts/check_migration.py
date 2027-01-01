@@ -304,6 +304,52 @@ func SumOdd(s string) int {
     check(report["exports"] == len(batches) and report["verified_samples"] == sum(map(len, batches.values())), report)
 
 
+def rust_caller(root):
+    """The library is correct and the source test passes even through a faulty binding."""
+    from copy import deepcopy
+    from shutil import copyfile
+    from blood_anything.core import Problem, file_hash
+    from blood_anything.rust_tests import run_native
+    from blood_anything.session import Session
+
+    source = root / "shop.rs"
+    original = """#![deny(warnings)]
+pub fn charge(mut n: i32) -> i32 {
+    if n >= 1000 { n -= 5; }
+    n
+}
+
+#[test] fn bulk_order() { assert!(charge(1000) > 0); }
+"""
+    source.write_text(original)
+    options = ["translate", "shop.rs", "draft", "-f", "charge", "--strict", "--verify", "--rust-tests"]
+    report = cli(root, *options)
+    check(report["rust_tests"]["native_calls"] == 1 and report["rust_tests"]["runs"] == 2, report)
+    session = Session.from_path(root / "draft/blood-anything.json", read_only=True)
+    evidence = session.audit()
+    build = session.root / evidence["directory"]
+    altered = root / "broken-bridge"
+    altered.mkdir()
+    library = evidence["build"]["native"]["file"]
+    copyfile(build / library, altered / library)
+    bridge = altered / "bridge.rs"
+    binding = (build / "bridge.rs").read_text()
+    check(binding.count("Ok(result)") == 1, "expected one bound function")
+    bridge.write_text(binding.replace("Ok(result)", "Ok(result + 1)"))
+    # Bind this negative control to its own bytes so it must fail on a
+    # wrong returned value, even though both 995 and 996 are positive.
+    trial = deepcopy(evidence)
+    trial["build"]["artifacts"]["bridge.rs"] = file_hash(bridge)
+    try:
+        run_native(session, trial, altered)
+    except Problem as exc:
+        check("unexpected value on call 1 to charge" in str(exc), str(exc))
+    else:
+        raise SystemExit("a positive but incorrect return escaped the Rust test")
+    check(session.audit() == evidence and source.read_text() == original, "original trial changed")
+    print("Caught a wrong Rust bridge return (996 instead of 995) even though the assertion passed.")
+
+
 def generics(root):
     (root / "generic.rs").write_text(EXAMPLE)
     flags = [v for name in FUNCTIONS for v in ("-f", name)]
@@ -403,7 +449,7 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell, predicates, records, tuples, slices,
+    for test in (arithmetic, module, generics, rust_caller, workspace, shell, predicates, records, tuples, slices,
                  local_bindings, selected_local, edited_helpers, guarded_return, builders, sequences):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:

@@ -22,7 +22,7 @@ PLAN = "blood-anything.json"
 _DEFAULT_PLAN = object()  # A supplied plan can decode to JSON null.
 FIELDS = {"version", "protocol", "original", "cases", "sources", "port", "timeout", "allowed",
           "scratch", "domain", "seed", "fresh", "benchmark", "min_speedup", "repeats",
-          "regressions", "workload"}
+          "regressions", "workload", "rust_suite"}
 
 
 def plan_path(root):
@@ -532,6 +532,9 @@ class Session:
         if "operations" in self.port:
             from .rust_project import count_calls
             evidence["rust_calls"] = count_calls(self.port["operations"], evidence["observations"])
+        if "rust_suite" in self.plan:
+            from .rust_tests import run_native
+            evidence["rust_suite"] = run_native(self, evidence, out)
         if pairs:
             known = {key(row["input"]): row["expected"] for row in evidence["observations"]}
             evidence["benchmark"] = measure(self.sizes(), runners, self.execute, known, pairs=pairs,
@@ -582,6 +585,9 @@ class Session:
             require(data["rust_calls"] == count_calls(self.port["operations"], rows), "Rust coverage changed")
         else:
             require("rust_calls" not in data, "unexpected Rust coverage")
+        if "rust_suite" in self.plan or "rust_suite" in data:
+            from .rust_tests import audit_native
+            audit_native(self, data)
         extras = self._generate(saved, data["fresh"], data["seed"])
         corpus = self._corpus(baseline, saved, extras, "benchmark" in data)
         require(len(rows) == len(corpus), "observation set changed")

@@ -93,6 +93,9 @@ def _plan(root, path, *, record=None, sources=None):
                                                    if row["expected"]["exit"] == 0}, "export coverage")
                 else:
                     require(session.port["kind"] == "app", "expected an application")
+            if record and (tests := record.get("replay", {}).get("rust_tests")):
+                from .rust_tests import summary
+                result["rust_tests"] = summary(tests, record["replay"]["count"], data.get("rust_suite"))
             return dict(result, status="sampled", targets=data["targets"], verified_samples=count)
         if baseline.is_file():
             session._recording()
@@ -230,6 +233,8 @@ def _translation(root, folder):
             require(all(c["compilers"] == data["compilers"] for c in checks),
                     "inconsistent compiler comparison across callers")
             result["compilers"] = data["compilers"]
+        if len(checks) == 1 and "rust_tests" in checks[0]:
+            result["rust_tests"] = checks[0]["rust_tests"]
         evidence = [c["evidence"] for c in checks]
         return dict(result, status="sampled", targets=targets,
                     verified_samples=sum(c["verified_samples"] for c in checks),

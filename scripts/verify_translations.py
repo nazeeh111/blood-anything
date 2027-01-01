@@ -217,9 +217,17 @@ def captured_digits(folder, source, store):
     report = agent("translate", source, draft, *selection, "--strict", "--verify", "--rust-tests",
                    "--target", "both", "--min", "0", "--max", "0", "--count", "1")
     require(report["status"] == "sampled" and report["verified_samples"] == distinct
-            and report["rust_tests"] == dict(passed=8, ignored=0, calls=calls, distinct=distinct),
+            and report["rust_tests"] == dict(passed=8, ignored=0, calls=calls, distinct=distinct,
+                                             mode="native", native_calls=24, runs=2),
             "unexpected Rust test inventory or call count")
     verified = Session.from_path(draft / "blood-anything.json", read_only=True).audit()
+    receipt = verified["rust_suite"]
+    require(agent("status", draft)["rust_tests"] == report["rust_tests"]
+            and len(receipt["order"]) == 24 and len(receipt["runs"]) == 2, "lost native bridge evidence")
+    bundle = folder / "rust-library"
+    exported = agent("export", draft, bundle)
+    require(exported["status"] == "exported" and sha256((bundle / "bridge.rs").read_bytes()).hexdigest()
+            == receipt["bridge_sha256"], "detached Rust bridge differs from the tested file")
     seen = {name: set() for name in names}
     for row in verified["observations"]:
         name = row["input"]["function"]
@@ -249,6 +257,8 @@ def captured_digits(folder, source, store):
     repaired = agent("verify", draft)
     require(repaired["status"] == "sampled" and repaired["verified_samples"] > distinct
             and repaired["targets"] == ["native", "wasm"] and fixture.is_file(), "repair lost the regression")
+    require(repaired["rust_tests"] == report["rust_tests"], "missing native suite after repair")
+    print("Ran 8 original Rust tests through 24 native bridge calls on each of two runs.")
     print(f"Matched {distinct} distinct inputs from {calls} calls in 8 Rust tests on both targets. "
           "Caught the doubled result and verified the repair.")
 

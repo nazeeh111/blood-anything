@@ -539,6 +539,10 @@ def _manifest(base, out, record, exports, *, label, target, custom, count, seed,
                     regressions=f"{label}/regressions",
                     port=dict(kind="library", dir="port", entry="translated",
                               node=node, adapters=adapters, calls="inputs"))
+    tests = record.get("replay", {}).get("rust_tests", {})
+    if "boundary" in tests:
+        require("native" in adapters, "this Rust test capture needs its native bridge")
+        manifest["rust_suite"] = tests
     if custom is None:
         manifest["domain"] = {"type": "calls", "min": low, "max": high,
                               "functions": {name: fn["params"] for name, fn in exports.items()}}
@@ -678,6 +682,7 @@ def _replay(out, report, compiler, budget=40, fresh=None, seed=None, *, pair=Non
     selected = callers(out, report)
     app = report.get("kind") == "app"
     shared = None
+    report.pop("rust_suite", None)
     report.update(status="incomplete", verified_samples=0, verified_exports=0, generated_samples=0)
     for rec, expected in selected:
         session = Session.from_path(expected.path)
@@ -691,6 +696,9 @@ def _replay(out, report, compiler, budget=40, fresh=None, seed=None, *, pair=Non
                 shared = (out / evidence["directory"], evidence["build"])
         rec["evidence"] = str(session.latest.relative_to(out))
         observations = evidence["observations"]
+        if "rust_suite" in evidence:
+            live = evidence["rust_suite"]
+            report["rust_suite"] = {k: v for k, v in live.items() if k != "order"}
         if report.get("kind") == "module":
             from .rust_project import coverage
             rec["verified_samples"] = coverage(rec, observations)
@@ -930,7 +938,7 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
                 "some requested functions cannot be observed. Inspect translate --preview first.")
         require(custom is None or {batch["function"] for batch in custom} == exports.keys(),
                 "supply batches for every selected export before running Rust tests")
-        captured = capture(base / record["path"], record, exports)
+        captured = capture(base / record["path"], record, exports, native=target != "wasm")
     base, units, report = lower(source, out, functions=functions, languages=languages,
                                 app=app, custom=custom, pending=pending, preview=preview, captured=captured)
     # Keep any useful bodies but never run an implicit check on a different selection.
@@ -967,6 +975,11 @@ def describe(report, out):
         if tests := replay.get("rust_tests"):
             text.append(f"Captured from Rust tests   {tests['passed']} passed · {tests['ignored']} ignored · "
                         f"{tests['calls']} calls · {replay['count']} distinct inputs retained")
+            if live := report.get("rust_suite"):
+                text.append(f"Rust suite through native Blood   {live['passed']} passed · "
+                            f"{live['calls']} calls across the bridge")
+            else:
+                text.append("Replayed the inputs only. No native Rust suite substitution.")
         label = "Rust operations" if report.get("kind") == "module" else "exports"
         scope = "the application" if report.get("kind") == "app" else f"{report['verified_exports']} {label}"
         extra = f" including {report['generated_samples']} fresh rows" if report.get("generated_samples") else ""

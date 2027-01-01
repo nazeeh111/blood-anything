@@ -44,6 +44,37 @@ class RustTests(unittest.TestCase):
                 translate(self.src, self.out, rust_tests=True, verify=True)
             observe.assert_not_called()
 
+    def test_native_audit_requires_measured_returns_and_all_outer_calls(self):
+        from types import SimpleNamespace
+        from blood_anything.core import key
+        from blood_anything.rust_tests import _check_returns, _known, audit_native, suite_receipt
+        trace = b"BAfee [4]\nBAfee [3]\nBA-fee\nBA-fee\nBAfee [8]\nBA-fee\n"
+        outer = []
+        _trace(trace, b"BA", EXPORTS, boundary=outer)
+        self.assertEqual(outer, [("fee", key([4])), ("fee", key([8]))])
+        boundary = dict(calls=2, sha256=key(outer))
+        policy = dict(boundary=boundary, passed=1, ignored=0, calls=3, tests_sha256="a" * 64)
+        session = SimpleNamespace(plan=dict(rust_suite=policy), protocol="json", port=dict(calls="inputs"),
+                                  original=["python3", "caller/call.py", "original", "../fee.rs"],
+                                  sources=["caller/spec.json"])
+        data = dict(targets=["native"], build=dict(artifacts={"bridge.rs": "b" * 64}, native=dict(sha256="c" * 64)),
+                    observations=[dict(input=dict(function="fee", inputs=[[4], [3], [8]]),
+                                       expected={"stdout": [5, 4, 9]})])
+        lookup = _known(data["observations"])
+        first, second = b"BAfee [4] 5\n", b"BAfee [8] 9\n"
+        order, digest = _check_returns(first + second, b"BA", EXPORTS, lookup, boundary)
+        self.assertEqual(order, [0, 2])
+        for bad in (second + first, first, first + first, first + second.replace(b"9", b"4")):
+            with self.subTest(trace=bad), self.assertRaises(Problem):
+                _check_returns(bad, b"BA", EXPORTS, lookup, boundary)
+        template = suite_receipt(session, data)
+        live = dict(template, order=order, runs=[digest, digest])
+        audit_native(session, dict(data, rust_suite=live))
+        for bad in (None, template, dict(live, runs=[digest]), dict(live, runs=[digest, "d" * 64]),
+                    dict(live, order=[2, 0]), dict(live, order=[False, 2])):
+            with self.subTest(receipt=bad), self.assertRaises(Problem):
+                audit_native(session, dict(data, rust_suite=bad))
+
     def test_incomplete_requests_stop_before_the_first_test(self):
         self.src.write_text(SOURCE + "pub fn tax(n: i32) -> i32 { n / 2 }\n"
                             + "pub fn blocked() -> String { String::new() }\n")
@@ -102,7 +133,7 @@ class RustTests(unittest.TestCase):
         self.assertEqual(diff["reduced"]["input"], dict(function="fee", inputs=[[92]]))
 
     def test_source_replaced_after_capture_is_not_published(self):
-        def replace(*_):
+        def replace(*_, **kwargs):
             self.src.write_text(SOURCE.replace("+ 4", "+ 5"))
             return [dict(function="fee", inputs=[[92]])], dict(source_sha256=self.record["sha256"])
 

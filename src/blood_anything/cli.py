@@ -155,7 +155,7 @@ def parser(machine=None):
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--rust-tests", action="store_true",
-                   help="with --verify, add calls observed in a trusted standalone Rust test suite")
+                   help="with --verify, replay trusted Rust tests and check eligible native bindings in the suite")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
     a.add_argument("--app", action="store_true", help="translate a Python stdin command or a Python/JS/TS command with positional arguments")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
@@ -409,6 +409,10 @@ def dispatch(a):
             lines.append(f"Recheck and show commands   blood-anything audit --acceleration {data['benchmark']}")
         if "verified_samples" in data:
             lines.append(f"Matched {data['verified_samples']} inputs · {', '.join(data.get('targets', []))}")
+        if suite := data.get("rust_tests"):
+            detail = (f"{suite['native_calls']} native calls per run" if suite["mode"] == "native"
+                      else f"input replay only · {suite['reason']}")
+            lines.append(f"Rust tests   {suite['passed']} passed · {suite['distinct']} distinct inputs · {detail}")
         if data.get("compilers"):
             lines.append("Compared  " + " → ".join(data["compilers"]))
         if data.get("partial"):

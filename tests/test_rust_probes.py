@@ -47,6 +47,22 @@ fn other(n: i32) -> i32 { n } #[inline] pub fn fee(mut n: i32) -> i32 /* { /* } 
         source = "macro_rules! alias { () => { type i32 = i16; } } alias!(); pub fn fee(n:i32)->i32 { n }"
         self.assertIn("let _: fn(::std::primitive::i32) -> _ = self::fee;", observed(source, "fee"))
 
+    def test_substitution_removes_only_the_selected_body_and_keeps_the_test(self):
+        text = """#![deny(warnings)]
+pub fn fee(mut n:i32)->i32 {
+    if n < 1 { return 0; }
+    n += 5;
+    n
+}
+#[test] fn weak() { assert!(fee(92) > 0); }
+"""
+        units, _, _ = lower_snippet("snippet.rs", text.encode(), functions=["fee"])
+        copy = instrument(text, units[0][2], "BA456", mode="native")
+        self.assertNotIn("n += 5", copy)
+        self.assertIn("call_port_fee(n)", copy)
+        self.assertIn("process::exit(75)", copy)
+        self.assertIn("#[test] fn weak() { assert!(fee(92) > 0); }", copy)
+
     def test_declines_ambiguous_or_unreadable_bindings(self):
         exports = {"fee": dict(origin="fee", params=["i32"], result="i32", symbol="port_fee")}
         fn = "fn fee(n:i32)->i32 { n }"
