@@ -1,7 +1,8 @@
-"""A source refresh keeps prior plans, recordings, drafts and signed decisions intact."""
+"""A source refresh keeps prior plans, recordings, drafts and sealed decisions intact."""
 from contextlib import chdir
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from blood_anything.accelerate import accelerate, audit_acceleration
+from blood_anything.agent import response
 from blood_anything.core import STATE, Problem, blood_sources, file_hash, open_seal, save, seal
 from blood_anything.session import Session
 from blood_anything.status import inspect_status
@@ -20,7 +22,7 @@ def targets(root, config, *, shared=None, **kwargs):
     else:
         # The real scripts, guards and checks still run. Stand in only for
         # the compiler in this portable test. CI repeats with compiled Blood.
-        out = root / "build"
+        out = root / f"build-{len(list(root.glob('build-*')))}"
         out.mkdir()
         app = out / "app"
         src = (root / config["dir"] / "port.blood").read_text()
@@ -47,7 +49,7 @@ class Refresh(unittest.TestCase):
         self.source.write_text(f"def score(): return {value}\nprint(score())\n")
 
     def trial(self, **kw):
-        return accelerate(self.cmd, plain=True, pairs=1, **kw)
+        return accelerate(self.cmd, plain=True, pairs=kw.pop("pairs", 1), **kw)
 
     def snapshot(self):
         return {p: file_hash(p) for p in self.state.rglob("*") if p.is_file()}
@@ -58,7 +60,11 @@ class Refresh(unittest.TestCase):
         for value in (456, 789):
             before = self.snapshot()
             self.edit(value)
-            self.assertEqual(inspect_status(self.root)["status"], "stale")
+            stale = inspect_status(self.root)
+            self.assertEqual(stale["status"], "stale")
+            hint = response(SimpleNamespace(action="status"), stale, 0)["next"]
+            self.assertEqual(hint, dict(argv=["blood-anything", "sync", stale["draft"], "--agent"], runs_code=False))
+            self.assertIn(str(Path(stale["draft"]).parent / "plan.json"), plans)
             with self.assertRaisesRegex(Problem, "stale"):
                 self.trial()
             result = self.trial(refresh=True)
@@ -147,6 +153,97 @@ class Refresh(unittest.TestCase):
         self.assertIn(b"(0i32 + 0i32)", (Path(second["draft"]) / "port/port.blood").read_bytes())
         self.assertIn(b"123i32", edit.read_bytes())
         self.assertEqual(second, audit_acceleration(second["benchmark"]))
+
+    def test_primary_stdin_cannot_change_during_sync(self):
+        from blood_anything.sync import sync
+        data = Path("input")
+        data.write_bytes(b"12345")
+        self.trial(stdin=data)
+        self.edit(456)
+
+        def race(*args, **kwargs):
+            result = sync(*args, **kwargs)
+            data.write_bytes(b"other")
+            return result
+
+        with patch("blood_anything.refresh.sync", side_effect=race), patch("blood_anything.accelerate.go") as run:
+            with self.assertRaisesRegex(Problem, "same bytes"):
+                self.trial(refresh=True, stdin=data)
+            run.assert_not_called()
+        data.write_bytes(b"12345")
+        refreshed = self.trial(refresh=True, stdin=data)
+        self.assertEqual(refreshed["status"], "kept")
+
+    def test_interrupted_refresh_rejects_redirected_regressions_and_resumes(self):
+        first = self.trial(pairs=2)
+        self.edit(456)
+        with patch("blood_anything.accelerate.go", side_effect=Problem("interrupted")):
+            with self.assertRaisesRegex(Problem, "interrupted"):
+                self.trial(refresh=True)
+        folder, = self.state.glob("refresh-*")
+        earlier = Path("regressions")
+        earlier.mkdir(exist_ok=True)
+        redirected = folder / "regressions"
+        redirected.symlink_to(earlier.resolve(), target_is_directory=True)
+        before = self.snapshot()
+        with patch("blood_anything.accelerate.go") as run:
+            with self.assertRaisesRegex(Problem, "linked"):
+                self.trial(refresh=True)
+            run.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(list(earlier.iterdir()), [])
+        redirected.unlink()
+        updated = accelerate(self.cmd, plain=True, refresh=True)
+        self.assertEqual(updated["pairs"], first["pairs"])
+        self.assertEqual(Path(updated["draft"]).parent, folder)
+
+    def test_failed_sync_cannot_leave_an_incomplete_revision(self):
+        self.trial()
+        self.edit(456)
+        with patch("blood_anything.refresh.seal", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.trial(refresh=True)
+        self.assertFalse(list(self.state.glob("refresh-*")))
+        self.assertFalse(list(self.state.glob(".prepare-*")))
+        self.assertEqual(self.trial(refresh=True)["status"], "kept")
+
+    def test_rechecking_the_same_draft_does_not_erase_the_previous_trial_basis(self):
+        from blood_anything.translate import verify_draft
+        first = self.trial()
+        verify_draft(Path(first["draft"]))
+        # A new verification cannot authorize use of the previous launcher.
+        with self.assertRaises(Problem):
+            audit_acceleration(first["benchmark"])
+        self.edit(456)
+        second = self.trial(refresh=True)
+        self.assertEqual(second["status"], "kept")
+        self.assertEqual(second, audit_acceleration(second["benchmark"]))
+
+    def test_draft_regression_cannot_disappear_between_measurement_and_refresh(self):
+        trial = self.trial()
+        draft = Path(trial["draft"])
+        caller = Session.from_path(draft / "blood-anything.json")
+        value = caller.cases[0]
+        fixture = draft / caller._save_regression(value, caller.execute(None, value)[0])
+        self.trial()
+        fixture.rename(fixture.with_suffix(".removed"))
+        self.edit(456)
+        with patch("blood_anything.accelerate.go") as run:
+            with self.assertRaisesRegex(Problem, "regressions"):
+                self.trial(refresh=True)
+            run.assert_not_called()
+
+    def test_renaming_a_report_cannot_select_an_unrelated_refresh(self):
+        decision = Path(self.trial()["benchmark"])
+        decision.rename(self.state / "acceleration-000000000000.json")
+        self.edit(456)
+        stale = inspect_status(self.root)
+        self.assertNotIn("draft", stale)
+        self.assertNotIn("next", response(SimpleNamespace(action="status"), stale, 0))
+        with patch("blood_anything.accelerate.go") as run:
+            with self.assertRaisesRegex(Problem, "report path"):
+                self.trial(refresh=True)
+            run.assert_not_called()
 
     def test_invalid_scope_cannot_redirect_an_audit(self):
         trial = self.trial()

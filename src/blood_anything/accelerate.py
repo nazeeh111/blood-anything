@@ -373,11 +373,15 @@ def _confirm(session, data, record, candidates):
     _check_timings(session, data, record["benchmark"], threshold, candidates[0][1], calls)
 
 
-def _scope(record):
-    scope = record.get("scope")
-    require((record["version"] == 3 and scope is not None)
-            or (record["version"] in (1, 2) and "scope" not in record), "invalid acceleration revision")
-    return scope
+def _read_trial(path):
+    record = open_seal(path)
+    require(path.name == f"acceleration-{record['evidence'][:12]}.json", "unexpected acceleration report path")
+    version = record["version"]
+    require(type(version) is int and (
+        version in (1, 2) and "scope" not in record and "history" not in record
+        or version == 3 and record.get("scope") is not None and "history" not in record
+        or version == 4 and isinstance(record.get("history"), dict)), "invalid acceleration revision")
+    return record
 
 
 def audit_acceleration(path):
@@ -388,8 +392,8 @@ def audit_acceleration(path):
             "expected a local acceleration report")
     root = path.parent.parent.resolve()
     path = root / STATE / path.name
-    record = open_seal(path)
-    base = _generated(root, _scope(record))
+    record = _read_trial(path)
+    base = _generated(root, record.get("scope"))
     command = _profile_input(base, record["stdin"])
     require(record["command"] == command, "changed workload")
     manifest = root / record["workloads"] if record["workloads"] else None
@@ -402,7 +406,9 @@ def audit_acceleration(path):
     require(boundary == record.get("boundary"), "observed calls changed")
     data = session.audit()
     check_crossings(boundary, data)
-    require(path.name == f"acceleration-{key(data)[:12]}.json", "unexpected acceleration report path")
+    if record["version"] == 4:
+        from .refresh import history
+        require(record["history"] == history(base, data, tested), "prior trial history changed")
     require(record["kind"] == session.port["kind"] and record["evidence"] == key(data)
             and record["draft_evidence"] == key(tested) and tested["build"] == data["build"]
             and record["samples"] == translation["verified_samples"], "stale acceleration report")
@@ -438,7 +444,8 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
         # runs, hash a padded preflight receipt at least as big as the final
         # record. Never treat that receipt as a measured decision.
         decision = Path(stage) / path.name
-        record = dict(version=2, command=tasks[0].command, stdin=tasks[0].stdin,
+        from .refresh import history
+        record = dict(version=4, history=history(base, data, tested), command=tasks[0].command, stdin=tasks[0].stdin,
                       workloads=os.path.relpath(workloads, root) if workloads else None,
                       kind=session.port["kind"], samples=translation["verified_samples"],
                       evidence=key(data), draft_evidence=key(tested),
@@ -446,7 +453,7 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
                       calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
                       threshold=threshold)
         if base.work != root / STATE:
-            record.update(version=3, scope=base.work.name)
+            record["scope"] = base.work.name
         seal(decision, dict(record, status="timing"))
         budget = 16384 + (pairs * 2400 + 8192) * len(tasks)
         with decision.open("ab") as stream:
@@ -497,8 +504,8 @@ def accelerate(argv, *, pairs=None, threshold=None, timeout=None, stdin=None, pl
     from .status import latest_trial_path
     work = trial_folder(root)
     latest = latest_trial_path(work)
-    previous = open_seal(latest) if latest else None
-    scope = _scope(previous) if previous is not None else None
+    previous = _read_trial(latest) if latest else None
+    scope = previous.get("scope") if previous is not None else None
     require(not refresh or previous is not None, "--refresh requires an earlier completed acceleration trial")
     if pairs is None:
         pairs = len(previous["benchmark"]["results"]["native"]["buckets"][0]["raw"]) if refresh else 11
@@ -530,10 +537,13 @@ def accelerate(argv, *, pairs=None, threshold=None, timeout=None, stdin=None, pl
         scope, merged, regressions = prepare_refresh(base, previous, tasks, files, workloads)
         draft_path = trial_folder(root, scope) / "draft"
         _check_draft(draft_path, merged=merged)
+        require(command == _profile_input(base, stdin), "workload changed during refresh")
     bind_trial(command, stdin, files, pairs, threshold)
     args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
                            boundary_us=boundary_us, plain=plain, profile_only=False,
                            pairs=0, defer_verify=True)
+    if refresh and stdin is not None:
+        args.saved_stdin = base.cases[0]
     report = go(args, command, scope=scope) if scope else go(args, command)
     draft = report.get("draft", {})
     if not draft.get("emitted") or (draft["kind"] != "app" and not draft["exports"]):

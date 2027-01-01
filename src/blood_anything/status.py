@@ -258,6 +258,7 @@ def latest_trial_path(state: Path):
 
 
 def _latest_trial(state: Path):
+    path = None
     try:
         path = latest_trial_path(state)
         if path is None:
@@ -266,9 +267,20 @@ def _latest_trial(state: Path):
         from .agent import acceleration_summary
         return dict(acceleration_summary(audit_acceleration(path)), scope="acceleration")
     except _ERRORS:
-        return dict(scope="acceleration", status="stale",
-                    reason="The latest trial no longer passes audit. Keep the original active. "
-                           "After a source edit, review the diff and repeat go --accelerate with --refresh.")
+        stale = dict(scope="acceleration", status="stale",
+                     reason="The latest trial no longer passes audit. Keep the original active.")
+        if path is not None:
+            try:
+                from .accelerate import _read_trial
+                from .session import trial_folder
+                work = trial_folder(state.parent, _read_trial(path).get("scope"))
+                draft = _path(work, "draft")
+                if _path(draft, "translation.json").is_file():
+                    stale["draft"] = str(draft.relative_to(state.parent))
+                    stale["reason"] += " After source edits, review the changes before using --refresh."
+            except _ERRORS:
+                pass  # A damaged receipt must never supply a path to an agent.
+        return stale
 
 
 def inspect_status(root: Path, path: Path | None = None, *, plan: Path | None = None) -> dict:

@@ -396,6 +396,8 @@ def dispatch(a):
         for key in ("reason", "translation", "draft", "plan", "port", "regression", "evidence"):
             if key in data:
                 lines.append(f"{key.capitalize():12} {data[key]}")
+        if data["scope"] == "acceleration" and data["status"] == "stale" and data.get("draft"):
+            lines.append(f"Inspect changed sources   blood-anything sync {data['draft']}")
         if data["scope"] == "acceleration" and data.get("benchmark"):
             for row in data.get("workloads", [data]):
                 lines.append(f"  {row.get('label', 'profile')}  {row['speedup']:.2f}×  {row['status']}")

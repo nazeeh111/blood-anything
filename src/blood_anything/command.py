@@ -349,8 +349,8 @@ def go(args, cmd, *, scope=None):
     else:
         require(cmd, "expected go -- <workload>")
         plan = {"version": 1, "protocol": "json" if args.cases else "stdio", "original": cmd,
-                "cases": args.cases or ([{"base64": b64(Path(args.stdin).read_bytes())}]
-                                        if args.stdin else [""]),
+                "cases": args.cases or ([args.saved_stdin] if hasattr(args, "saved_stdin") else
+                                        [{"base64": b64(Path(args.stdin).read_bytes())}] if args.stdin else [""]),
                 "timeout": args.timeout or 60, "sources": [],
                 "port": {"kind": "app", "dir": "blood", "entry": "main"}}
         if scope:
@@ -359,7 +359,7 @@ def go(args, cmd, *, scope=None):
     port = plan.get("port", {})
     excluded = [port["dir"]] if "dir" in port else []
     value = plan.get("workload", session.cases[0])
-    if existing and args.stdin is not None:
+    if (existing or scope) and args.stdin is not None:
         require(session.protocol == "stdio" and payload(value, "stdio") == Path(args.stdin).read_bytes(),
                 "the --stdin bytes differ from the plan, review the inputs first")
     prior = session.inputs()

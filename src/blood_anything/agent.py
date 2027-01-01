@@ -16,6 +16,8 @@ def _short(value, limit=240):
 def _command(*parts, runs=False):
     # Present data, not a shell command. Never include arbitrary workload argv.
     action, *tail = parts
+    if not tail:
+        return {"argv": ["blood-anything", action, "--agent"], "runs_code": runs}
     # The final token is always the output directory or a plan path. Path("./--agent")
     # normalizes away the dot and could otherwise dispatch against a default plan.
     return {"argv": ["blood-anything", action, *tail[:-1], path_argument(tail[-1]), "--agent"],
@@ -251,6 +253,8 @@ def response(args, data, code):
                 report["next"] = _command("status", out)
         if name == "verify" and args.draft:
             report["next"] = _command("status", args.draft)
+        if name == "go" and getattr(args, "accelerate", False):
+            report["next"] = _command("status")
     elif name == "toolchain":
         report.update({k: v for k, v in data.items() if k not in {"version", "test"}})
         report["active_version"] = data["version"]
@@ -324,6 +328,8 @@ def response(args, data, code):
             elif data.get("plan") and not data.get("translation"):
                 report["next"] = _command("verify", "--plan", data["plan"], runs=True)
         elif data["status"] == "stale":
+            if data.get("scope") == "acceleration" and data.get("draft"):
+                report["next"] = _command("sync", data["draft"])
             report["review"] = "Review changed sources and saved evidence before rechecking. Keep the original active."
     elif name == "translate" and data.get("preview"):
         report.update(preview(args, data, args.out or args.destination or Path("blood-port")))

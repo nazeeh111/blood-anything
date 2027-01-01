@@ -361,7 +361,9 @@ class Session:
         return recording
 
     def regressions(self):
-        path = within(self.root, self.plan.get("regressions", "regressions"))
+        name = self.plan.get("regressions", "regressions")
+        path = within(self.root, name)
+        require(path == Path(os.path.abspath(self.root / name)), "refusing linked regression directory")
         require(path != self.root, "choose a subdirectory for regressions")
         return path
 
