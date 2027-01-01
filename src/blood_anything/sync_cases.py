@@ -1,4 +1,4 @@
-"""Carry local failure inputs between drafts. Each original supplies its own answers."""
+"""Carry test inputs and local failures between drafts. Each original supplies its own answers."""
 from __future__ import annotations
 
 import os
@@ -70,6 +70,16 @@ def _requests(protocol, batch, signatures, record):
     else:
         require(protocol == "stdio" and isinstance(batch, str), "invalid regression stdin")
     return 1
+
+
+def pin_inputs(out, record, protocol, signatures, inputs):
+    """Store only the arguments. Every replay asks the current original for answers."""
+    count = sum(_requests(protocol, batch, signatures, record) for batch in inputs)
+    data = wire(dict(path=record["path"], protocol=protocol, signatures=signatures, inputs=inputs)) + b"\n"
+    require(0 < count <= _MAX_INPUTS and len(data) <= LIMIT, "replay inputs exceed limits")
+    atomic(out / _path_for(record), data, new=True)
+    record["replay"] = dict(protocol=protocol, sha256=digest(data), count=count)
+    return count
 
 
 def _pinned(out, record, protocol):
@@ -147,7 +157,7 @@ def _additional(protocol, requests, extras):
 
 
 def replay_cases(out, record, requests, *, protocol, functions=None):
-    """Add previously failing inputs only. Recording runs the new original for these cases."""
+    """Add unique test and regression inputs to the ordinary verification cases."""
     if "replay" not in record:
         return requests
     doc, _ = _pinned(out, record, protocol)
@@ -264,8 +274,4 @@ def transfer_cases(out, old, stage, new, units, result):
         inputs = list(_additional(protocol, [], compatible))
         if not inputs:
             continue
-        count = sum(_requests(protocol, b, signatures, target) for b in inputs)
-        result["replay_inputs"] += count
-        data = wire(dict(path=rec["path"], protocol=protocol, signatures=signatures, inputs=inputs)) + b"\n"
-        atomic(stage / _path_for(target), data, new=True)
-        target["replay"] = dict(protocol=protocol, sha256=digest(data), count=count)
+        result["replay_inputs"] += pin_inputs(stage, target, protocol, signatures, inputs)

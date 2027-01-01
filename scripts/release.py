@@ -21,7 +21,7 @@ NEEDED = ("agent.py", "mcp.py", "status.py", "snippet.py", "api.py", "translate.
           "accelerate.py", "hot_patch.py", "runtime/hot_patch.py", "runtime/trace_calls.py", "live_calls.py", "cargo_graph.py", "engine.py", "export.py",
           "hot_js.py", "runtime/hot_patch.mjs", "refresh.py",
           "proof.py", "proof_regions.py", "mutants.py", "mutation.py", "rust_bindings.py", "rust_model.py", "rust_project.py", "rust_generics.py",
-          "rust_wire.py", "workloads.py", "blood_releases.py", "releases.json", "compatibility.py", "toolchains.py", "sync.py", "sync_cases.py", "translate_plans.py", "incremental.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
+          "rust_tests.py", "rust_probes.py", "rust_wire.py", "workloads.py", "blood_releases.py", "releases.json", "compatibility.py", "toolchains.py", "sync.py", "sync_cases.py", "translate_plans.py", "incremental.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",
            ".venv", ".lab", ".stackplus-review", ".DS_Store"}
 BAD = (".dylib", ".so", ".o", ".node", ".exe", ".pyc", ".pyo", ".wasm", ".a")
@@ -121,6 +121,10 @@ def agent_smoke(cli, cwd, env):
         return result.stdout
 
     require(json.loads(run("status", "--agent"))["status"] == "empty", "unexpected project state")
+    rejected = json.loads(command([cli, "translate", "missing.rs", "unchecked", "--rust-tests", "--agent"],
+                                  cwd, env, allowed=2))
+    require(rejected["status"] == "blocked" and "--verify" in rejected["reason"] and not (cwd / "unchecked").exists(),
+            "Rust test capture must require explicit verification")
     selection = json.loads(run("toolchain", "status", "--agent"))
     require(selection["source"] == "PATH" and not selection["follow"], "unexpected managed compiler")
     source = "raise RuntimeError('do not execute')\ndef fee(n): return n * 3 + 7\n"

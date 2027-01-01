@@ -416,7 +416,10 @@ class Session:
                 index = int(parts[2])
                 if index < len(rows):
                     candidate = {**value, "inputs": [rows[index]]}
-                    if (not domain or valid(candidate, domain)) and reproduce(candidate):
+                    # A real test can supply a value outside the generator's
+                    # bounds. Isolating that exact call invents no new input.
+                    observed = isinstance(domain, dict) and domain.get("type") == "calls"
+                    if (not domain or observed or valid(candidate, domain)) and reproduce(candidate):
                         rows = candidate["inputs"]
                     remaining -= 1
 

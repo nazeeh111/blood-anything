@@ -154,6 +154,8 @@ def parser(machine=None):
     a.add_argument("--preview", action="store_true", help="show translatable entries and skips without writing a draft")
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
+    a.add_argument("--rust-tests", action="store_true",
+                   help="with --verify, add calls observed in a trusted standalone Rust test suite")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
     a.add_argument("--app", action="store_true", help="translate a Python stdin command or a Python/JS/TS command with positional arguments")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
@@ -268,6 +270,7 @@ def _translate(a):
     from .agent import preview, selection_hint
     from .translate import _batches, describe, translate
     if a.source == Path("-"):
+        require(not a.rust_tests, "--rust-tests requires a trusted Rust file")
         require(not a.preview, "stdin is already a static preview. Omit --preview.")
         from .snippet import MAX_SOURCE_BYTES, snippet
         require(a.language and len(a.language) == 1, "use exactly one --language with stdin")
@@ -293,7 +296,7 @@ def _translate(a):
     out = a.out or a.destination or Path("blood-port")
     data = translate(a.source, out, functions=a.function, languages=set(a.language or []) or None,
                      check=a.check, verify=a.verify, app=a.app, target=a.target, inputs=a.cases, count=a.count,
-                     seed=a.seed, low=a.min, high=a.max, compiler=a.compiler, preview=a.preview)
+                     seed=a.seed, low=a.min, high=a.max, compiler=a.compiler, preview=a.preview, rust_tests=a.rust_tests)
     if a.preview:
         return data, "" if a.agent or a.json else _preview_text(preview(a, data, out))
     message = describe(data, out)

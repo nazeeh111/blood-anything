@@ -490,7 +490,7 @@ def verify_synced(out, *, compiler="blood"):
 def describe_sync(report):
     lines = [f"Sync {report['status']} · {report['draft']}"]
     if report.get("replay_inputs"):
-        lines.append(f"Regression inputs   {report['replay_inputs']} · recheck against the new original")
+        lines.append(f"Carried inputs   {report['replay_inputs']} · recheck against the new original")
     for key in ("added", "removed", "changed", "changed_functions", "affected_functions", "affected_exports",
                 "edited", "preserved", "conflicts", "blockers", "warnings"):
         values = report[key]

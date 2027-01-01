@@ -249,7 +249,7 @@ def _library_files(units):
 
 
 def lower(source, out, *, functions=(), languages=None, app=False, paths=None, entry_file=None,
-          custom=None, pending=None, primary=None, preview=False):
+          custom=None, pending=None, primary=None, preview=False, captured=None):
     """Render one package and optionally write it. Never run input or a compiler."""
     out = out.parent.resolve() / out.name
     if not preview:
@@ -280,7 +280,17 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
                     row.update(params=spec["params"], result=row.get("result", spec["result"]))
         summary.update(preview=True, status="preview" if files else "blocked", code=files)
         return base, units, summary
+    if captured is not None:
+        batches, metadata = captured
+        require(len(units) == 1 and units[0][0]["sha256"] == metadata["source_sha256"],
+                "Rust source changed since its tests ran")
     out.mkdir(parents=True, mode=0o700)
+    if captured is not None:
+        from .sync_cases import pin_inputs
+        record, _, exports = units[0]
+        signatures = {name: fn["params"] for name, fn in exports.items()}
+        pin_inputs(out, record, "json", signatures, batches)
+        record["replay"]["rust_tests"] = metadata
     if files:
         package = mkdir(out / "port")
         for name, text in files.items():
@@ -893,15 +903,36 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
 
 
 def translate(source: Path, out: Path, *, functions=(), languages=None, verify=False, check=False, app=False,
-              target="native", inputs=None, count=32, seed=42, low=-16, high=16, compiler="blood", preview=False):
+              target="native", inputs=None, count=32, seed=42, low=-16, high=16, compiler="blood", preview=False,
+              rust_tests=False):
     require(not preview or not (check or verify), "--preview cannot run --check or --verify")
     out = out.parent.resolve() / out.name
     require(not app or target != "wasm", "choose native or both for applications")
     inputs = _case_path(inputs)
     custom = _batches(inputs)
     pending = _sampling(out, target, inputs, count, seed, low, high)
+    captured = None
+    if rust_tests:
+        from .rust_tests import capture
+        require(verify and not (check or app or preview), "--rust-tests requires translate --verify on a library")
+        require(source.suffix == ".rs" and source.is_file() and not source.is_symlink(),
+                "--rust-tests requires one standalone Rust source file")
+        require(not out.exists() and not out.is_symlink(), f"{out} already exists, use a new --out")
+        # Never leave a draft which can silently fall back to generated cases
+        # if capture fails. Resolve the selection without writing anything.
+        base, units, previewed = lower(source, out, functions=functions, languages=languages,
+                                      custom=custom, preview=True)
+        require(not previewed["missing"] and previewed.get("kind", "library") == "library"
+                and len(units) == 1 and units[0][2],
+                "select callable top-level Rust functions with -f before running tests")
+        record, _, exports = units[0]
+        require(set(functions) <= exports.keys(),
+                "some requested functions cannot be observed. Inspect translate --preview first.")
+        require(custom is None or {batch["function"] for batch in custom} == exports.keys(),
+                "supply batches for every selected export before running Rust tests")
+        captured = capture(base / record["path"], record, exports)
     base, units, report = lower(source, out, functions=functions, languages=languages,
-                                app=app, custom=custom, pending=pending, preview=preview)
+                                app=app, custom=custom, pending=pending, preview=preview, captured=captured)
     # Keep any useful bodies but never run an implicit check on a different selection.
     if report["missing"] or not report["emitted"] or (not verify and not check):
         return report
@@ -932,6 +963,10 @@ def describe(report, out):
     if report["emitted"]:
         text.append(f"Blood   {out / 'port'}")
     if report["status"] == "sampled":
+        replay = report["files"][0].get("replay", {})
+        if tests := replay.get("rust_tests"):
+            text.append(f"Captured from Rust tests   {tests['passed']} passed · {tests['ignored']} ignored · "
+                        f"{tests['calls']} calls · {replay['count']} distinct inputs retained")
         label = "Rust operations" if report.get("kind") == "module" else "exports"
         scope = "the application" if report.get("kind") == "app" else f"{report['verified_exports']} {label}"
         extra = f" including {report['generated_samples']} fresh rows" if report.get("generated_samples") else ""

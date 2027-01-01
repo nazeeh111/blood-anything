@@ -52,7 +52,7 @@ class SyncCases(unittest.TestCase):
         result = sync(self.old, destination=self.new)
         self.assertEqual(result["status"], "written", result)
         self.assertEqual(result["replay_inputs"], 1)
-        self.assertIn("Regression inputs", describe_sync(result))
+        self.assertIn("Carried inputs", describe_sync(result))
         self.assertNotIn("1234", json.dumps(result))
         self.assertNotIn("SECRET", json.dumps(result))
         self.assertEqual(original.read_bytes(), before)

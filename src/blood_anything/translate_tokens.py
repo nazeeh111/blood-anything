@@ -6,6 +6,7 @@ the enclosing function and report refusals independently of its neighbours.
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left
 from dataclasses import dataclass
 import math
 import re
@@ -114,7 +115,10 @@ def _template_end(source, pos, line):
     raise Problem(f"line {line}: unclosed template literal")
 
 
-def lex(source: str, language: str) -> list[Token]:
+def lex(source: str, language: str, *, offsets: list[int] | None = None) -> list[Token]:
+    """Optionally append token positions in the original, unnormalized string."""
+    if offsets is not None:
+        crlf = [m.start() - i for i, m in enumerate(re.finditer("\r\n", source))]
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     if language in _JS:
         source = source.replace("\u2028", "\n").replace("\u2029", "\n")
@@ -154,6 +158,8 @@ def lex(source: str, language: str) -> list[Token]:
             if literal := _REGEX.match(source, pos):
                 end = literal.end()
         if not skip:
+            if offsets is not None:
+                offsets.append(pos + bisect_left(crlf, pos))
             tokens.append(Token(source[pos:end], line))
         line += source.count("\n", pos, end)
         pos = end
