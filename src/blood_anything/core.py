@@ -21,6 +21,8 @@ IGNORE = {"node_modules", "vendor", "target", "dist", "build", "out", "coverage"
 class Problem(Exception):
     """A configuration or execution error. Never a successful comparison."""
 
+    draft: str | None = None
+
 
 class Failure(Exception):
     """A verified behavioral discrepancy, distinct from setup errors."""

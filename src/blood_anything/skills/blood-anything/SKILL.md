@@ -85,7 +85,10 @@ trials distinguish calls checked in shadow (`boundary.calls`) from distinct
 inputs retained for replay (`boundary.samples`). After an upstream edit to a
 completed trial, inspect `sync DRAFT --agent` and review the diff. Add
 `--refresh` to the same trusted acceleration command. Use the new draft and
-decision, preserving the prior evidence.
+decision, preserving the prior evidence. On failure, inspect the returned
+`draft` with `status DRAFT --agent`. Repair and verify that attempt, keep
+the regression and retry with `--refresh`. Bare `status` checks the last
+completed trial.
 
 Report skipped work, sample counts, targets, timing intervals and evidence
 paths. Keep the original active unless switching is requested and supported by

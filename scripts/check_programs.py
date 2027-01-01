@@ -182,6 +182,7 @@ def recheck(root, env, trial, command):
     if any(sha256(p.read_bytes()).digest() != h for p, h in before.items()):
         raise ValueError("refresh changed the previous trial")
     print("PASS source refresh", trial["kind"], "with fresh timings and prior evidence intact", flush=True)
+    return updated
 
 
 def node_library(root):
@@ -209,7 +210,35 @@ def node_library(root):
     if any((root / name).read_text() != body for name, body in source.items()):
         raise ValueError("Node source changed")
     (root / "lib/cart.mjs").write_text(source["lib/cart.mjs"].replace("return sum;", "return sum + 1;"))
-    recheck(root, env, trial, ["node", "app.mjs", "20000000"])
+    command = ["node", "app.mjs", "20000000"]
+    updated = recheck(root, env, trial, command)
+    # A manual edit to the kernel survives an unrelated edit to the driver.
+    # It is deliberately wrong. Follow the failure to the attempted draft.
+    port = root / updated["draft"] / "port/port.blood"
+    original = port.read_bytes()
+    wrong = original.replace(b"let v_sum: i32 = 0i32", b"let v_sum: i32 = 1i32")
+    if wrong == original:
+        raise ValueError("expected the initial cost accumulator")
+    port.write_bytes(wrong)
+    (root / "app.mjs").write_text(source["app.mjs"].replace("JSON.stringify(report(n))",
+                                                        "JSON.stringify({cart: report(n)})"))
+    attempt = ["go", "--accelerate", "--refresh", "--workloads", "sizes.jsonl", "--", *command]
+    current = dict(env, BLOOD_DB=str(root / "repair-store"))
+    failed = run_json(root, current, *attempt, expected=1)
+    draft = failed["draft"]
+    regression = root / failed["regression"]
+    saved = regression.read_bytes()
+    if (draft == updated["draft"] or not regression.is_relative_to(root / draft)
+            or run_json(root, current, "status", draft)["status"] != "mismatch"):
+        raise ValueError("missing failure or wrong repair path")
+    (root / draft / "port/port.blood").write_bytes(original)
+    run_json(root, current, "verify", draft)
+    repaired = run_json(root, current, *attempt)
+    if (repaired["draft"] != draft or repaired["pairs"] != 1 or repaired["status"] != "kept"
+            or regression.read_bytes() != saved or port.read_bytes() != wrong
+            or run_json(root, current, "audit", "--acceleration", repaired["benchmark"]) != repaired):
+        raise ValueError("repair lost the regression, old draft or inherited settings")
+    print("PASS Node refresh repair, retained regression and inherited timing pairs", flush=True)
     (root / "lib/package.json").write_text('{"type":"module"}')
     if run_json(root, env, "status")["status"] != "stale":
         raise ValueError("new package scope was not detected")

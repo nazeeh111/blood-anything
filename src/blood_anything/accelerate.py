@@ -536,55 +536,65 @@ def accelerate(argv, *, pairs=None, threshold=None, timeout=None, stdin=None, pl
         from .refresh import refresh as prepare_refresh
         scope, merged, regressions = prepare_refresh(base, previous, tasks, files, workloads)
         draft_path = trial_folder(root, scope) / "draft"
-        _check_draft(draft_path, merged=merged)
-        require(command == _profile_input(base, stdin), "workload changed during refresh")
-    bind_trial(command, stdin, files, pairs, threshold)
-    args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
-                           boundary_us=boundary_us, plain=plain, profile_only=False,
-                           pairs=0, defer_verify=True)
-    if refresh and stdin is not None:
-        args.saved_stdin = base.cases[0]
-    report = go(args, command, scope=scope) if scope else go(args, command)
-    draft = report.get("draft", {})
-    if not draft.get("emitted") or (draft["kind"] != "app" and not draft["exports"]):
-        return dict(status="kept", reason="No callable translation for this workload.",
-                    plan=report["plan"], draft=draft.get("directory"), launcher=None,
-                    rollback=command, stdin=stdin, launch=None)
-    base = _generated(root, scope)
-    require(command == _profile_input(base, stdin), "workload changed during profiling")
-    selected = _check_draft(draft_path, merged=merged)
-    if draft["kind"] == "library":
-        from .hot_patch import preflight
-        preflight(root, command, draft_path)
-    else:
-        require(draft["kind"] == "app" and (root / command[1]).resolve() == (root / draft["source"]).resolve(),
-                "this application is not wired to the profiled workload. Review the generated plan.")
     try:
-        if scope and selected.get("pending"):
-            from .sync import verify_synced
-            translation = verify_synced(draft_path)
+        if refresh:
+            _check_draft(draft_path, merged=merged)
+            require(command == _profile_input(base, stdin), "workload changed during refresh")
+        bind_trial(command, stdin, files, pairs, threshold)
+        args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
+                               boundary_us=boundary_us, plain=plain, profile_only=False,
+                               pairs=0, defer_verify=True)
+        if refresh and stdin is not None:
+            args.saved_stdin = base.cases[0]
+        report = go(args, command, scope=scope) if scope else go(args, command)
+        draft = report.get("draft", {})
+        if not draft.get("emitted") or (draft["kind"] != "app" and not draft["exports"]):
+            return dict(status="kept", reason="No callable translation for this workload.",
+                        plan=report["plan"], draft=draft.get("directory"), launcher=None,
+                        rollback=command, stdin=stdin, launch=None)
+        base = _generated(root, scope)
+        require(command == _profile_input(base, stdin), "workload changed during profiling")
+        selected = _check_draft(draft_path, merged=merged)
+        if draft["kind"] == "library":
+            from .hot_patch import preflight
+            preflight(root, command, draft_path)
         else:
-            translation = verify_draft(draft_path, target="native")
+            require(draft["kind"] == "app" and (root / command[1]).resolve() == (root / draft["source"]).resolve(),
+                    "this application is not wired to the profiled workload. Review the generated plan.")
+        try:
+            if scope and selected.get("pending"):
+                from .sync import verify_synced
+                translation = verify_synced(draft_path)
+            else:
+                translation = verify_draft(draft_path, target="native")
+        except Failure as exc:
+            regression = str(draft_path.relative_to(root) / exc.report["regression"])
+            raise Failure({**exc.report, "regression": regression}) from exc
+        if merged:
+            _check_draft(draft_path)
+        prepared = Session.from_path(draft_path / PLAN, read_only=True)
+        tested = prepared.audit()
+        session = trial_session(_workload(base, command, draft_path), tasks, files)
+        shared = (within(draft_path, tested["directory"]), tested["build"])
+        for value in regressions:
+            session._save_regression(value, session.stable(None, value, "refreshed original"))
+        boundary = check_boundary(session, prepared, command, shared=shared)
+        data = session.verify(shared=shared)
+        try:
+            check_crossings(boundary, data)
+            base.check_first(base.cases[0], data["observations"][0]["expected"])
+            return _time(base, session, prepared, tasks, workloads, data, tested, translation,
+                         pairs, threshold, boundary)
+        except BaseException:
+            session.invalidate("acceleration incomplete. Recheck before switching.")
+            raise
     except Failure as exc:
-        regression = str(draft_path.relative_to(root) / exc.report["regression"])
-        raise Failure({**exc.report, "regression": regression}) from exc
-    if merged:
-        _check_draft(draft_path)
-    prepared = Session.from_path(draft_path / PLAN, read_only=True)
-    tested = prepared.audit()
-    session = trial_session(_workload(base, command, draft_path), tasks, files)
-    shared = (within(draft_path, tested["directory"]), tested["build"])
-    for value in regressions:
-        session._save_regression(value, session.stable(None, value, "refreshed original"))
-    boundary = check_boundary(session, prepared, command, shared=shared)
-    data = session.verify(shared=shared)
-    try:
-        check_crossings(boundary, data)
-        base.check_first(base.cases[0], data["observations"][0]["expected"])
-        return _time(base, session, prepared, tasks, workloads, data, tested, translation,
-                     pairs, threshold, boundary)
-    except BaseException:
-        session.invalidate("acceleration incomplete. Recheck before switching.")
+        # A root status check selects the last completed trial. This failure
+        # and its regression can belong to a newer draft in a different folder.
+        raise Failure({**exc.report, "draft": str(draft_path.relative_to(root))}) from exc
+    except Problem as exc:
+        if not draft_path.is_symlink() and (draft_path / "translation.json").is_file():
+            exc.draft = str(draft_path.relative_to(root))
         raise
 
 

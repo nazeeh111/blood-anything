@@ -387,6 +387,9 @@ def response(args, data, code):
     else:
         report.update(status="ok" if code == 0 else "blocked")
         report.update({k: v for k, v in data.items() if k not in report})
+    if code and name == "go" and getattr(args, "accelerate", False) and data.get("draft"):
+        report["draft"] = data["draft"]
+        report["next"] = _command("status", data["draft"])
     if report["status"] == "sampled":
         report["scope_note"] = "Only the recorded inputs, targets and observed effects were checked."
     return report

@@ -565,6 +565,8 @@ def _project_replay(args):
 
 
 def _emit(a, result, message, code=0):
+    if code and a.action == "go" and getattr(a, "accelerate", False) and result.get("draft"):
+        message += f"\nInspect this attempt   blood-anything status {result['draft']}"
     trial = getattr(a, "upgrade_trial", None)
     if trial and trial.event:
         # The CLI result and the saved comparison have separate lifetimes.
@@ -658,7 +660,10 @@ def main(argv=None):
             message += f"\nComparison  {comparison['status']} · {failed}"
         return _emit(args, data, message, 1)
     except (Problem, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
-        return _emit(args, {"status": "blocked", "reason": str(exc)}, f"Blocked · {exc}", 2)
+        result = {"status": "blocked", "reason": str(exc)}
+        if isinstance(exc, Problem) and exc.draft:
+            result["draft"] = exc.draft
+        return _emit(args, result, f"Blocked · {exc}", 2)
     except KeyboardInterrupt:
         msg = "Interrupted. No new passing verdict."
         return _emit(args, {"status": "incomplete", "reason": msg}, msg, 130)

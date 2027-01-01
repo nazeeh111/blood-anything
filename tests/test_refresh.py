@@ -197,6 +197,46 @@ class Refresh(unittest.TestCase):
         self.assertEqual(updated["pairs"], first["pairs"])
         self.assertEqual(Path(updated["draft"]).parent, folder)
 
+    def test_failed_refresh_points_the_agent_at_the_repair_and_keeps_the_case(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        from blood_anything.cli import main
+
+        def agent(*args, exit):
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main([*args]), exit, output.getvalue())
+            return json.loads(output.getvalue())
+
+        def update(n):
+            self.source.write_text(f"def helper(): return 0\ndef score(): return helper() + {n}\nprint(score())\n")
+
+        update(123)
+        first = self.trial(pairs=2)
+        edited = Path(first["draft"]) / "port/port.blood"
+        edited.write_bytes(edited.read_bytes().replace(b"0i32", b"123i32"))
+        update(456)
+        before = self.snapshot()
+        args = ["go", "--accelerate", "--refresh", "--plain", "--agent", "--", *self.cmd]
+        with patch("blood_anything.accelerate.go", side_effect=Problem("interrupted")):
+            interrupted = agent(*args, exit=2)
+        failure = agent(*args, exit=1)
+        draft = failure["draft"]
+        self.assertNotEqual(draft, first["draft"])
+        self.assertEqual(draft, interrupted["draft"])
+        for report in (failure, interrupted):
+            self.assertEqual(report["next"], dict(argv=["blood-anything", "status", draft, "--agent"], runs_code=False))
+        self.assertEqual(agent(*failure["next"]["argv"][1:], exit=0)["status"], "mismatch")
+        case = Path(failure["regression"])
+        self.assertTrue(case.is_relative_to(draft))
+        saved = file_hash(case)
+        port = Path(draft) / "port/port.blood"
+        port.write_bytes(port.read_bytes().replace(b"123i32", b"0i32"))
+        repaired = agent(*args, exit=0)
+        self.assertEqual((repaired["status"], repaired["draft"], repaired["pairs"]), ("kept", draft, 2))
+        self.assertEqual(file_hash(case), saved)
+        self.assertEqual({p: file_hash(p) for p in before}, before)
+
     def test_failed_sync_cannot_leave_an_incomplete_revision(self):
         self.trial()
         self.edit(456)

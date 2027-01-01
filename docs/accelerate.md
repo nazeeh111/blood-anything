@@ -179,9 +179,21 @@ are replayed against the updated original. If both sides edited the same
 function, resolve the conflict before continuing. A previous win gives the
 new code no credit. Check the latest decision for a new launcher.
 
-To review the merge before executing code, run
-`blood-anything sync .blood-anything/draft --agent` with the draft path from
-your last report. Use [sync](agents.md#resume-after-a-change) for a standalone
+To review the merge before executing code, use the `draft` path from
+`blood-anything status --agent` in place of `DRAFT` below.
+
+```sh
+blood-anything sync DRAFT --agent
+```
+
+If a refresh fails after preparing a new draft, the diagnostic identifies
+that attempt. Use `blood-anything status DRAFT` with the path from the
+**failure**. A bare `status` still checks the last completed trial. Keep
+the regression, repair the new draft, verify it and retry the same command
+with `--refresh`. A changed source or an edit to the previous draft starts
+a different attempt.
+
+Use [sync](agents.md#resume-after-a-change) for a standalone
 translation or a different set of test cases.
 
 ## Understand the decision
@@ -199,9 +211,10 @@ plan separately, use `status --plan .blood-anything/plan.json`. For an agent,
 `status --agent` returns a bounded summary and an audit command without the
 workload arguments or stdin.
 
-If you edit a generated port, review the changes and run
-`blood-anything verify .blood-anything/draft`. Then repeat the same
-`go --accelerate` command. It checks the edited source against the saved
+If you edit a completed trial's port, review the changes and run
+`blood-anything verify DRAFT` using the path from that trial. Initially this
+is `.blood-anything/draft`. After a refresh use the new path. Repeat the
+same `go --accelerate` command without `--refresh`. It checks the edited source against the saved
 evidence before profiling and reruns the workload before timing. A partial
 translation can accelerate a supported function while leaving other code
 in place. It cannot approve a pending compiler upgrade.
