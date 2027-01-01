@@ -11,6 +11,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/blood-anything"
 
+DISTANCE_CLI = """import sys
+from levenshtein_distance import levenshtein_distance as score
+print(score(sys.argv[1], sys.argv[2]))
+"""
+
 PROGRAM = '''def fare(stops: int) -> int:
     if stops <= 0:
         return 0
@@ -168,8 +173,7 @@ def accelerate_python(root, sibling=False):
         original = ROOT / "examples/distance/upstream/levenshtein_distance.py"
         (root / original.name).write_bytes(original.read_bytes())
         source = root / "compare.py"
-        source.write_text("import sys\nfrom levenshtein_distance import levenshtein_distance as score\n"
-                          "print(score(sys.argv[1], sys.argv[2]))\n")
+        source.write_text(DISTANCE_CLI)
         # Disjoint alphabets give an independent answer of n replacements.
         cases = [(n, ["a🚆" * (n // 2), "bλ" * (n // 2)], n) for n in (1152, 8)]
     else:
@@ -438,6 +442,11 @@ def multiple(root):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--python-commands", action="store_true",
+                        help="run the two end-to-end positional CLI trials only")
+    options = parser.parse_args()
     two = "def cost(a, b): return a * b\nprint(cost(int(input()), int(input())))\n"
     # A Blood store belongs to one workspace. Keep one open at a time, including its replays.
     for trial, *args in [
@@ -456,5 +465,7 @@ if __name__ == "__main__":
         (execute, "python", PYTHON, ".", ["-f", "total"], "tax.py"),
         (execute, "headers", HEADERS, "quote.c", [], "include/prices.h", "include/policy.h"),
     ]:
+        if options.python_commands and trial is not accelerate_python:
+            continue
         with tempfile.TemporaryDirectory(prefix="ba-programs-") as work:
             trial(Path(work), *args)

@@ -20,11 +20,11 @@
 blood-anything go --accelerate -- python3 workload.py 4000000
 ```
 
-One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including startup and any bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
+[Try this example](docs/benchmarks.md#can-a-python-cli-run-without-python) or [profile your own command](docs/accelerate.md). Blood Anything translates a supported hot path, checks the result and times the **whole application**, including startup and any bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
 
-[Try the command above](docs/benchmarks.md#can-a-python-cli-run-without-python). Blood Anything turned this small Python script into a standalone executable. At four million iterations it ran **18.56× faster on Linux** and **3.95× faster on macOS**. At ten iterations the Mac kept Python.
+**How much faster?** We turned a [two-file Python command](docs/benchmarks.md#translate-an-imported-python-function-into-a-standalone-command) using TheAlgorithms’ edit-distance function into a standalone executable. Comparing two 1,152-character strings ran **20.49× faster on Linux** and **5.94× faster on macOS**. At eight characters the Mac kept Python.
 
-**Where does Blood pay off?** We translated [one Python edit-distance function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) and measured three workloads. Only the largest cleared the 10% margin on both hosts.
+**Keeping the Python caller?** [Replacing just the function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) adds a bridge. Only the largest of these workloads cleared the 10% margin on both hosts.
 
 | Workload | Linux x64 | macOS arm64 |
 | --- | ---: | ---: |

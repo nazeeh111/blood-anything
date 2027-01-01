@@ -37,7 +37,7 @@ class Trials(unittest.TestCase):
         root = audit_trials.ROOT
         record = audit_trials.load(root / "evidence/subtotal.json")
         results = (root / "docs/benchmarks.md").read_text()
-        self.assertIn(audit_trials.subtotal(record), results)
+        self.assertIn(audit_trials.command_trials(record), results)
         for host in record["hosts"]:
             self.assertIn(host["revision"], results)
             self.assertIn(f"actions/runs/{host['run']}/job/{host['job']}", results)
@@ -47,7 +47,22 @@ class Trials(unittest.TestCase):
             changed = deepcopy(record)
             alter(changed["hosts"][1]["data"]["rows"][1])
             with self.assertRaises(Problem):
-                audit_trials.subtotal(changed)
+                audit_trials.command_trials(changed)
+
+    def test_upstream_command_replays_use_the_same_source_and_sample_inventory(self):
+        root = audit_trials.ROOT
+        record = audit_trials.load(root / "evidence/command.json")
+        results = (root / "docs/benchmarks.md").read_text()
+        self.assertIn(audit_trials.command_trials(record, imported=True), results)
+        for host in record["hosts"]:
+            self.assertIn(host["revision"], results)
+            self.assertIn(f"actions/runs/{host['run']}/job/{host['job']}", results)
+        for field, value in (("sha256", "0" * 64), ("driver_sha256", "f" * 64),
+                             ("samples", 31), ("portable_samples", 4)):
+            altered = deepcopy(record)
+            altered["hosts"][0]["data"][field] = value
+            with self.subTest(field=field), self.assertRaises(Problem):
+                audit_trials.command_trials(altered, imported=True)
 
     def test_replay_rejects_distinct_but_incorrect_output(self):
         data = audit_trials.engine.linked_rust(1)

@@ -17,6 +17,7 @@ import bench_engine as engine
 import bench_rust_peer as rust
 import bench_scale as scale
 from bench_application import CASES, DRIVER, SOURCE_SHA256
+from check_programs import DISTANCE_CLI
 from blood_anything.bench import audit_timings, interval
 from blood_anything.core import digest, key, load, require, save, wire
 
@@ -206,35 +207,41 @@ def rust_module(data, *, local=False):
             "Rust replay summary changed")
 
 
-def subtotal(record):
-    """Recompute both decisions from the measured application launches."""
+def command_trials(record, *, imported=False):
+    """Recompute the decisions for both sizes on both hosts."""
     require(record["columns"] == ["original_wall_ns", "original_max_rss_bytes",
-            "candidate_wall_ns", "candidate_max_rss_bytes"], "changed subtotal measurements")
+            "candidate_wall_ns", "candidate_max_rss_bytes"], "changed command measurements")
     hosts = record["hosts"]
     require([(v["data"]["system"], v["data"]["machine"]) for v in hosts]
             == [("Linux", "x86_64"), ("Darwin", "arm64")]
             and len({v["revision"] for v in hosts}) == 1, "expected two hosts at one revision")
     compilers = load(ROOT / "evidence/compilers-0.0.30.json")
-    source = digest((ROOT / "examples/subtotal/workload.py").read_bytes())
-    table = ["| Host | Iterations | Python | Guarded Blood | Paired speedup | Decision |",
+    source = SOURCE_SHA256 if imported else digest((ROOT / "examples/subtotal/workload.py").read_bytes())
+    sizes = [1152, 8] if imported else [4000000, 10]
+    unit = "Code points" if imported else "Iterations"
+    table = [f"| Host | {unit} | Python | Guarded Blood | Paired speedup | Decision |",
              "| --- | ---: | ---: | ---: | ---: | --- |"]
     for host, builds, name in zip(hosts, [compilers["hosted"]["linux"], compilers],
                                   ["Linux x64", "macOS arm64"], strict=True):
         data = host["data"]
         require(data["sha256"] == source and data["compiler"] == builds["runs"][1]["compiler"]
-                and data["samples"] == 32 and [r["n"] for r in data["rows"]] == [4000000, 10],
-                "changed subtotal source, compiler or workloads")
+                and data["samples"] == 32 and [r["n"] for r in data["rows"]] == sizes,
+                "changed command source, compiler or workloads")
+        if imported:
+            require(data["driver_sha256"] == digest(DISTANCE_CLI.encode()) and data["portable_samples"] == 5,
+                    "changed distance driver or export tests")
         for row in data["rows"]:
             n = row["n"]
-            require(row["output"] == str(n // 7 * 21 + sum(range(n % 7))), "wrong subtotal result")
+            expected = n if imported else n // 7 * 21 + sum(range(n % 7))
+            require(row["output"] == str(expected), "wrong command result")
             pairs = row["pairs"]
             require(len(pairs) == 11 and all(len(p) == 4 and all(type(v) is int and v > 0 for v in p)
-                                             for p in pairs), "invalid subtotal pairs")
+                                             for p in pairs), "invalid command pairs")
             ratios = [p[0]/p[2] for p in pairs]
             low, high = interval(ratios)
             passed = low > 1.1
             require(row["speedup"] == median(ratios) and row["interval"] == [low, high]
-                    and row["status"] == ("prepared" if passed else "kept"), "wrong subtotal decision")
+                    and row["status"] == ("prepared" if passed else "kept"), "wrong command decision")
             times = [median(p[i] for p in pairs) / 1e6 for i in (0, 2)]
             table.append(f"| {name} | {n:,} | {times[0]:.2f} ms | {times[1]:.2f} ms | "
                          f"{median(ratios):.2f}× [{low:.2f}, {high:.2f}] | "
@@ -314,13 +321,19 @@ def main():
                 and len({item["revision"] for item in hosts}) == 1, "expected two hosts at the same revision")
         for host in hosts:
             audit(host)
-        print("Verified raw translation times, Rust observations and application decisions on both hosts")
+        tables = []
         if not args.file:
-            print(published_edits())
-            record = load(ROOT / "evidence/subtotal.json")
-            require(key(record) == "6f14cc5e76d3035459632770af6c0b6aab32baac3577b35a6b6812b097537c78",
-                    "published subtotal record changed")
-            print(subtotal(record))
+            tables.append(published_edits())
+            for name, sha in (
+                ("subtotal", "6f14cc5e76d3035459632770af6c0b6aab32baac3577b35a6b6812b097537c78"),
+                ("command", "7bb87f309f76c69cb3725b089e58189bda30b58cacfa341753973d8c4d90c08b"),
+            ):
+                record = load(ROOT / f"evidence/{name}.json")
+                require(key(record) == sha, f"published {name} record changed")
+                tables.append(command_trials(record, imported=name == "command"))
+        print("Verified raw translation times, Rust observations and application decisions on both hosts")
+        for table in tables:
+            print("\n" + table)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,61 @@
 # Blood Anything benchmarks
 
-**Did the application get faster?** On the largest Python workload, yes.
-On a short input the same change tripled the cost of running the program.
-In the middle, a 6% median gain on Linux fell short of the 10% margin.
-Blood Anything kept Python for both smaller workloads on both hosts.
+**Where should the language boundary go?** We timed two ways to migrate
+the same Python function. One compiles the [entire command](#translate-an-imported-python-function-into-a-standalone-command).
+The other [keeps the Python caller](#can-translating-python-to-blood-make-an-application-faster)
+and crosses a bridge. Each trial compares its own workloads against the
+original process. Run both on your inputs before choosing.
+
+## Translate an imported Python function into a standalone command
+
+The [three-line driver](translation.md#call-a-function-from-the-next-file)
+imports the unmodified [edit-distance function from TheAlgorithms/Python](https://github.com/TheAlgorithms/Python/blob/9059f70e80e3be3c987b9e7c20d63f5053b0d440/strings/levenshtein_distance.py)
+and prints the distance between two arguments. Each process makes one call.
+The inputs repeat `a🚆` and `bλ` to the same length. With no characters in
+common, the answer must equal the number of Unicode code points per string.
+
+| Host | Code points | Python | Guarded Blood | Paired speedup | Decision |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Linux x64 | 1,152 | 185.34 ms | 9.06 ms | 20.49× [19.44, 20.73] | Offer launcher |
+| Linux x64 | 8 | 12.33 ms | 5.06 ms | 2.43× [2.41, 2.48] | Offer launcher |
+| macOS arm64 | 1,152 | 180.85 ms | 30.47 ms | 5.94× [5.76, 6.81] | Offer launcher |
+| macOS arm64 | 8 | 22.25 ms | 26.19 ms | 0.80× [0.71, 0.95] | Keep Python |
+
+[All 44 timing pairs and peak memory](../evidence/command.json) ·
+[Linux x64](https://github.com/nazeeh111/blood-anything/actions/runs/53110745716/job/164463889511) ·
+[Apple Silicon](https://github.com/nazeeh111/blood-anything/actions/runs/53110745736/job/164463889918) ·
+[Measured revision](https://github.com/nazeeh111/blood-anything/tree/af24bbb6c5a1b984286a09fd53a31b3a1711e862)
+
+Times are median wall times, including startup and the native launcher's
+checks. Profiling, compilation and 32 generated checks happen once before
+timing. Speedup is the median of 11 paired ratios. Brackets show its 95%
+sign interval. The lower bound must exceed 1.10× to offer a launcher.
+These jobs used Blood 0.0.30 and Python 3.14.10 on Linux, 3.14.11 on macOS.
+
+To repeat both command trials, [install the native and Wasm tools](install.md#compile-ports)
+and run from a checkout.
+
+```sh
+python3 scripts/check_programs.py --python-commands
+python3 scripts/audit_trials.py
+```
+
+The first command prints fresh `BA_IMPORTED` results and checks five more
+cases on native and Wasm. It runs both exported programs on `kitten` and
+`sitting` and checks that editing the imported file invalidates the launcher.
+On the measured revision run the full `python3 scripts/check_programs.py`
+without the filter. The second command audits the published data offline.
+
+## Can translating Python to Blood make an application faster?
+
+Keeping the Python caller was profitable on the largest workload. On a short
+input the bridge more than tripled the cost. A 6% median gain on Linux fell
+short of the 10% margin for the middle workload.
 
 [Raw pairs and output hashes](../evidence/trials.json) ·
 [Hosted run](https://github.com/nazeeh111/blood-anything/actions/runs/52797719563) ·
 [Exact source](https://github.com/nazeeh111/blood-anything/tree/28922e5a9beb990451d7d7138d3afaee41ad8c21) ·
 [Offline audit](../scripts/audit_trials.py)
-
-## Can translating Python to Blood make an application faster?
 
 The [driver](../scripts/bench_application.py) imports an unmodified
 [Levenshtein function from TheAlgorithms/Python](https://github.com/TheAlgorithms/Python/blob/9059f70e80e3be3c987b9e7c20d63f5053b0d440/strings/levenshtein_distance.py).
