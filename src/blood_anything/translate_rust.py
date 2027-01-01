@@ -665,6 +665,8 @@ class _Rust(Cursor):
             name = node.func.id
             if not getattr(node.func, "builtin", False):
                 return self.results.get(name)
+            if name == "unsigned_abs":
+                return node.rust_result
             if name in {"__variant_try", "__variant_unwrap_or"}:
                 return "i32"
             if name in {"len", "__utf8_count"}:
@@ -947,6 +949,9 @@ class _Rust(Cursor):
                 if len(path) == 1 and any(path[0] in scope for scope in self.scopes):
                     raise self.error("cannot call a local Rust binding")
                 return self._callee(path)
+            if len(path) == 2 and path[0] in {"i32", "i64"} and path[1] in {"MIN", "MAX"}:
+                low, high = _LIMITS[path[0]]
+                return ast.Constant(low if path[1] == "MIN" else high, kind=path[0])
             key = self._path(path.copy())
             if key in self.constants:
                 const = self.constants[key]
@@ -1017,6 +1022,12 @@ class _Rust(Cursor):
                 value = _call("__variant_" + method, value, arg)
             elif method in {"len", "abs"}:
                 value = _call(method, value)
+            elif method == "unsigned_abs":
+                kind = self._kind(value)
+                if kind not in {"i32", "i64"}:
+                    raise self.error("unsigned_abs requires a known i32 or i64 receiver")
+                value = _call(method, value)
+                value.rust_result = "u" + kind[1:]
             elif method == "is_empty":
                 value = ast.Compare(_call("len", value), [ast.Eq()], [ast.Constant(0)])
             elif method in {"min", "max"}:

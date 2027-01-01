@@ -194,6 +194,46 @@ def go_sources(destination, files):
         checked_file(path, files[name]["original"])
 
 
+def rust_digits(folder, version):
+    """Use one intact Rust source file and two independent width probes."""
+    from upstream_functions import MANIFEST, _fetch
+    project = parse(MANIFEST.read_bytes(), MANIFEST.name)["algorithms.rs"]
+    pin = {"path": "src/math/sum_of_digits.rs",
+           "sha256": "cf5ade64c800b1d4725c10177e1475c4a58da618d0d64cc2d66c42505e20a711"}
+    data = _fetch(project, pin)
+    source = folder / "inputs"
+    source.mkdir(parents=True)
+    (source / "sum_of_digits.rs").write_bytes(data)
+    # Keep numbers crossing the JSON boundary exact. Exercise the 64-bit
+    # minimum inside Rust and Blood and compare the unsigned magnitude there.
+    (source / "bounds.rs").write_text("""pub fn magnitude(n: i32) -> u32 { n.unsigned_abs() }
+
+pub fn beyond_max(offset: i64) -> bool {
+    let value = i64::MIN + offset;
+    value.unsigned_abs() > i64::MAX.unsigned_abs()
+}
+""")
+    rng = Random(711)
+    values = [-2**31, -2**31 + 1, -1000000000, -500010, -42161, -246, -11, -1, 0, 1, 9, 10,
+              11, 99, 100, 300, 1234, 42161, 500010, 1000000000, 2**31 - 1]
+    while len(values) < 256:
+        n = rng.randrange(-2**31, 2**31)
+        if n not in values:
+            values.append(n)
+    digits = [sum(map(int, str(n).lstrip("-"))) for n in values]
+    offsets = [0, 1, 2, 2**32, 2**53 - 1]
+    expected = {"sum_digits_iterative": digits, "sum_digits_recursive": digits,
+                "magnitude": list(map(abs, values)), "beyond_max": [x == 0 for x in offsets]}
+    cases = {name: [[n] for n in (offsets if name == "beyond_max" else values)] for name in expected}
+    result = run(folder, source, cases)
+    require(result["compiler"]["version"].startswith(f"blood {version} ")
+            and result["files"]["sum_of_digits.rs"]["original"] == pin["sha256"], "wrong source or compiler")
+    for name, answers in expected.items():
+        require(result["results"][name]["outputs_sha256"] == checksum(answers),
+                f"independent check failed for {name}")
+    print(f"Matched {2 * len(values)} upstream digit sums and {len(values) + len(offsets)} width checks per target")
+
+
 def run(folder, source, batches=None):
     batches = inputs() if batches is None else batches
     path = folder / "cases.jsonl"
@@ -252,7 +292,9 @@ def run(folder, source, batches=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--go-stdlib", action="store_true", help="use Go 1.26.12 standard library sources")
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--go-stdlib", action="store_true", help="use Go 1.26.12 standard library sources")
+    extra.add_argument("--rust-digits", action="store_true", help="check Rust unsigned magnitudes and digit sums")
     parser.add_argument("--out", type=Path, required=True, help="new directory for this run")
     parser.add_argument("--cache", type=Path, help="reuse verified upstream sources between runs")
     compiler_option(parser)
@@ -260,6 +302,11 @@ if __name__ == "__main__":
     if args.cache and args.go_stdlib:
         parser.error("--go-stdlib uses the installed Go toolchain instead of a cache")
     folder = args.out.resolve()
+    if args.rust_digits:
+        if args.cache:
+            parser.error("--rust-digits requires a fresh copy of the pinned file")
+        rust_digits(folder, args.blood_version)
+        raise SystemExit(0)
     fixture = "go-stdlib.json" if args.go_stdlib else "translated.json"
     saved = reference(fixture, args.blood_version)
     folder.mkdir(parents=True)

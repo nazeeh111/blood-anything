@@ -160,6 +160,9 @@ jobs:
       - name: Replay ten functions from pinned upstream sources
         if: inputs.measurements != true
         run: python3 scripts/verify_translations.py --out "$RUNNER_TEMP/translated-examples"
+      - name: Compare signed minima and two upstream Rust digit sums with an independent oracle
+        if: inputs.measurements != true
+        run: python3 scripts/verify_translations.py --rust-digits --out "$RUNNER_TEMP/rust-digits"
       - name: Replay five functions from the Go standard library
         if: inputs.measurements != true
         run: python3 scripts/verify_translations.py --go-stdlib --out "$RUNNER_TEMP/translated-go"

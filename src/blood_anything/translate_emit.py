@@ -198,6 +198,8 @@ class Emitter:
             return self.common([node.body, node.orelse])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             name = node.func.id
+            if name == "unsigned_abs" and self.lang == "rust" and getattr(node.func, "builtin", False):
+                return node.rust_result
             if getattr(node.func, "builtin", False) and name in TEXT_RESULTS:
                 return TEXT_RESULTS[name]
             if name in self.symbols and not getattr(node.func, "builtin", False):
@@ -496,6 +498,17 @@ class Emitter:
             require(seq in SLICES or seq == "list", "len expects a sequence")
             kind = expected if expected in INT else self.hint(node) or self.default
             return convert(Value(self.length(data, seq), "u64"), kind)
+        if name == "unsigned_abs" and builtin and self.lang == "rust":
+            kind = node.rust_result
+            signed = "i" + kind[1:]
+            arg = self.expr(args[0], signed)
+            x = self.fresh("signed_value")
+            # Evaluate the receiver once. At MIN only the unsigned result
+            # can hold the magnitude, so add the last unit after conversion.
+            negative = f"(-({x} + 1)).to_{kind}() + 1"
+            body = block([f"let {x} = {arg.code}",
+                          f"if {x} < 0 {{ {negative} }} else {{ {x}.to_{kind}() }}"])
+            return Value(f"({body})", kind)
         if name == "abs" and len(args) == 1:
             kind = self.hint(args[0]) or expected or self.default
             require(kind in NUMBER, "abs expects a number")

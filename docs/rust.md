@@ -173,6 +173,26 @@ Run `python3 scripts/check_migration.py slices workspace sequences` to compare
 Rust with native and WebAssembly builds. The slice tests include empty
 input and wraparound at both signed 64-bit limits.
 
+## Keep the magnitude of a signed minimum
+
+Rust's `i32::MIN.unsigned_abs()` is `2147483648u32`. Negating the signed
+value directly would overflow. Blood Anything translates `unsigned_abs()`
+on known `i32` and `i64` receivers, evaluates the receiver once and finishes
+the calculation in the unsigned type. Both widths accept `MIN` and `MAX`.
+
+To check the [iterative and recursive digit sums from TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust/blob/976f1cdcdab3fab85301c38b28c28e6c5c503e9a/src/math/sum_of_digits.rs),
+run this in a checkout with a fresh output path.
+
+```sh
+python3 scripts/verify_translations.py --rust-digits --out digit-check
+```
+
+The command fetches the pinned MIT source, checks its digest, then compares
+Rust, native Blood and WebAssembly on 256 signed values per function. An
+independent decimal calculation checks the answers. For example, the digits
+of `-2147483648` sum to `47`. Separate probes check the unsigned magnitude
+and the 64-bit limit. Inspect `digit-check/results.json` for counts and hashes.
+
 ## Call a generic helper from concrete Rust
 
 Select the public, concrete wrapper. Blood Anything can specialize a single
