@@ -48,6 +48,8 @@ def callers(out, report):
         else:
             require(kind in ("app", "module") and caller.original[1:] == [relative],
                     "application source binding changed")
+            require(caller.port.get("python_module") == report.get("python_module"),
+                    "Python sibling binding changed")
             if kind == "module":
                 from .rust_project import check_oracle
                 check_oracle(out, rec)

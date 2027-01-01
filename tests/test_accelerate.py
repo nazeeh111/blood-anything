@@ -109,6 +109,28 @@ class Acceleration(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse((self.root / STATE).exists())
 
+    def test_nested_imported_cli_keeps_the_driver_as_the_replay_entry(self):
+        from unittest.mock import patch
+        from blood_anything.core import un64
+        project = self.root / "shop"
+        project.mkdir()
+        (project / "bill.py").write_text("import sys\nfrom prices import fee as total\n"
+                                        "print(total(int(sys.argv[1])))\n")
+        library = project / "prices.py"
+        library.write_text("def fee(n): return n + 1\n")
+        cmd = ["python3", "shop/bill.py", "19"]
+        with patch("blood_anything.accelerate.verify_draft", side_effect=Problem("entered verifier")):
+            for _ in range(2):
+                with self.assertRaisesRegex(Problem, "entered verifier"):
+                    accelerate(cmd, plain=True)
+                base = Session(self.root)
+                self.assertEqual(base.original, cmd[:2])
+                self.assertEqual(base.port["python_module"], "prices")
+                self.assertEqual(un64(open_seal(base.work / "first.json")["outcome"]["stdout"]), b"20\n")
+            library.write_text("def fee(n): return n + 3\n")
+            with self.assertRaisesRegex(Problem, "stale"):
+                accelerate(cmd, plain=True)
+
     def test_input_replaced_while_reading_stdin(self):
         from threading import Timer
         from blood_anything.process import _stop

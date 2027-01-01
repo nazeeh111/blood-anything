@@ -106,7 +106,7 @@ class Session:
         require(isinstance(p, dict), "expected a port object")
         kind = p.get("kind")
         permit = {"command": {"command"},
-                  "app": {"dir", "entry", "targets", "node_args", "python_args", "operations"},
+                  "app": {"dir", "entry", "targets", "node_args", "python_args", "python_module", "operations"},
                   "library": {"dir", "entry", "adapters", "node", "calls"}}
         require(kind in permit and not (set(p) - {"kind", "sources"} - permit[kind]),
                 "invalid port configuration, use command, app or library")
@@ -121,13 +121,19 @@ class Session:
             require(self.protocol == "argv" and len(self.original) == 2
                     and Path(self.original[0]).name == "node" and _arrays(p["node_args"])
                     and all(t in ("i32", "utf16") for t in p["node_args"]), "invalid Node command")
-        if "python_args" in p:
-            params = p["python_args"]
-            require(self.protocol == "argv" and len(self.original) == 2
+        if "python_args" in p or "python_module" in p:
+            require(self.protocol == ("argv" if "python_args" in p else "stdio") and len(self.original) == 2
+                    and "operations" not in p and "node_args" not in p
                     and re.fullmatch(r"python(?:3(?:\.[0-9]+)?)?", Path(self.original[0]).name)
-                    and self.original[1].endswith(".py") and not self.original[1].startswith("-")
-                    and _arrays(params) and 1 <= len(params) <= 256
-                    and all(t in ("i32", "str") for t in params), "invalid Python command")
+                    and self.original[1].endswith(".py") and not self.original[1].startswith("-"),
+                    "invalid Python command")
+            if "python_args" in p:
+                params = p["python_args"]
+                require(_arrays(params) and 1 <= len(params) <= 256
+                        and all(t in ("i32", "str") for t in params), "invalid Python command")
+            if "python_module" in p:
+                require(isinstance(p["python_module"], str) and p["python_module"].isidentifier(),
+                        "invalid Python sibling module")
         require(_arrays(p.get("sources", [])), "port.sources must list file names")
         if kind == "command":
             argv(p.get("command"))
@@ -208,6 +214,11 @@ class Session:
     def inputs(self):
         self.check_js_library()
         original = _identity(self.original, self.root)
+        if self.port and "python_module" in self.port:
+            from .translate_app import sibling
+            source = sibling(self.root / self.original[1], self.port["python_module"],
+                             str(executable(self.original, self.root)))
+            original["imports"] = {source.name: file_hash(source)}
         if self.port and "node_args" in self.port:
             from .translate_links import js_dependencies
             entry = (self.root / self.original[1]).absolute()

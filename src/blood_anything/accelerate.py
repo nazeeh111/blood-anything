@@ -37,9 +37,10 @@ def _preflight(root, command, stdin, tasks):
     if command[1].endswith(".py"):
         from .hot_patch import preflight_python_workload
         preflight_python_workload(root, command)
-        from .translate_app import check_args, parse_command
+        from .translate_app import check_args, parse_program
+        script = root / command[1]
         try:
-            _, params, argv = parse_command((root / command[1]).read_text(encoding="utf-8"))
+            _, params, argv, _ = parse_program(script.read_text(encoding="utf-8"), script)
         except (Problem, UnicodeDecodeError, RecursionError):
             # A driver can still call an eligible library function.
             return True
@@ -61,7 +62,7 @@ def _generated(root):
             and session.protocol in ("stdio", "argv") and len(session.cases) == 1
             and port.get("kind") == "app" and port.get("entry") == "main"
             and port.get("dir") in ("blood", f"{STATE}/draft/port")
-            and set(port) <= {"kind", "entry", "dir", "node_args", "python_args"},
+            and set(port) <= {"kind", "entry", "dir", "node_args", "python_args", "python_module"},
             "automatic acceleration needs a generated single-workload plan. Use bench for a custom plan.")
     first = session.work / "first.json"
     require(first.is_file() and not first.is_symlink(), "missing first response. Review the saved workload.")
@@ -100,6 +101,8 @@ def _workload(base, command, draft, *, read_only=False):
     trial = dict(base.plan)
     if report.get("kind") == "app":
         port = dict(kind="app", dir=f"{STATE}/draft/port", entry="main")
+        if "python_module" in report:
+            port["python_module"] = report["python_module"]
         argv = {k: report[k] for k in ("node_args", "python_args") if k in report}
         if argv:
             port.update(argv)

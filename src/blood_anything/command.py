@@ -150,8 +150,13 @@ def _entry_script(root, cmd, files):
             command = parse_command(source, path.name)
             check_args(command.params, [cmd[2:]])
         else:
-            from .translate_app import check_args, parse_command
-            _, params, argv = parse_command(source)
+            from .translate_app import check_args, parse_program
+            _, params, argv, sibling = parse_program(source, path)
+            if sibling is not None:
+                # Confirm the named entry and its actual sibling signature. A
+                # driver alone cannot tell us if that function can be lowered.
+                from .translate import _render
+                _render(path, [path], path.parent, (), True, None, None)
             if argv:
                 check_args(params, [cmd[2:]])
             elif len(cmd) != 2:
@@ -201,7 +206,7 @@ def draft_hot_module(report, root, work, cmd):
         report["notes"].append(f"Could not use {STATE}/draft: {exc}")
         return
 
-    for field in ("node_args", "python_args"):
+    for field in ("node_args", "python_args", "python_module"):
         if field in result:
             draft[field] = result[field]
     report["draft"] = draft
@@ -327,6 +332,8 @@ def go(args, cmd):
                     value = cmd[2:]
                     plan.update(protocol="argv", original=cmd[:2], cases=[value])
                     plan["port"].update(argv)
+                if "python_module" in draft:
+                    plan["port"]["python_module"] = draft["python_module"]
                 plan["port"]["dir"] = f"{STATE}/draft/port"
         save(path, plan, new=True)
     session = Session(root)

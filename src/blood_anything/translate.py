@@ -325,6 +325,7 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
     """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
     node = python_argv = False
+    python_entry = None
     rust_input = None
     if not app and source.suffix == ".rs" and len(paths) == 1 and source.name == paths[0].name:
         raw = source.read_bytes() if inline is None else inline
@@ -357,8 +358,12 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
                 paths += [path for path in dependencies if path.name != "package.json"]
             wanted = {ENTRY}
         else:
-            from .translate_app import parse_command
-            entry, params, python_argv = parse_command(original.decode("utf-8"))
+            from .translate_app import parse_program
+            entry, params, python_argv, sibling = parse_program(
+                original.decode("utf-8"), source if inline is None else None)
+            if sibling is not None:
+                paths = [paths[0], sibling]
+                primary = python_entry = sibling.name
             wanted = {entry}
             if "str" in params:
                 hints = {entry: params}
@@ -367,7 +372,7 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
     prepared = rust_input[0] if rust_input is not None else None
     if wanted and not app and prepared is None:
         prepared = _read_modules(paths, base, hints, inline=inline)
-    records, units = _lower_modules(paths, base, wanted, entry_file, hints, node=node,
+    records, units = _lower_modules(paths, base, wanted, python_entry or entry_file, hints, node=node,
                                     inline=inline, track_bodies=inline is None, primary=primary, prepared=prepared)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
@@ -403,6 +408,10 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
                       for f in rec["functions"] if "reason" in f), "application needs an unsupported function"))
         entry, = wanted
         spec = units[0][2][entry]
+        if python_entry:
+            require(records[0].get("imports") == [python_entry] and units[0][0]["path"] == python_entry
+                    and spec["params"] == params, "sibling command signature or binding changed")
+            summary["python_module"] = Path(python_entry).stem
         summary.update(kind="app", entry=entry, arity=len(spec["params"]), app_result=spec["result"], exports=0)
         if node or python_argv:
             from .translate_argv import main_function
@@ -554,6 +563,8 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
         port = dict(kind="app", dir="port", entry="main",
                     targets=["native", "wasm"] if target == "both" else ["native"])
         requests = custom
+        if "python_module" in report:
+            port["python_module"] = report["python_module"]
         if "node_args" in report or "python_args" in report:
             if "node_args" in report:
                 from .translate_js_app import check_args, sample_args
@@ -631,6 +642,10 @@ def _draft_sources(out, report, *, preparing=False):
         paths.append(src)
     from .translate_links import check_js_draft
     check_js_draft(base, report)
+    if "python_module" in report:
+        from .translate_app import sibling
+        require(len(paths) == 2 and sibling(paths[0], report["python_module"]) == paths[1],
+                "stale Python command import")
     if not preparing:
         from .sync_cases import bind_replays
         bind_replays(out, report, report["files"])
@@ -836,8 +851,9 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
         units, rebuilt, _ = project
         records = rebuilt["files"]
     else:
+        owner = report["python_module"] + ".py" if "python_module" in report else report.get("entry_file")
         records, units = _lower_modules(paths, base, set(report.get("selected", [])),
-                                        report.get("entry_file"), hints, node=node,
+                                        owner, hints, node=node,
                                         track_bodies="selection" in report,
                                         primary=report.get("selection", {}).get("primary"))
     if node:
@@ -846,9 +862,11 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                 and units and ENTRY in units[0][2] and units[0][2][ENTRY]["params"] == report["node_args"],
                 "application signature changed")
     elif report.get("kind") == "app":
-        from .translate_app import parse_command
-        require(len(paths) == 1 and "node_args" not in report, "expected a single Python application")
-        entry, params, argv = parse_command(paths[0].read_text(encoding="utf-8"))
+        from .translate_app import parse_program
+        require("node_args" not in report, "expected a Python application")
+        entry, params, argv, sibling = parse_program(paths[0].read_text(encoding="utf-8"), paths[0])
+        require(paths[1:] == ([sibling] if sibling else []) and report.get("python_module") ==
+                (sibling.stem if sibling else None), "Python application imports changed")
         require(argv == ("python_args" in report) and (not argv or params == report["python_args"])
                 and entry == report["entry"] and report["arity"] == len(params)
                 and hints == ({entry: params} if "str" in params else {})

@@ -117,7 +117,7 @@ def _screen(path, tree, imports, libraries):
                     "Use pure computation, sys.argv, input() and print().")
 
 
-def _watch_cache(root, command, source, tracked, absent):
+def _watch_cache(root, source, tracked, absent):
     """Python can execute a timestamp cache after a same-size source edit."""
     folder = source.parent / "__pycache__"
     require(sys.pycache_prefix is None and not folder.is_symlink(),
@@ -125,8 +125,7 @@ def _watch_cache(root, command, source, tracked, absent):
     if not folder.exists():
         absent.add(folder)
         return
-    require(folder.is_dir() and executable(command, root).samefile(sys.executable),
-            "existing sibling caches require the same Python interpreter for automatic replay")
+    require(folder.is_dir(), "expected a regular Python cache directory")
     for level in (0, 1, 2):
         cache = Path(cache_from_source(str(source), optimization=str(level or "")))
         require(not cache.is_symlink(), f"linked Python cache at {cache.name}")
@@ -240,8 +239,16 @@ def python_import_absences(root, command, *, tracked=None):
                 if old is not None and member not in old:
                     wanted[local] = None if direct else old | {member}
                     todo[local] = None
+    if siblings:
+        # A different Python can select different extension modules. With
+        # safe-path mode the script directory may not be searched at all.
+        require(not os.environ.get("PYTHONSAFEPATH") and not os.environ.get("PYTHONPYCACHEPREFIX")
+                and not sys.flags.safe_path and sys.pycache_prefix is None,
+                "sibling commands require the default Python path and cache settings")
+        require(executable(command, root).samefile(sys.executable),
+                "sibling modules require the same Python interpreter for automatic replay")
     for path in sorted(siblings):
-        _watch_cache(root, command, path, tracked, absent)
+        _watch_cache(root, path, tracked, absent)
     for path in sorted(absent):
         require(not path.exists() and not path.is_symlink(),
                 f"ambiguous Python import at {path.relative_to(root)}")

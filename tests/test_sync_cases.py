@@ -210,6 +210,61 @@ class SyncCases(unittest.TestCase):
                 self.prepare(new, count=1)
                 self.assertIn(request, load(new / "blood-anything.json")["cases"])
 
+    def test_two_file_command_preserves_driver_regressions_across_helper_edits(self):
+        driver = self.src / "bill.py"
+        driver.write_text("import sys\nfrom fee import fee as total\nprint(total(int(sys.argv[1])))\n")
+        first = translate(driver, self.old, app=True, target="both")
+        self.assertEqual(first["python_module"], "fee")
+        self.assertEqual(first["files"][0]["functions"], [])
+        self.assertEqual(first["files"][1]["output"], "port.blood")
+        self.prepare(self.old, target="both")
+        request = ["9999"]
+        original = self.fixture(request, source="bill.py")
+        for i, (old, new) in enumerate(((self.old, self.new), (self.new, self.next)), 2):
+            self.f.write_text(f"def fee(n): return n + {i}\n")
+            result = sync(old, destination=new)
+            self.assertEqual(result["status"], "written", result)
+            self.assertEqual(result["replay_inputs"], 1)
+            self.assertIn("fee.py:fee", result["affected_exports"])
+            self.assertEqual(result["changed"], ["fee.py"])
+            corpus, = (new / "synced-inputs").glob("*.json")
+            self.assertNotIn("SECRET", corpus.read_text())
+            self.assertEqual(load(corpus)["path"], "bill.py")
+        self.prepare(self.next, count=1, target="both")
+        plan = load(self.next / "blood-anything.json")
+        self.assertEqual(plan["original"], ["python3", "../src/bill.py"])
+        self.assertEqual(plan["port"]["python_module"], "fee")
+        self.assertIn(request, plan["cases"])
+        self.assertTrue(original.is_file())
+
+    def test_thin_command_rejects_ambiguous_imports_and_conflicting_edits(self):
+        driver = self.src / "bill.py"
+        driver.write_text("from fee import fee as total\nprint(total(int(input())))\n")
+        translate(driver, self.old, app=True)
+        self.prepare(self.old)
+        plan = Session(self.old)
+        identity = plan.inputs()
+        self.assertEqual(list(identity["original"]["imports"]), ["fee.py"])
+        package = self.src / "fee"
+        package.mkdir()
+        (package / "__init__.py").write_text("def fee(n): return 999\n")
+        with self.assertRaises(Problem):
+            plan.inputs()
+        self.assertEqual(inspect_status(self.root, self.old)["status"], "stale")
+        self.assertEqual(sync(self.old, destination=self.new)["status"], "blocked")
+        self.assertFalse(self.new.exists())
+        package.rename(self.src / "elsewhere")
+        self.assertEqual(plan.inputs(), identity)
+        port = self.old / "port/port.blood"
+        manual = port.read_text().replace("1i32", "8i32")
+        port.write_text(manual)
+        self.f.write_text("def fee(n): return n + 3\n")
+        self.assertNotEqual(plan.inputs(), identity)
+        update = sync(self.old, destination=self.new)
+        self.assertEqual(update["status"], "conflict", update)
+        self.assertEqual(port.read_text(), manual)
+        self.assertFalse(self.new.exists())
+
     def test_python_argv_preserves_required_slots_across_successive_edits(self):
         code = "import sys\ndef fee(text, n): return len(text) + n\nprint(fee(sys.argv[1], int(sys.argv[2])))\n"
         self.f.write_text(code)

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 import re
+import sys
 
 from .core import Problem, require
 from .translate_emit import emit
@@ -75,7 +77,33 @@ def parse_app(source: str) -> tuple[str, list[str]]:
 
 
 def parse_command(source: str) -> tuple[str, list[str], bool]:
-    """Return the entry, its inferred types and whether it reads argv."""
+    """Inline callers have no filesystem from which to resolve a sibling."""
+    target, params, positional, _ = parse_program(source)
+    return target, params, positional
+
+
+def sibling(script: Path, module: str, interpreter="python3") -> Path:
+    """Recheck local resolution without importing either source file."""
+    from .hot_patch import _import_safe, python_import_absences
+
+    require(isinstance(module, str) and module.isidentifier() and not module.startswith("__")
+            and module not in sys.stdlib_module_names, "expected one named local Python module")
+    require(not script.is_symlink() and script.suffix == ".py" and not script.name.startswith("."),
+            "expected a local Python script")
+    script = script.resolve()
+    source = script.with_name(module + ".py")
+    require(source != script and source.is_file() and not source.is_symlink(),
+            f"expected a distinct, regular sibling {source.name}")
+    tracked = set()
+    python_import_absences(script.parent, [interpreter, str(script)], tracked=tracked)
+    require({p for p in tracked if p.suffix == ".py"} == {script, source},
+            "the command must import one sibling without further local imports")
+    _import_safe(source, set())
+    return source
+
+
+def parse_program(source: str, script: Path | None = None) -> tuple[str, list[str], bool, Path | None]:
+    """Resolve a call to an in-file definition or a named sibling export."""
     try:
         module = ast.parse(source.removeprefix("\ufeff"))
     except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
@@ -84,12 +112,26 @@ def parse_command(source: str) -> tuple[str, list[str], bool]:
     match body:
         case [ast.ImportFrom("__future__", [ast.alias("annotations", None)], 0), *rest]:
             body = rest
-    binding = None
-    match body:
-        case [ast.Import([ast.alias("sys", None)]), *rest]:
-            binding, body = "sys", rest
-        case [ast.ImportFrom("sys", [ast.alias("argv", None)], 0), *rest]:
-            binding, body = "argv", rest
+    binding = imported = None
+    while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
+        node, *body = body
+        match node:
+            case ast.Import([ast.alias("sys", None)]) if not binding:
+                binding = "sys"
+            case ast.ImportFrom("sys", [ast.alias("argv", None)], 0) if not binding:
+                binding = "argv"
+            case ast.ImportFrom(name, [ast.alias(member, alias)], 0) if imported is None and script:
+                require(name and member.isidentifier(), "expected a named sibling function")
+                imported = name, member, alias or member
+            case _:
+                raise Problem("expected sys arguments or one explicit sibling import")
+    if imported is not None:
+        name, member, alias = imported
+        require(alias not in {"sys", "argv"} and alias not in _RESERVED and not alias.startswith("__"),
+                "ambiguous imported command name")
+        target, params = _command(body, [alias], binding)
+        require(target == alias, "print the selected sibling function directly")
+        return member, params, binding is not None, sibling(script, name)
     definitions = [stmt.name for stmt in body if isinstance(stmt, ast.FunctionDef)]
     require(all(isinstance(stmt, ast.FunctionDef) for stmt in body[:len(definitions)]),
             "define pure functions before the command, without other module statements")
@@ -105,7 +147,7 @@ def parse_command(source: str) -> tuple[str, list[str], bool]:
     fn = symbols[target]
     require([t for _, t in fn.params] == params and fn.result in ("i32", "bool"),
             f"{target} must match the command inputs and return int or bool")
-    return target, params, binding is not None
+    return target, params, binding is not None, None
 
 
 def check_args(params, rows):

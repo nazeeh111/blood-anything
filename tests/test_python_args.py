@@ -95,6 +95,44 @@ class PositionalCommands(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "shadowed"):
             parse_command(DIRECT.replace("quote", "__annotations__"))
 
+    def test_sibling_command_requires_a_real_source_path_and_an_unambiguous_binding(self):
+        from tempfile import TemporaryDirectory
+        from blood_anything.translate import translate
+        from blood_anything.snippet import snippet
+        import os
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            source, library = root / "app.py", root / "fee.py"
+            command = "import sys\nfrom fee import fee as total\nprint(total(int(sys.argv[1])))\n"
+            pure = "def fee(n): return n + 1\n"
+            source.write_text(command)
+            library.write_text(pure)
+            with self.assertRaises(Problem):
+                snippet(command, "python", app=True)
+            dest = root / "draft"
+            def preview():
+                return translate(source, dest, app=True, preview=True)
+            report = preview()
+            self.assertEqual((report["entry"], report["selected"]), ("fee", ["fee"]))
+            self.assertEqual(report["files"][0]["imports"], ["fee.py"])
+            self.assertIn("port_fee", report["code"]["port.blood"])
+            for env in (dict(PYTHONSAFEPATH="1"), dict(PYTHONPYCACHEPREFIX=str(root / "cache"))):
+                with patch.dict(os.environ, env), self.assertRaisesRegex(Problem, "default Python"):
+                    preview()
+            for alias in ("int", "print", "input", "argv", "sys"):
+                source.write_text(command.replace("total", alias))
+                with self.subTest(alias=alias), self.assertRaises(Problem):
+                    preview()
+            source.write_text(command)
+            for invalid in ("print('extra output')\n" + pure, "def fee(n: str): return len(n)\n",
+                            pure + "def fee(x): return 42\n", pure + "from unknown import inc\n",
+                            "def fee(n): return n / 3\n", pure + "fee = 5\n"):
+                library.write_text(invalid)
+                with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                    preview()
+                self.assertFalse(dest.exists())
+
     def test_argv_is_required_and_bounded_to_signed_ascii_i32(self):
         for value in ("", " ", "1 ", "1_2", "1.0", "٣", "-1\n", "+", "0x10",
                       "00000000001", "2147483648", "-2147483649"):

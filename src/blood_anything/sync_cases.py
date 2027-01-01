@@ -220,6 +220,10 @@ def transfer_cases(out, old, stage, new, units, result):
     """Preserve compatible counterexamples under the original relative source path."""
     bind_replays(out, old, old["files"])
     destinations = {rec["path"]: (rec, functions) for rec, _, functions in units}
+    if new.get("kind") == "app":
+        # The command owns regressions even when only its sibling emits code.
+        driver = new["files"][0]
+        destinations = {driver["path"]: (driver, {})}
     budget = {"files": _MAX_FILES, "bytes": LIMIT, "rows": _MAX_INPUTS}
     multiple = sum("plan" in rec for rec in old["files"]) > 1
     protocol = _protocol(old)

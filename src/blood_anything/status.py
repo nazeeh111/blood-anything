@@ -182,6 +182,10 @@ def _translation(root, folder):
                 return dict(result, status="blocked", reason="No requested function was emitted.")
         from .translate_links import check_js_draft
         check_js_draft(base, data)
+        if "python_module" in data:
+            from .translate_app import sibling
+            require(len(files) == 2 and sibling(base / files[0]["path"], data["python_module"]) ==
+                    base / files[1]["path"], "Python command import changed")
         from .sync_cases import bind_replays
         bind_replays(folder, data, files)
         if "generator" in data:
