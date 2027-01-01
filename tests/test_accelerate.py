@@ -65,6 +65,50 @@ class Acceleration(unittest.TestCase):
                     accelerate(cmd, plain=True)
             self.assertEqual(verify.call_count, 2)
 
+    def test_python_argv_trial_preserves_exact_values_and_original_response(self):
+        from unittest.mock import patch
+        from blood_anything.core import un64
+        from blood_anything.workloads import read_workloads, trial_session
+        from test_python_args import DIRECT
+
+        self.script.write_text(DIRECT)
+        cmd = self.cmd + ["-7", "a🚆", "ignored"]
+        sizes = self.root / "sizes.jsonl"
+        sizes.write_text('{"label":"zero","args":["-0",""]}\n')
+        with patch("blood_anything.accelerate.verify_draft", side_effect=Problem("entered verifier")):
+            for _ in range(2):
+                with self.assertRaisesRegex(Problem, "entered verifier"):
+                    accelerate(cmd, workloads=sizes, plain=True)
+        base = Session(self.root)
+        self.assertEqual((base.protocol, base.original, base.cases), ("argv", self.cmd, [cmd[2:]]))
+        self.assertEqual(base.port["python_args"], ["i32", "str"])
+        first = open_seal(base.work / "first.json")
+        self.assertEqual(un64(first["outcome"]["stdout"]), b"-5\n")
+        self.assertEqual(first["input"], cmd[2:])
+        self.assertEqual(self.script.read_text(), DIRECT)
+        tasks, files = read_workloads(self.root, sizes, cmd, None)
+        session = trial_session(base, tasks, files)
+        self.assertEqual(session.sizes(), [("profile", cmd[2:]), ("zero", ["-0", ""])])
+        self.assertEqual(un64(session.execute(None, session.cases[1])[0]["stdout"]), b"0\n")
+        with self.assertRaisesRegex(Problem, "changed"):
+            accelerate(self.cmd + ["-7", "a🚆"], plain=True)
+
+    def test_python_argv_refuses_unmeasurable_inputs_before_profiling(self):
+        from unittest.mock import patch
+        from test_python_args import DIRECT
+        self.script.write_text(DIRECT)
+        sizes = self.root / "sizes.jsonl"
+        sizes.write_text('{"label":"bad","args":["1.5","ok"]}\n')
+        stdin = self.root / "input.txt"
+        stdin.write_text("ignored input")
+        with patch("blood_anything.accelerate.go") as run:
+            for words, opts in ((["5"], {}), (["1e2", ""], {}), (["1", ""], dict(workloads=sizes)),
+                                (["2", "text"], dict(stdin="input.txt"))):
+                with self.subTest(words=words), self.assertRaises(Problem):
+                    accelerate(self.cmd + words, **opts)
+            run.assert_not_called()
+        self.assertFalse((self.root / STATE).exists())
+
     def test_input_replaced_while_reading_stdin(self):
         from threading import Timer
         from blood_anything.process import _stop

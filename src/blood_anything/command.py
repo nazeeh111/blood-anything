@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 
 from .build import application
 from .core import (ROOT, STATE, Problem, atomic, b64, difference, key, language_files, load, mkdir,
@@ -137,7 +138,7 @@ def _entry_script(root, cmd, files):
         return
     exe = Path(cmd[0]).name
     node = exe == "node" and cmd[1].endswith((".mjs", ".mts", ".js", ".ts"))
-    if not node and not (len(cmd) == 2 and exe in {"python", "python3"} and cmd[1].endswith(".py")):
+    if not node and not (re.fullmatch(r"python(?:3(?:\.[0-9]+)?)?", exe) and cmd[1].endswith(".py")):
         return
     path = (root / cmd[1]).resolve()
     if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
@@ -149,8 +150,12 @@ def _entry_script(root, cmd, files):
             command = parse_command(source, path.name)
             check_args(command.params, [cmd[2:]])
         else:
-            from .translate_app import parse_app
-            parse_app(source)
+            from .translate_app import check_args, parse_command
+            _, params, argv = parse_command(source)
+            if argv:
+                check_args(params, [cmd[2:]])
+            elif len(cmd) != 2:
+                return
         return path.relative_to(root).as_posix()
     except (Problem, OSError, ValueError, RecursionError):
         return
@@ -196,8 +201,9 @@ def draft_hot_module(report, root, work, cmd):
         report["notes"].append(f"Could not use {STATE}/draft: {exc}")
         return
 
-    if "node_args" in result:
-        draft["node_args"] = result["node_args"]
+    for field in ("node_args", "python_args"):
+        if field in result:
+            draft[field] = result[field]
     report["draft"] = draft
     if draft["emitted"]:
         if not kept:
@@ -314,12 +320,13 @@ def go(args, cmd):
         if not args.profile_only:
             draft_hot_module(report, root, work, cmd)
             draft = report.get("draft", {})
+            argv = {k: draft[k] for k in ("node_args", "python_args") if k in draft}
             if (draft.get("kind") == "app" and not draft["kept"] and not (root / "blood").exists()
-                    and plan["protocol"] == "stdio" and not ("node_args" in draft and args.stdin)):
-                if "node_args" in draft:
+                    and plan["protocol"] == "stdio" and not (argv and args.stdin)):
+                if argv:
                     value = cmd[2:]
                     plan.update(protocol="argv", original=cmd[:2], cases=[value])
-                    plan["port"]["node_args"] = draft["node_args"]
+                    plan["port"].update(argv)
                 plan["port"]["dir"] = f"{STATE}/draft/port"
         save(path, plan, new=True)
     session = Session(root)

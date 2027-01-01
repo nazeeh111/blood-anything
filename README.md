@@ -20,7 +20,7 @@
 blood-anything go --accelerate -- python3 workload.py
 ```
 
-One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including the bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
+One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including startup and any bridge. For a supported [Python CLI](docs/translation.md#pass-command-line-arguments), it can turn the whole script into a standalone executable. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
 
 **Where does Blood pay off?** We translated [one Python edit-distance function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) and measured three workloads. Only the largest cleared the 10% margin on both hosts.
 
@@ -108,7 +108,7 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 
 | Start with | What to try |
 | --- | --- |
-| Python | Unicode strings, integer lists, loops and local helpers |
+| Python | [CLI arguments](docs/translation.md#pass-command-line-arguments), stdin, Unicode strings, integer lists, loops and local helpers |
 | JavaScript, TypeScript | [String filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
 | Rust | [Structs, enums, methods and selected generics](docs/rust.md), iterators, wrapping arithmetic and local Cargo dependencies |
 | Go | UTF-8 strings, byte slices, loops and local functions |

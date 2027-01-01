@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from .bench import audit_timings, crossovers, measure
 from .build import bind_trial
 from .command import go
-from .core import (STATE, Failure, argv as command_line, atomic, blood_sources, digest,
+from .core import (STATE, Failure, Problem, argv as command_line, atomic, blood_sources, digest,
                    executable, file_hash, key, load, open_seal, require, seal, within)
 from .process import payload
 from .session import PLAN, Session, plan_path
@@ -20,7 +20,7 @@ from .workloads import read_workloads, trial_session
 from .live_calls import check_boundary, check_crossings
 
 
-def _preflight(root, command, stdin):
+def _preflight(root, command, stdin, tasks):
     """Inspect accepted script shapes before even the first trusted profile run."""
     if len(command) < 2 or command[1].startswith("-"):
         return False
@@ -32,11 +32,20 @@ def _preflight(root, command, stdin):
         require(entry.is_file() and entry.resolve() == entry and not entry.name.startswith(".env"),
                 "expected a local JavaScript or TypeScript command")
         _, report, _ = _render(entry, [entry], entry.parent, (), True, None, None)
-        check_args(report["node_args"], [command[2:]])
+        check_args(report["node_args"], [t.command[2:] for t in tasks])
         return True
     if command[1].endswith(".py"):
         from .hot_patch import preflight_python_workload
         preflight_python_workload(root, command)
+        from .translate_app import check_args, parse_command
+        try:
+            _, params, argv = parse_command((root / command[1]).read_text(encoding="utf-8"))
+        except (Problem, UnicodeDecodeError, RecursionError):
+            # A driver can still call an eligible library function.
+            return True
+        if argv:
+            require(stdin is None, "Python argument workloads cannot also read stdin")
+            check_args(params, [t.command[2:] for t in tasks])
         return True
     return False
 
@@ -52,7 +61,7 @@ def _generated(root):
             and session.protocol in ("stdio", "argv") and len(session.cases) == 1
             and port.get("kind") == "app" and port.get("entry") == "main"
             and port.get("dir") in ("blood", f"{STATE}/draft/port")
-            and set(port) <= {"kind", "entry", "dir", "node_args"},
+            and set(port) <= {"kind", "entry", "dir", "node_args", "python_args"},
             "automatic acceleration needs a generated single-workload plan. Use bench for a custom plan.")
     first = session.work / "first.json"
     require(first.is_file() and not first.is_symlink(), "missing first response. Review the saved workload.")
@@ -91,8 +100,9 @@ def _workload(base, command, draft, *, read_only=False):
     trial = dict(base.plan)
     if report.get("kind") == "app":
         port = dict(kind="app", dir=f"{STATE}/draft/port", entry="main")
-        if "node_args" in report:
-            port["node_args"] = report["node_args"]
+        argv = {k: report[k] for k in ("node_args", "python_args") if k in report}
+        if argv:
+            port.update(argv)
             trial.update(protocol="argv", original=command[:2], cases=[command[2:]])
     else:
         from .hot_patch import library_port
@@ -267,7 +277,7 @@ def _input_path(root, name):
 
 def _profile_input(base, stdin):
     if base.protocol == "argv":
-        require(stdin is None, "Node argument workloads cannot also read stdin")
+        require(stdin is None, "argument workloads cannot also read stdin")
         return [*base.original, *base.cases[0]]
     data = payload(base.cases[0], "stdio")
     require((_input_path(base.root, stdin).read_bytes() if stdin is not None else b"") == data,
@@ -453,10 +463,10 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
     else:
         require(not any((work / name).exists() for name in ("draft", "first.json", "recording.json", "latest.json")),
                 "existing work without its plan. Review the saved evidence before proceeding.")
-    if not _preflight(root, command, stdin):
+    tasks, files = read_workloads(root, workloads, command, stdin)
+    if not _preflight(root, command, stdin, tasks):
         return dict(status="kept", reason="Use go without --accelerate to profile this command.",
                     launcher=None, rollback=command, stdin=stdin, launch=None)
-    tasks, files = read_workloads(root, workloads, command, stdin)
     bind_trial(command, stdin, files, pairs, threshold)
     args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
                            boundary_us=boundary_us, plain=plain, profile_only=False,

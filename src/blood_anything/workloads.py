@@ -88,7 +88,7 @@ def trial_session(session, tasks, files, *, read_only=False):
             require(runner[4:] == tasks[0].command[1:], "incompatible Python integration command")
             port["adapters"] = {"native": runner[:5]}
         else:
-            require("node_args" in port, "use --stdin with a Python stdin command")
+            require("node_args" in port or "python_args" in port, "use --stdin with a Python stdin command")
     require(len(set(map(key, inputs))) == len(inputs), "duplicate workload, including the profiled invocation")
     cases = [dict(label=task.label, input=value) for task, value in zip(tasks, inputs, strict=True)]
     sources = sorted(set(session.sources) | set(files))

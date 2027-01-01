@@ -11,7 +11,7 @@ many times with your permissions.
 
 ## Start with a command
 
-From a fresh project directory, try a Python script with a hot helper.
+From a fresh project directory, try this [Python command](../examples/subtotal/workload.py).
 
 ```sh
 cat > workload.py <<'PY'
@@ -30,13 +30,21 @@ PY
 blood-anything go --accelerate -- python3 workload.py 4000000
 ```
 
-The expected answer is `11999994`. The profiler ranks functions and caller
-groups. If the first entry cannot be translated, the tool checks the next
-candidate. It keeps the selected function's argument binding and replaces its
-body only inside a separate Python process. A native call receipt checks that
-the measured work actually reached Blood.
+The expected answer is `11999994`. This whole command fits in Blood. The
+candidate reads `4000000` directly from the command line and starts without
+Python. The original script stays in place. `--agent` reports `kind: app`.
+Use [`translate --app`](translation.md#pass-command-line-arguments) to export
+a standalone native executable and the same implementation as WebAssembly.
 
-The trial also records actual arguments to the selected Python function and
+### When only part of the application translates
+
+For a larger Python driver, the profiler ranks functions and caller groups.
+If the first entry cannot be translated, the tool checks the next candidate.
+A `library` trial keeps the selected function's argument binding and replaces
+its body only inside a separate Python process. A native call receipt checks
+that the measured work actually reached Blood.
+
+This trial also records actual arguments to the selected Python function and
 replays those calls against the compiled library. Two runs must agree. For
 each workload it retains up to 32 distinct argument lists, including the first,
 last and lexicographic extremes. The report distinguishes observed examples
@@ -50,10 +58,11 @@ from the final output. It then detects the wrong intermediate value, saves
 the failing call and checks the repair. Run `python3 scripts/check_boundary.py`
 from the checkout to reproduce it.
 
-For a command the translator can express entirely in Blood, including a
-[Python stdin program](translation.md#translate-a-python-command) or
-[JavaScript or TypeScript argument parser](translation.md#translate-a-node-command),
-the candidate is a standalone executable. Try these in separate projects.
+### Other standalone commands
+
+A [Python stdin program](translation.md#translate-a-python-command) or
+[JavaScript or TypeScript argument parser](translation.md#translate-a-node-command)
+can also become a standalone executable. Try these in separate projects.
 
 ```sh
 blood-anything go --accelerate --stdin input.txt -- python3 prices.py

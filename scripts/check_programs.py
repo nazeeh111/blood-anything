@@ -158,6 +158,96 @@ print(close_enough(input(), input(), int(input())))
     print(f"PASS Python spelling command, 13 generated and {len(probes)} direct checks per target", flush=True)
 
 
+def accelerate_python(root):
+    """Measure exactly the opt-in launch path for the Python CLI quickstart."""
+    import hashlib
+    import platform
+
+    original = ROOT / "examples/subtotal/workload.py"
+    source = root / original.name
+    source.write_bytes(original.read_bytes())
+    env = dict(os.environ, BLOOD_DB=str(root / "store"), PYTHONDONTWRITEBYTECODE="1")
+    sizes = (4000000, 10)
+    (root / "sizes.jsonl").write_text('{"label":"small","args":["10"]}\n')
+    trial = run_json(root, env, "go", "--accelerate", "--workloads", "sizes.jsonl",
+                     "--", "python3", source.name, str(sizes[0]))
+    if trial["kind"] != "app" or trial["pairs"] != 11 or len(trial["workloads"]) != len(sizes):
+        raise ValueError("expected one standalone Blood application and two measured workloads")
+    if run_json(root, env, "audit", "--acceleration", trial["benchmark"]) != trial:
+        raise ValueError("saved decision differs from the verified trial")
+    buckets = json.loads((root / trial["benchmark"]).read_bytes())["data"]["benchmark"]["results"]["native"]["buckets"]
+    rows = []
+    for n, result, bucket in zip(sizes, trial["workloads"], buckets, strict=True):
+        # Each complete group sums to 21. Independent of either loop implementation.
+        expected = str(21 * (n // 7) + sum(range(n % 7))) + "\n"
+        if result["rollback"] != ["python3", source.name, str(n)]:
+            raise ValueError("the original command changed")
+        for cmd in (result["rollback"], result.get("launch")):
+            if cmd and subprocess.check_output(cmd, cwd=root, env=env, timeout=60) != expected.encode():
+                raise ValueError("wrong result through the application")
+        if result.get("launcher"):
+            extra = subprocess.run([*result["launch"], "extra"], cwd=root, env=env, capture_output=True, timeout=60)
+            if extra.returncode != 125 or extra.stdout:
+                raise ValueError("launcher accepted an unmeasured argv")
+        pairs = [[r[side][k] for side in ("original", "candidate") for k in ("wall_ns", "max_rss_bytes")]
+                 for r in bucket["raw"]]
+        rows.append(dict(n=n, output=expected.strip(), status=result["status"], pairs=pairs,
+                         speedup=result["speedup"], interval=result["interval"]))
+    if source.read_bytes() != original.read_bytes():
+        raise ValueError("the driver was modified")
+    source.write_text(source.read_text() + "\n# edit\n")
+    if run_json(root, env, "status")["status"] != "stale":
+        raise ValueError("upstream driver edit was not detected")
+    for item in trial["workloads"]:
+        if item["launcher"] and subprocess.run(item["launch"], cwd=root, env=env, capture_output=True,
+                                                timeout=60).returncode != 125:
+            raise ValueError("launcher accepted a stale source")
+    report = dict(system=platform.system(), machine=platform.machine(), python=platform.python_version(),
+                  compiler=trial["compiler"], sha256=hashlib.sha256(original.read_bytes()).hexdigest(),
+                  samples=trial["samples"], rows=rows)
+    print("BA_SUBTOTAL", json.dumps(report, sort_keys=True, separators=(",", ":")), flush=True)
+
+
+def python_arguments(root):
+    """An agent can carry exact argv cases from a static preview into a portable command."""
+    source = root / "accept.py"
+    source.write_text("""from sys import argv
+def accepts(text: str, limit: int) -> bool:
+    return len(text) <= limit
+
+if __name__ == "__main__":
+    label = argv[1]
+    n = int(argv[2])
+    print(accepts(label, n))
+""")
+    rows = [["", "-0"], ["🚆", "1"], ["e\u0301", "1"], ["λ\n", "+0002", "unused"],
+            ["a", "-2147483648"], ["x", "2147483647"]]
+    cases = root / "arguments.jsonl"
+    cases.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    env = dict(os.environ, BLOOD_DB=str(root / "store"))
+    opts = [source.name, "draft", "--app", "--target", "both", "--cases", cases.name]
+    preview = run_json(root, env, "translate", *opts, "--preview")
+    if preview["python_args"] != ["str", "i32"] or (root / "draft").exists():
+        raise ValueError("Python command preview changed its inputs or wrote a draft")
+    run_json(root, env, "translate", *opts)
+    if preview["code"] != {p.name: p.read_text() for p in (root / "draft/port").iterdir()}:
+        raise ValueError("Python command preview differs from the written package")
+    verified = run_json(root, env, "verify", "draft", "--target", "both", "--cases", cases.name)
+    if verified["targets"] != ["native", "wasm"] or verified["verified_samples"] != len(rows):
+        raise ValueError("incomplete Python command replay")
+    bundle = root / "draft" / verified["directory"]
+    for command in ([bundle / "app"], ["node", "--disable-warning=ExperimentalWarning", bundle / "wasi.mjs"]):
+        for args, expected in ((["é🚆", "2"], b"True\n"), (["e\u0301", "1"], b"False\n")):
+            result = subprocess.run([*command, *args], env=env, capture_output=True, timeout=120, check=True)
+            if result.stdout != expected or result.stderr:
+                raise ValueError("wrong Python Boolean output or Unicode length")
+        for args in (["missing"], ["x", "not-a-number"]):
+            invalid = subprocess.run([*command, *args], env=env, capture_output=True, timeout=120)
+            if not invalid.returncode or invalid.stdout:
+                raise ValueError("invalid required argument silently defaulted")
+    print("PASS Python argv through native and WebAssembly, including Unicode and required slots", flush=True)
+
+
 def js_command(root):
     """Exercise CLI arguments, missing defaults and a changed imported helper."""
     source = root / "ticket.mjs"
@@ -323,6 +413,8 @@ if __name__ == "__main__":
     for trial, *args in [
         (workload,),
         (js_command,),
+        (python_arguments,),
+        (accelerate_python,),
         (text_command,),
         (repair,),
         (multiple,),

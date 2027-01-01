@@ -7,6 +7,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 ## Start
 
 - [Accelerate a command](docs/accelerate.md) — `go --accelerate` tests trusted Python and Node workloads. Switch only on a measured win. [Try multiple input sizes](docs/accelerate.md#try-several-input-sizes).
+- [Python CLI to Blood](docs/translation.md#pass-command-line-arguments) — Preserve positional arguments and export a native command or WebAssembly build.
 - [Rust to Blood](docs/rust.md) — Concrete types, mutable methods, bounded iterators and local Cargo path dependencies.
 - [Persistent translator](docs/agents.md#persistent-translator) — Send inline source over JSON Lines to `blood-anything serve`.
 - [Proof and replay](docs/agents.md#find-one-wrong-answer-in-4294967296) — Check bounded Python and Blood integer returns, save an exact counterexample and replay it against compiled code.
