@@ -136,10 +136,20 @@ Use explicit, relative named imports in the entry directory or its children.
 Keep modules free of side effects. You can declare synchronous `const` arrow
 helpers before reading arguments, including typed arrows in an imported
 TypeScript module. Use previously declared bindings in these helpers.
-Read positional arguments in order with an
-empty string or zero default. You can also use
-`const [user = "", code = ""] = process.argv.slice(2)`. Number arguments
-accept signed decimal integers in the i32 range. Print one integer or boolean
+Read positional arguments in order with an empty string or zero default.
+For example, these bindings work with `??` or `||`.
+
+```js
+const args = process.argv.slice(2)
+const label = args[0] || ""
+const units = Number(args[1] ?? 0)
+console.log(label.length + units)
+```
+
+You can also destructure `const [user = "", code = ""] = process.argv.slice(2)`
+or skip the executable and script with `const [, , user = ""] = process.argv`.
+Numeric slots accept signed decimal integers in the i32 range. Negative
+zero is rejected because Node can print its sign. Print one integer or boolean
 with `console.log` or `process.stdout.write(String(value) + "\n")`.
 
 Each JSONL test is a complete argument array. The native command accepts those
@@ -452,7 +462,7 @@ finite numbers with magnitude at most 2⁵³ − 1 and byte values from 0 to 255
 | Python | `int` and untyped parameters default to `i32`, plus `float`, `bool`, `bytes`, `str` | Decorators, default arguments, list comprehensions |
 | JavaScript | Named exports, booleans, numbers, strings and byte loops | Async functions, dynamic property calls |
 | TypeScript | `number` defaults to `i32`, plus `boolean`, `string`, `string[]` filters, `Uint8Array` | Union parameters, generic functions |
-| Go | `int` uses `i64`, `string`, `[]byte`, byte range loops | Maps, multiple return values |
+| Go | `int` uses `i64`, byte slices, UTF-8 string offsets, simultaneous scalar assignments | Maps, multiple return values, rune bindings |
 | Rust | [Structs, enums, methods](rust.md), fixed-width numbers, `&str`, `&[u8]`, wrapping operations, local dependencies | Arbitrary generic exports, mutable slices, build scripts |
 | Bash | [Declared integer functions](languages.md#bash-to-blood), local assignments, comparisons, ternaries | Pipelines, dynamic calls, file I/O |
 | C | Counted loops over a `const uint8_t *` followed by its `size_t` length | Mutable pointers, conditional compilation inside a body |
@@ -492,6 +502,25 @@ The loops stop at the first decisive value. Empty input returns false for
 `any` and `some`, true for `all` and `every`. Use explicit comparisons in
 JavaScript predicates. To replay these examples with the Python, JavaScript
 and TypeScript callers, run `python3 scripts/check_migration.py predicates`.
+
+### Preserve the index while filtering
+
+In Python, an index assigned by `enumerate` belongs to the original sequence.
+For example, skipping the byte 255 must leave the next byte's weight intact.
+
+```python
+def weighted(data: bytes, cutoff: int):
+    return sum((i + 1) * b for i, b in enumerate(data) if b >= cutoff if b != 255)
+```
+
+With `bytes([3, 255, 5])` and cutoff 2 the result is 18. Use a single
+zero-based `enumerate` over a named bytes or string parameter. Integer sums
+can refer to unchanged i32 parameters. Keep intermediates in range.
+
+Go's `for i := range s` advances by **UTF-8 byte offsets**. For `"aλ🙂b"`,
+the indices are 0, 1, 3 and 7. The bridge requires valid UTF-8. Use an
+index-only loop, `for i, _ := range s` or `for range s`. To try both languages
+in one draft, run `python3 scripts/check_migration.py sequences`.
 
 The byte input examples show Python `sum` with a filtered integer generator,
 JavaScript and TypeScript `Uint8Array.reduce`, Rust `map`, `filter`, `count`

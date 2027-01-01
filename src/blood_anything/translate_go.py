@@ -266,14 +266,15 @@ class _Go(Cursor):
         while self.accept(","):
             values.append(self.expr())
         self.end()
-        if len(names) != len(values) or len(names) > 2:
-            raise self.error("use one assignment or two simultaneous scalar assignments")
+        if len(names) != len(values):
+            raise self.error("expected one value per Go assignment target")
         if fresh:
             for name, value in zip(names, values):
                 self.declare(name, "byte" if _byte(value) else "")
         targets = [ast.Name(name, ast.Store()) for name in names]
         if len(names) == 1:
             return [_assign(targets[0], values[0], fresh)]
+        # The emitter saves every RHS in a temporary before updating any target.
         return [_assign(ast.Tuple(targets, ast.Store()), ast.Tuple(values, ast.Load()), fresh)]
 
     def writable(self, name):
@@ -329,10 +330,10 @@ class _Go(Cursor):
         if self.peek() or len(names) > 2:
             raise self.error("unsupported range clause")
         kind = self.locals.get(source.id) if isinstance(source, ast.Name) else None
-        if kind == "utf8":
-            raise self.error("range over a Go string visits runes, use a byte-indexed loop")
-        is_bytes = kind == "bytes"
-        if len(names) == 2 and not is_bytes:
+        if kind == "utf8" and len(names) == 2 and names[1] != "_":
+            raise self.error("string values are runes, use an index-only range or an explicit byte loop")
+        sequence = kind in ("bytes", "utf8")
+        if len(names) == 2 and not sequence:
             raise self.error("two range variables require a []byte input")
         if names and all(name == "_" for name in names):
             raise self.error("omit blank variables in a range without bindings")
@@ -341,14 +342,21 @@ class _Go(Cursor):
                 self.declare(name, "byte" if pos == 1 else "")
         index = names[0] if names else "_"
         value = names[1] if len(names) == 2 else "_"
-        if is_bytes and index == "_" and value != "_":
+        if kind == "bytes" and index == "_" and value != "_":
             return ast.For(ast.Name(value, ast.Store()), source, [], [])
-        limit = ast.Call(_builtin("len"), [source], []) if is_bytes else source
+        limit = ast.Call(_builtin("len"), [source], []) if sequence else source
         iterator = ast.Call(_builtin("range"), [limit], [])
         prefix = []
-        if value != "_":
+        if kind == "utf8" or value != "_":
             item = ast.Subscript(source, ast.Name(index, ast.Load()), ast.Load())
-            prefix.append(_assign(ast.Name(value, ast.Store()), item))
+            if kind == "utf8":
+                # The bridge requires valid UTF-8. Skip continuation bytes so the
+                # user sees the byte offset at the start of each Unicode scalar.
+                bits = ast.BinOp(item, ast.BitAnd(), ast.Constant(0xC0))
+                continuation = ast.Compare(bits, [ast.Eq()], [ast.Constant(0x80)])
+                prefix.append(ast.If(continuation, [ast.Continue()], []))
+            else:
+                prefix.append(_assign(ast.Name(value, ast.Store()), item))
         return ast.For(ast.Name(index, ast.Store()), iterator, prefix, [])
 
     def loop(self):
@@ -365,7 +373,7 @@ class _Go(Cursor):
             if clauses:
                 head.take(";")
                 if head.peek():
-                    if head.peek(1) == ":=":
+                    if any(t.text == ":=" for t in head.tokens[head.i:]):
                         raise head.error("a for update cannot declare variables")
                     self.step = head.statement()
                     if not all(isinstance(s, (ast.Assign, ast.AugAssign)) for s in self.step):

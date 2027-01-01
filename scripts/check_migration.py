@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from test_cargo_oracle import WORKSPACE
+from test_rust_model import BUILDER
 from test_rust_wire import SOURCE as RUST
 from test_rust_generics import EXAMPLE, FUNCTIONS
 from test_translate_bash import PROGRAM as BASH
@@ -206,6 +207,58 @@ pub fn update(old: State, visits: u64) -> State { State { visits, ..old } }
     check(report["kind"] == "module" and report["exports"] == 3 and report["verified_samples"] >= 36, report)
 
 
+def builders(root):
+    """Consuming builders change a copy. Only &mut self changes the observed argument."""
+    (root / "quote.rs").write_text(BUILDER)
+    names = ["Quote__adjust", "Quote__with_fee", "checkout", "changed"]
+    calls = [[dict(cents=cents, active=active), fee] for cents, active, fee in
+             ((0, False, 9), (12, True, -20), (2**63 - 1, False, 1), (-2**63, True, 2**63 - 1))]
+    rows = [dict(function=name, inputs=calls) for name in names]
+    (root / "cases.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    report = cli(root, "translate", "quote.rs", "draft", "--strict", "--verify",
+                 "--cases", "cases.jsonl", "--target", "both")
+    check(report["exports"] == 4 and report["verified_samples"] == 16, report)
+
+
+def sequences(root):
+    """Check position-sensitive sums with the Python and Go callers in one package."""
+    src = root / "src"
+    src.mkdir()
+    (src / "weights.py").write_text("""def weighted(data: bytes, cutoff: int):
+    return sum((i + 1) * b for i, b in enumerate(data) if b >= cutoff if b != 255)
+
+def digits(text: str):
+    return sum('0' <= c <= '9' for c in text)
+
+def quota(n, k):
+    return sum(i * k for i in range(n) if i % 7 < k)
+""")
+    (src / "metrics.go").write_text("""package metrics
+func Window(n int) int {
+    a, b, c := 0, 1, 1
+    for i := 0; i < n; i++ { a, b, c = b, c, a+b+c }
+    return a
+}
+func Offsets(s string) int { total := 0; for i := range s { total += i }; return total }
+func Count(s string) int { n := 0; for range s { n++ }; return n }
+func SumOdd(s string) int {
+    n := 0
+    for i, _ := range s { if i % 2 == 0 { continue }; n += i }
+    return n
+}
+""")
+    texts = [[s] for s in ("", "ab", "λ2", "🙂a", "aλ🙂b", "e\u0301x", "\0α\u0301🙂", "05٣９")]
+    batches = dict(weighted=[[[], -3], [[0, 128, 254, 255, 3], 2], [list(range(256)), 22]],
+                   quota=[[-2, 1], [0, 0], [21, 3], [240, 7]],
+                   Window=[[n] for n in (-1, 0, 1, 3, 6, 10)])
+    batches.update(dict.fromkeys(("digits", "Offsets", "Count", "SumOdd"), texts))
+    (root / "cases.jsonl").write_text("".join(json.dumps(dict(function=k, inputs=v)) + "\n"
+                                              for k, v in batches.items()))
+    report = cli(root, "translate", "src", "draft", "--strict", "--verify",
+                 "--cases", "cases.jsonl", "--target", "both")
+    check(report["exports"] == len(batches) and report["verified_samples"] == sum(map(len, batches.values())), report)
+
+
 def generics(root):
     (root / "generic.rs").write_text(EXAMPLE)
     flags = [v for name in FUNCTIONS for v in ("-f", name)]
@@ -306,7 +359,7 @@ if __name__ == "__main__":
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
     for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices,
-                 local_bindings, edited_helpers, guarded_return):
+                 local_bindings, edited_helpers, guarded_return, builders, sequences):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

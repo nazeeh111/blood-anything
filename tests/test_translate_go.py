@@ -56,8 +56,25 @@ func First(s string) int { if len(s)==0 { return 0 }; return int(s[0]+1) }""")
         self.assertEqual(ast.unparse(loop.body[0]), "n += i64(s[i])")
         self.assertEqual(ast.unparse(fns["First"].body[-1]), "return i64(s[0] + 1 & 255)")
 
+    def test_string_range_uses_utf8_byte_offsets_and_skips_continuations(self):
+        for header in ("i := range s", "i, _ := range s", "range s"):
+            with self.subTest(header=header):
+                index = "_" if header == "range s" else "i"
+                action = "n++" if index == "_" else "n += i"
+                code = f"func F(s string) int {{ n := 0; for {header} {{ {action} }}; return n }}"
+                fn = functions(code)["F"]
+                self.assertFalse(fn.reason, fn.reason)
+                loop = fn.body[1]
+                self.assertEqual(ast.unparse(loop.iter), "range(len(s))")
+                self.assertEqual(ast.unparse(loop.body[0].test), f"s[{index}] & 192 == 128")
+                self.assertIsInstance(loop.body[0].body[0], ast.Continue)
+                body = render(code)["F"]
+                self.assertIn("& 192i64", body)
+                self.assertIn("== 128i64", body)
+                self.assertLess(body.index("continue"), body.index("v_n = "))
+
     def test_string_refusals_preserve_rune_and_binding_semantics(self):
-        for header in ("range s", "i := range s", "i, r := range s"):
+        for header in ("_, r := range s", "i, r := range s"):
             with self.subTest(header=header):
                 fn = functions(f"func N(s string) int {{ for {header} {{ }}; return 0 }}")["N"]
                 self.assertIn("runes", fn.reason)
@@ -146,6 +163,30 @@ func Div(x, y int64) int64 { return x/y }"""
         self.assertIsInstance(result.value.right.op, ast.LShift)
         self.assertIsInstance(fns["Div"].body[0].value.op, ast.Div)
         self.assertEqual(set(render(code)), set(fns))
+
+    def test_three_way_simultaneous_assignments_read_old_values(self):
+        code = """func Window(n int) int {
+    a, b, c := 0, 1, 1
+    for i := 0; i < n; i++ { a, b, c = b, c, a+b+c }
+    return a
+}"""
+        fn = functions(code)["Window"]
+        self.assertFalse(fn.reason, fn.reason)
+        first, _, loop, _ = fn.body
+        self.assertTrue(first.declare)
+        self.assertFalse(loop.body[0].declare)
+        self.assertEqual(ast.unparse(loop.body[0].value), "(b, c, a + b + c)")
+        body = render(code)["Window"]
+        start = body.index("while ")
+        self.assertLess(body.index("let next_c", start), body.index("v_a = ", start))
+        self.assertIn("v_b = next_b", body[start:])
+        self.assertIn("v_c = next_c", body[start:])
+        for bad in ("a, b, c = b, c", "a, b, c = 1, 2, 3, 4", "a, b, c := 1, 2, 3",
+                    "a, d, c = 1, 2, 3", "a, _, c = 1, 2, 3"):
+            with self.subTest(bad=bad):
+                self.assertTrue(functions(code.replace("a, b, c = b, c, a+b+c", bad))["Window"].reason)
+        bad_step = code.replace("i++", "x, y, z := 1, 2, 3")
+        self.assertIn("cannot declare", functions(bad_step)["Window"].reason)
 
     def test_named_result_and_contextual_constants(self):
         code = """func Count(n uint32) (count int) {

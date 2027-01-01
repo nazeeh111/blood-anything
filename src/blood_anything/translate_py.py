@@ -83,7 +83,8 @@ class _Reductions(ast.NodeTransformer):
         referenced = [n for n in ast.walk(fn) if isinstance(n, ast.Name)]
         self.taken = set(self.params) | {n.id for n in referenced}
         self.builtins = _REDUCTIONS - names.keys()
-        self.shadowed = set(self.params) | {n.id for n in referenced if isinstance(n.ctx, ast.Store)}
+        self.assigned = {n.id for n in referenced if isinstance(n.ctx, ast.Store)}
+        self.shadowed = set(self.params) | self.assigned
 
     def fresh(self, stem):
         name, n = stem, 1
@@ -105,36 +106,59 @@ class _Reductions(ast.NodeTransformer):
         source = call.args[0]
         item = self.fresh(f"{name}_item")
         total = self.fresh("subtotal" if name == "sum" else f"{name}_result")
+        target = ast.Name(item, ast.Store())
         value, filters = ast.Name(item, ast.Load()), []
+        sequence = source
         text = False
         if isinstance(source, ast.GeneratorExp):
             require(len(source.generators) == 1, prefix + f"{name} expects one generator loop")
             loop = source.generators[0]
-            require(not loop.is_async and isinstance(loop.target, ast.Name),
-                    prefix + f"{name} needs a synchronous loop with one variable")
+            require(not loop.is_async, prefix + f"{name} needs a synchronous loop")
             value, filters, source = source.elt, loop.ifs, loop.iter
-            text = name != "sum" and isinstance(source, ast.Name) and self.params.get(source.id) == "str"
+            match loop.target, source:
+                case ast.Name(variable), _:
+                    bindings = {variable: item}
+                    sequence = source
+                case (ast.Tuple([ast.Name(i), ast.Name(variable)]),
+                      ast.Call(ast.Name("enumerate"), [ast.Name() as sequence], [])):
+                    require(i != variable, prefix + "enumerate needs distinct index and item variables")
+                    require(self.params.get(sequence.id) in {"bytes", "str"},
+                            prefix + "enumerate needs a bytes or str parameter")
+                    index = self.fresh(f"{name}_index")
+                    bindings = {i: index, variable: item}
+                    target = ast.Tuple([ast.Name(index, ast.Store()), target], ast.Store())
+                case _:
+                    raise Problem(prefix + f"{name} needs one variable or an index and item from enumerate(sequence)")
+            text = isinstance(sequence, ast.Name) and self.params.get(sequence.id) == "str"
             # A comprehension has its own scope. Keep its binding out of the
             # enclosing function, including inside the iterable expression.
             for expr in [value, *filters]:
-                if text:
-                    require(isinstance(expr, ast.Compare), prefix + f"{name} needs a character comparison")
+                if text and not isinstance(expr, ast.Compare):
+                    # A sum can count matches or add positions. Characters
+                    # themselves are neither integers nor truth predicates.
+                    require(name == "sum" and expr is value and not any(
+                        isinstance(n, ast.Name) and n.id == variable for n in ast.walk(expr)),
+                        prefix + f"{name} needs a character comparison")
                 for part in ast.walk(expr):
                     require(not isinstance(part, (ast.Call, ast.NamedExpr, ast.Await)),
                             prefix + f"calls and side effects in {name} generators need a manual port")
                     if isinstance(part, ast.Div) or (isinstance(part, ast.Constant) and
-                            type(part.value) not in (int, bool) and not (text and type(part.value) is str)):
+                            type(part.value) not in (int, bool) and not (
+                                text and isinstance(expr, ast.Compare) and type(part.value) is str)):
                         raise Problem(prefix + f"{name} requires integer terms")
                     if isinstance(part, ast.Name):
-                        if part.id == loop.target.id and isinstance(part.ctx, ast.Load):
-                            part.id = item
+                        if part.id in bindings and isinstance(part.ctx, ast.Load):
+                            part.id = bindings[part.id]
                         else:
-                            require(name != "sum" and self.params.get(part.id) in {"i32", "bool"}
-                                    and isinstance(part.ctx, ast.Load),
+                            kind = self.params.get(part.id)
+                            safe = (kind == "i32" and part.id not in self.assigned
+                                    if name == "sum" else kind in {"i32", "bool"})
+                            require(safe and isinstance(part.ctx, ast.Load),
                                     prefix + f"{name} generator cannot capture {part.id!r}")
-        is_bytes = isinstance(source, ast.Name) and self.params.get(source.id) == "bytes"
+        is_bytes = isinstance(sequence, ast.Name) and self.params.get(sequence.id) == "bytes"
         is_range = isinstance(source, ast.Call) and isinstance(source.func, ast.Name) and source.func.id == "range"
-        require(is_bytes or is_range or text, prefix + f"{name} expects a bytes parameter or range")
+        require(is_bytes or is_range or text,
+                prefix + f"{name} expects a bytes parameter or range, or a supported generator")
         if name == "sum":
             # Python counts true predicates as one. Blood requires explicit integers.
             match value:
@@ -151,7 +175,7 @@ class _Reductions(ast.NodeTransformer):
         init = ast.Assign([ast.Name(total, ast.Store())], ast.Constant(initial))
         for condition in reversed(filters):
             body = ast.If(condition, [body], [])
-        loop = ast.For(ast.Name(item, ast.Store()), source, [body], [])
+        loop = ast.For(target, source, [body], [])
         stmt.value = ast.Name(total, ast.Load())
         return [ast.fix_missing_locations(ast.copy_location(n, stmt)) for n in (init, loop, stmt)]
 

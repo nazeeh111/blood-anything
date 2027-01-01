@@ -470,13 +470,83 @@ def repeated(n):
                 for arg in cases:
                     self.assertEqual(ir[fn.name](arg), original[fn.name](arg))
 
+    def test_indexed_and_parameterized_reductions_preserve_python_scope(self):
+        source = """
+def weighted(data: bytes, cutoff: int):
+    return sum((i + 1) * b for i, b in enumerate(data) if b >= cutoff if b != 255)
+def scoped(data: bytes, k):
+    sum_index, sum_item = 4, 5
+    subtotal = sum(k + data for k, data in enumerate(data))
+    return k + subtotal + sum_item - sum_index
+def above(data: bytes, k):
+    return any(b > k for i, b in enumerate(data) if i % 2 == 0)
+def first(data: bytes, k):
+    return all(b > k and 10 // (1 - i) for i, b in enumerate(data) if i != 1)
+def shifted(data: bytes, k):
+    return sum(k + b for b in data)
+def enabled(data: bytes, k):
+    return sum(b for b in data if k)
+def quota(n, k):
+    return sum(i * k for i in range(n) if i % 7 < k)
+def digits(text: str, k):
+    return sum('0' <= c <= '9' for c in text)
+def drops(text: str, k):
+    return sum(1 for i, c in enumerate(text) if i >= k if c == '💧')
+def positions(text: str, k):
+    return sum(i + k for i, c in enumerate(text) if c == '💧')
+def padded(text: str, k):
+    return all(c == '💧' for i, c in enumerate(text) if i >= k)
+"""
+        original = {}
+        exec(source, original)
+        functions = parse(source, "indexed.py")
+        ir = normalized(functions)
+        arguments = {"bytes": (b"", b"\0", b"\xff", b"a\0z", bytes(range(256))),
+                     "str": ("", "012345", "💧", "💧\0💧", "e\u0301💧", "💧7０9", "漢💧\U0010ffff"),
+                     "i32": range(-5, 27)}
+        for fn in functions:
+            with self.subTest(function=fn.name):
+                code = emit(fn, {fn.name: fn}, {fn.name: "ba_" + fn.name}, "python")
+                self.assertIn("for ", code)
+                self.assertNotIn("enumerate(", code)
+                if fn.name in {"above", "first", "padded"}:
+                    self.assertIn("break", code)
+                for arg in arguments[fn.params[0][1]]:
+                    for k in (-2, 0, 1, 3, 31, 254):
+                        self.assertEqual(ir[fn.name](arg, k), original[fn.name](arg, k))
+
+    def test_indexed_reductions_need_distinct_bindings_and_scalar_captures(self):
+        for body, reason in (
+                ("return sum(i + x for i, x in enumerate(data, 1))", "enumerate"),
+                ("return sum(i + x for i, x in enumerate(data, start=1))", "enumerate"),
+                ("return sum(i + x for i, x in enumerate(data[:]))", "enumerate"),
+                ("return sum(i + x for i, x in enumerate(range(k)))", "enumerate"),
+                ("return sum(i + x for i, x in enumerate(k))", "bytes or str"),
+                ("return sum(i + x for i, *x in enumerate(data))", "enumerate"),
+                ("return sum(i for i, i in enumerate(data))", "distinct"),
+                ("return sum(c for i, c in enumerate(text))", "character comparison"),
+                ("return sum(c for c in text)", "character comparison"),
+                ("return sum('x' for c in text)", "integer"),
+                ("return sum(i * rate for i in range(k))", "capture"),
+                ("k = 2; return sum(k * b for b in data)", "capture"),
+                ("return sum(i + b for i, b in enumerate(data) if f(i))", "side effects"),
+                ("enumerate = 1; return any(i < b for i, b in enumerate(data))", "shadowed"),
+        ):
+            with self.subTest(body=body):
+                [fn] = parse("def f(data: bytes, text: str, rate: float, k): " + body, "indexed.py")
+                self.assertIn(reason, fn.reason)
+                self.assertFalse(fn.body)
+        [fn] = parse("enumerate = 1\ndef f(data: bytes): return sum(i+b for i,b in enumerate(data))",
+                     "shadow.py")
+        self.assertIn("shadowed", fn.reason)
+
     def test_sum_refusals_and_helper_named_sum(self):
         for body, reason in [
             ("return sum(data, 3)", "start"),
             ("return sum(data, start=4)", "start"),
             ("return sum(b for b in data for c in data)", "one generator"),
-            ("return sum(k + b for b in data)", "capture"),
-            ("return sum(b for b in data if k)", "capture"),
+            ("return sum(external + b for b in data)", "capture"),
+            ("return sum(b for b in data if external)", "capture"),
             ("return sum(b for b in data if effect())", "side effects"),
             ("return sum((k := b) for b in data)", "side effects"),
             ("return sum(b / 3 for b in data)", "integer"),
