@@ -33,6 +33,7 @@ blood-anything go --accelerate -- python3 workload.py 4000000
 The expected answer is `11999994`. This whole command fits in Blood. The
 candidate reads `4000000` directly from the command line and starts without
 Python. The original script stays in place. `--agent` reports `kind: app`.
+[Compare both input sizes on Linux and macOS](benchmarks.md#can-a-python-cli-run-without-python).
 Use [`translate --app`](translation.md#pass-command-line-arguments) to export
 a standalone native executable and the same implementation as WebAssembly.
 

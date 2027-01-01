@@ -42,6 +42,54 @@ cleared the threshold for the medium Linux workload. That revision had fewer
 launcher checks. The machines, runtime and compiler changed as well. Re-run
 the trial on your own inputs before making a switch.
 
+## Can a Python CLI run without Python?
+
+Yes, for this [subtotal command](../examples/subtotal/workload.py). The translator
+read its arguments and loop and generated a complete native program. For four
+million iterations both machines offered a launcher. For ten, the Mac kept
+Python. The application stayed unchanged throughout the trial.
+
+| Host | Iterations | Python | Guarded Blood | Paired speedup | Decision |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Linux x64 | 4,000,000 | 230.09 ms | 12.46 ms | 18.56× [17.83, 19.26] | Offer launcher |
+| Linux x64 | 10 | 13.36 ms | 7.93 ms | 1.69× [1.57, 1.73] | Offer launcher |
+| macOS arm64 | 4,000,000 | 147.31 ms | 38.19 ms | 3.95× [3.07, 4.63] | Offer launcher |
+| macOS arm64 | 10 | 27.16 ms | 40.53 ms | 0.61× [0.55, 0.81] | Keep Python |
+
+[All 44 pairs](../evidence/subtotal.json) ·
+[Linux x64](https://github.com/nazeeh111/blood-anything/actions/runs/53094053621/job/164411943758) ·
+[Apple Silicon](https://github.com/nazeeh111/blood-anything/actions/runs/53094053568/job/164411943575) ·
+[Measured revision](https://github.com/nazeeh111/blood-anything/tree/2bb30d13928b12d72d013a463d0fb8c532d53679)
+
+This synthetic example measures startup and a simple loop. Each process
+starts fresh. The candidate includes the launcher checks. Compilation,
+profiling and test generation happen once, outside the timed pairs.
+Python versions were 3.14.10 on Linux and 3.14.11 on macOS. Both jobs used
+Blood 0.0.30. Columns show median wall times. Brackets give the 95% sign
+interval for the median of 11 paired ratios. Results apply to these runners
+and workloads.
+
+To repeat it from a checkout with Blood and Clang installed, use a new
+working directory and the original Python file.
+
+```sh
+repo="$PWD"
+work=$(mktemp -d)
+cp examples/subtotal/workload.py "$work/"
+cd "$work"
+printf '%s\n' '{"label":"small","args":["10"]}' > sizes.jsonl
+"$repo/bin/blood-anything" go --accelerate --workloads sizes.jsonl -- python3 workload.py 4000000
+"$repo/bin/blood-anything" status --agent
+```
+
+The [hosted test](../scripts/check_programs.py) checks both answers against
+a closed-form sum, checks the original command, exercises every offered
+launcher and confirms that changed arguments or edited source disable it.
+Look for `BA_SUBTOTAL` in the logs. Each row lists the original and
+candidate wall time and peak memory in the order specified in the JSON file.
+Use `python3 scripts/audit_trials.py` from the checkout to verify the
+published measurements offline.
+
 ## How fast is translation for a coding agent?
 
 [`blood-anything serve`](agents.md#persistent-translator) accepts a stream of
@@ -186,7 +234,7 @@ different inputs. None of these probes establishes universal equivalence.
 
 ## Reproduce and audit
 
-GitHub-hosted jobs ran on Ubuntu 24.04 x64 and macOS 26 arm64 with Python
+The original two-host trials ran on Ubuntu 24.04 x64 and macOS 26 arm64 with Python
 3.14.10 and 3.14.11, respectively. The project maintains the benchmarks.
 Each host ran both sides with Blood 0.0.28. The peer's manifest declares
 0.0.26. The benchmark overrides toolchain selection for a matched run.

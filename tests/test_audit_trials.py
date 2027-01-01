@@ -33,6 +33,22 @@ class Trials(unittest.TestCase):
             with self.assertRaises(Problem):
                 audit_trials.linked(data)
 
+    def test_guarded_command_table_and_full_input_inventory(self):
+        root = audit_trials.ROOT
+        record = audit_trials.load(root / "evidence/subtotal.json")
+        results = (root / "docs/benchmarks.md").read_text()
+        self.assertIn(audit_trials.subtotal(record), results)
+        for host in record["hosts"]:
+            self.assertIn(host["revision"], results)
+            self.assertIn(f"actions/runs/{host['run']}/job/{host['job']}", results)
+        for alter in (lambda r: r.update(output="3"), lambda r: r["pairs"].pop(),
+                      lambda r: r["pairs"][0].__setitem__(3, 0), lambda r: r.update(interval=[2, 3]),
+                      lambda r: r.update(status="prepared"), lambda r: r.update(n=1000)):
+            changed = deepcopy(record)
+            alter(changed["hosts"][1]["data"]["rows"][1])
+            with self.assertRaises(Problem):
+                audit_trials.subtotal(changed)
+
     def test_replay_rejects_distinct_but_incorrect_output(self):
         data = audit_trials.engine.linked_rust(1)
         self.assertNotIn("[", audit_trials.linked(data, replay=True))

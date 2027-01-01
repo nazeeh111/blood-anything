@@ -17,10 +17,12 @@
 **Blood Anything** is an open-source [Blood](https://github.com/anomalyco/blood) transpiler and migration CLI for Python, JavaScript, TypeScript, Rust, Go, C, C++, Ruby and Bash. Generate editable Blood and check native and WebAssembly builds against the original. Works locally with or without a coding agent.
 
 ```sh
-blood-anything go --accelerate -- python3 workload.py
+blood-anything go --accelerate -- python3 workload.py 4000000
 ```
 
-One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including startup and any bridge. For a supported [Python CLI](docs/translation.md#pass-command-line-arguments), it can turn the whole script into a standalone executable. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
+One command [profiles a trusted workload](docs/accelerate.md), translates a supported hot path and times the **whole application**, including startup and any bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
+
+[Try the command above](docs/benchmarks.md#can-a-python-cli-run-without-python). Blood Anything turned this small Python script into a standalone executable. At four million iterations it ran **18.56× faster on Linux** and **3.95× faster on macOS**. At ten iterations the Mac kept Python.
 
 **Where does Blood pay off?** We translated [one Python edit-distance function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) and measured three workloads. Only the largest cleared the 10% margin on both hosts.
 

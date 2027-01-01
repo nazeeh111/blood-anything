@@ -87,6 +87,14 @@ if __name__ == "__main__":
     readme = (ROOT/"README.md").read_text()
     trials = json.loads((ROOT / "evidence/trials.json").read_bytes(), object_pairs_hook=unique)
     results_page = (ROOT / "docs/benchmarks.md").read_text()
+    standalone = json.loads((ROOT / "evidence/subtotal.json").read_bytes(), object_pairs_hook=unique)
+    for host in standalone["hosts"]:
+        trial = host["data"]
+        system = "Linux" if trial["system"] == "Linux" else "macOS"
+        large, small = trial["rows"]
+        check(large["status"] == "prepared" and f"{large['speedup']:.2f}× faster on {system}" in readme
+              and (system != "macOS" or small["status"] == "kept" and "the Mac kept Python" in readme),
+              "standalone command claim changed")
     systems = {h["application"]["system"]: h["application"] for h in trials["hosts"]}
     for label, row in systems["Linux"]["outputs"].items():
         cells = []

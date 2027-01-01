@@ -206,6 +206,42 @@ def rust_module(data, *, local=False):
             "Rust replay summary changed")
 
 
+def subtotal(record):
+    """Recompute both decisions from the measured application launches."""
+    require(record["columns"] == ["original_wall_ns", "original_max_rss_bytes",
+            "candidate_wall_ns", "candidate_max_rss_bytes"], "changed subtotal measurements")
+    hosts = record["hosts"]
+    require([(v["data"]["system"], v["data"]["machine"]) for v in hosts]
+            == [("Linux", "x86_64"), ("Darwin", "arm64")]
+            and len({v["revision"] for v in hosts}) == 1, "expected two hosts at one revision")
+    compilers = load(ROOT / "evidence/compilers-0.0.30.json")
+    source = digest((ROOT / "examples/subtotal/workload.py").read_bytes())
+    table = ["| Host | Iterations | Python | Guarded Blood | Paired speedup | Decision |",
+             "| --- | ---: | ---: | ---: | ---: | --- |"]
+    for host, builds, name in zip(hosts, [compilers["hosted"]["linux"], compilers],
+                                  ["Linux x64", "macOS arm64"], strict=True):
+        data = host["data"]
+        require(data["sha256"] == source and data["compiler"] == builds["runs"][1]["compiler"]
+                and data["samples"] == 32 and [r["n"] for r in data["rows"]] == [4000000, 10],
+                "changed subtotal source, compiler or workloads")
+        for row in data["rows"]:
+            n = row["n"]
+            require(row["output"] == str(n // 7 * 21 + sum(range(n % 7))), "wrong subtotal result")
+            pairs = row["pairs"]
+            require(len(pairs) == 11 and all(len(p) == 4 and all(type(v) is int and v > 0 for v in p)
+                                             for p in pairs), "invalid subtotal pairs")
+            ratios = [p[0]/p[2] for p in pairs]
+            low, high = interval(ratios)
+            passed = low > 1.1
+            require(row["speedup"] == median(ratios) and row["interval"] == [low, high]
+                    and row["status"] == ("prepared" if passed else "kept"), "wrong subtotal decision")
+            times = [median(p[i] for p in pairs) / 1e6 for i in (0, 2)]
+            table.append(f"| {name} | {n:,} | {times[0]:.2f} ms | {times[1]:.2f} ms | "
+                         f"{median(ratios):.2f}× [{low:.2f}, {high:.2f}] | "
+                         f"{'Offer launcher' if passed else 'Keep Python'} |")
+    return "\n".join(table)
+
+
 def application(data, *, local=False):
     require(data["source_sha256"] == SOURCE_SHA256 and data["driver_sha256"] == digest(DRIVER.encode())
             and data["stale_check"] is True and data["rollback"] is True, "workload identity changed")
@@ -281,6 +317,10 @@ def main():
         print("Verified raw translation times, Rust observations and application decisions on both hosts")
         if not args.file:
             print(published_edits())
+            record = load(ROOT / "evidence/subtotal.json")
+            require(key(record) == "6f14cc5e76d3035459632770af6c0b6aab32baac3577b35a6b6812b097537c78",
+                    "published subtotal record changed")
+            print(subtotal(record))
 
 
 if __name__ == "__main__":
