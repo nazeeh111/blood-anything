@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem
 from blood_anything.translate_js import parse
-from blood_anything.translate_js_app import parse_command, sample_args, validate_helper
+from blood_anything.translate_js_app import check_args, parse_command, sample_args, validate_helper
 from blood_anything.translate_links import resolve
 
 HEADER = """import { large as enough, points } from './rules.mjs'
@@ -23,6 +23,11 @@ process.stdout.write(String(increase(base) + points(enough(label), key)) + "\n")
 """
 RULES = """export function large(label) { return label.length >= 4 }
 export function points(ok, key) { return ok && key === 'go' ? 10 : 0 }
+"""
+SHOP = """const args = process.argv.slice(2)
+const label = args[0] || ''
+const units = Number(args[1] ?? 0)
+console.log(label.length + units)
 """
 
 
@@ -94,6 +99,48 @@ console.log(price(count, promo))
                          [("cap", 2), ("price", 4), (cmd.name, 10)])
         self.assertEqual((report["kind"], report["emitted"], report["partial"]), ("app", 3, False))
         self.assertIn("port_cap(", files["port.blood"])
+
+    def test_sliced_argv_and_full_destructuring_share_the_same_entry(self):
+        from blood_anything.translate import lower_snippet
+        typed = """const argv: string[] = process.argv.slice(2);
+const [label = ""] = argv;
+const units: number = Number(argv[1] || '0');
+console.log(label.length + units)"""
+        direct = """const [, , label = ''] = process.argv
+const units = Number(process.argv[3] || 0)
+console.log(label.length + units)"""
+        bodies = []
+        for path, source in (("shop.mjs", SHOP), ("shop.mts", typed), ("shop.js", direct)):
+            _, report, files = lower_snippet(path, source.encode(), app=True)
+            self.assertEqual(report["node_args"], ["utf16", "i32"])
+            line = source.count("\n", 0, source.index("console")) + 1
+            self.assertEqual(report["files"][0]["functions"][0]["line"], line)
+            bodies.append(files["port.blood"].partition("\n")[2])
+        self.assertEqual(len(set(bodies)), 1)
+
+    def test_argv_alias_is_a_read_only_sequence_of_ordered_slots(self):
+        for change in ("const x = args[1] ?? ''", "const x = args[0]", "const x = args.shift() ?? ''",
+                       "const x = args[0] || 'extra'", "const x = Number(args[0] || 5)",
+                       "const x = Number(args[0]) || 0", "const x = args[-1] || ''", "args.reverse()",
+                       "const [,,x = ''] = args", "const [x = ''] = args.slice(2)",
+                       "const args = args[0] || ''", "const more = process.argv.slice(2)"):
+            with self.subTest(binding=change), self.assertRaises(Problem):
+                parse_command("const args = process.argv.slice(2)\n" + change + "\nconsole.log(1)", "main.mjs")
+        for binding in ("args = process.argv.slice(1)", "args = process.argv.slice(2, 3)",
+                        "args = Number(process.argv.slice(2))", "args: string = process.argv.slice(2)",
+                        "args: string[] = process.argv[2] || ''", "[,x=''] = process.argv",
+                        "[,,,x=''] = process.argv", "[,,x=''] = process.argv.slice(2)",
+                        "[,,x] = process.argv", "[,,x='x'] = process.argv"):
+            with self.subTest(binding=binding), self.assertRaises(Problem):
+                parse_command(f"const {binding}; console.log(1)", "main.mts")
+        with self.assertRaises(Problem):
+            parse_command("const args = process.argv.slice(2); console.log(args.length)", "main.mjs")
+
+    def test_i32_argv_does_not_erase_negative_zero(self):
+        check_args(["i32"], [[], [""], ["0"], ["+00"], ["-002"]])
+        for value in ("-0", "-000"):
+            with self.assertRaisesRegex(Problem, "negative zero"):
+                check_args(["i32"], [[value]])
 
     def test_typed_arrows_and_aliased_exports_lower_as_one_command(self):
         from blood_anything.translate import lower
@@ -173,7 +220,12 @@ export const points = (ok, key) => ok && key === 'go' ? 10 : 0
 """
         self.compare_outputs(arrows, rules)
 
-    def compare_outputs(self, source, rules):
+    @unittest.skipUnless(shutil.which("node"), "Node unavailable")
+    def test_sliced_argv_against_node(self):
+        self.compare_outputs(SHOP, "", (([], 0), (["🙂", "-4"], -2), (["a", ""], 1),
+                                       (["ν", "+19", "ignored"], 20)))
+
+    def compare_outputs(self, source, rules, examples=None):
         cmd = parse_command(source, "main.mjs")
         with tempfile.TemporaryDirectory(prefix="ba-js-cli-") as tmp:
             root = Path(tmp)
@@ -185,8 +237,9 @@ const types = {json.dumps(cmd.params)}
 console.log({cmd.name}(...types.map((kind, i) =>
     kind === 'utf16' ? (args[i] ?? '') : Number(args[i] ?? 0))))
 """)
-            for argv, expected in (([], 2), (["abc", "go"], 2), (["🙂🙂", "go", "-4"], 8),
-                                   (["--long\n", " ", "9", "extra"], 11)):
+            for argv, expected in examples or (([], 2), (["abc", "go"], 2), (["🙂🙂", "go", "-4"], 8),
+                                               (["--long\n", " ", "9", "extra"], 11)):
+                check_args(cmd.params, [argv])
                 for file in ("main.mjs", "entry.mjs"):
                     with self.subTest(file=file, argv=argv):
                         run = subprocess.run(["node", file, *argv], cwd=root, capture_output=True, timeout=60, check=False)

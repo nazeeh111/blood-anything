@@ -163,15 +163,17 @@ def js_command(root):
     source = root / "ticket.mjs"
     source.write_text("""import { price } from './rules.mts'
 const total = (label, count) => price(label, count)
-const id = process.argv[2] ?? ''
-const n = Number(process.argv[3] ?? 0)
+const args = process.argv.slice(2)
+const id = args[0] || ''
+const n = Number(args[1] ?? 0)
 console.log(total(id, n))
 """)
     (root / "rules.mts").write_text("""export const price = (id: string, n: number): number => {
     return id.startsWith("X-") ? 0 : n + id.length
 }
 """)
-    rows = [[], ["X-", "22"], ["𝄞", "-7"], ["a\nb", "2"], ["a" * 4097, "3"]]
+    rows = [[], ["X-", "22"], ["𝄞", "-7"], ["a\nb", "2"], ["a" * 4097, "3"],
+            ["ν", "+19", "unused"], ["a", ""]]
     cases = root / "args.jsonl"
     cases.write_text("".join(json.dumps(values) + "\n" for values in rows))
     env = {**os.environ, "BLOOD_DB": str(root / "store")}

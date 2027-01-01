@@ -118,32 +118,67 @@ class _Command(Cursor):
                 self.group()
         return names
 
-    def arguments(self, names):
+    def destructure(self, names, alias):
+        # Node prepends the executable and script paths. An unsliced
+        # destructuring declaration must skip exactly those two slots.
+        full = self.accept(",")
+        if full:
+            self.take(",")
         args = {}
-        if self.peek() == "const" and self.peek(1) == "[":
-            self.expect("const [")
-            while True:
-                name = self.bind(names, self.identifier())
-                self.take("=")
-                if string_literal(self.take()).value != "":
-                    raise self.error("use an empty string as the argv default")
-                args[name] = "utf16"
-                if not self.accept(",") or self.peek() == "]":
-                    break
-            self.expect("] = process . argv . slice ( 2 )")
-            self.end()
+        while True:
+            name = self.bind(names, self.identifier())
+            self.take("=")
+            if string_literal(self.take()).value != "":
+                raise self.error("use an empty string as the argv default")
+            args[name] = "utf16"
+            if not self.accept(",") or self.peek() == "]":
+                break
+        self.expect("] =")
+        if full:
+            self.expect("process . argv")
+        elif alias:
+            self.take(alias)
+        else:
+            self.expect("process . argv . slice ( 2 )")
+        self.end()
+        return args
+
+    def arguments(self, names):
+        args, alias = {}, None
         while self.accept("const"):
+            if not args and self.accept("["):
+                args = self.destructure(names, alias)
+                continue
             name = self.bind(names, self.identifier())
             annotation = self.identifier() if self.language == "typescript" and self.accept(":") else None
+            if annotation == "string" and self.accept("["):
+                self.take("]")
+                annotation = "string[]"
             self.take("=")
             number = self.accept("Number")
-            if annotation and annotation != ("number" if number else "string"):
-                raise self.error("argument annotation does not match argv conversion")
             if number:
                 self.take("(")
-            self.expect("process . argv [")
-            self.take(str(2 + len(args)))
-            self.expect("] ??")
+            if alias and self.accept(alias):
+                index = len(args)
+            else:
+                self.expect("process . argv")
+                if not args and not alias and not number and self.accept("."):
+                    if annotation and annotation != "string[]":
+                        raise self.error("expected string[] for the argv slice")
+                    self.expect("slice ( 2 )")
+                    self.end()
+                    alias = name
+                    continue
+                index = 2 + len(args)
+            if annotation and annotation != ("number" if number else "string"):
+                raise self.error("argument annotation does not match argv conversion")
+            self.take("[")
+            self.take(str(index))
+            self.take("]")
+            # The only falsy argv string is empty. Both allowed defaults
+            # yield the same result for an empty or absent argument.
+            if not self.accept("||"):
+                self.take("??")
             if number:
                 if self.take() not in {"0", "'0'", '"0"'}:
                     raise self.error("use zero as the numeric argv default")
@@ -317,3 +352,5 @@ def check_args(params, rows):
             if kind == "i32" and value:
                 require(re.fullmatch(r"[+-]?[0-9]{1,10}", value) and -2**31 <= int(value) < 2**31,
                         f"row {index} expects signed decimal i32 arguments")
+                require(not re.fullmatch("-0+", value),
+                        f"row {index} contains negative zero, which an i32 cannot preserve")
