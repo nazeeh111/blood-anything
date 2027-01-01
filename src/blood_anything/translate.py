@@ -38,7 +38,7 @@ def _closure(roots, graph):
     return selected
 
 
-def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust_tokens=None):
+def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust_tokens=None, rust_items=None):
     """Read each source exactly once. The resolved graph never imports user code."""
     sources, records = {}, {}
     for path in paths:
@@ -95,6 +95,8 @@ def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust
         kwargs = {}
         if kind == "rust" and rust_tokens is not None:
             kwargs["tokens"] = rust_tokens
+        if kind == "rust" and rust_items is not None:
+            kwargs["items"] = rust_items
         if hints and kind in ("python", "ruby"):
             kwargs["hints"] = hints
         if hints and kind in _JS:
@@ -118,9 +120,10 @@ def _read_modules(paths, base, hints=None, node_entry=None, *, inline=None, rust
 
 
 def _lower_modules(paths, base, wanted, entry_file=None, hints=None, *, node=False, inline=None,
-                   track_bodies=True, primary=None, prepared=None):
+                   track_bodies=True, primary=None, prepared=None, rust_items=None):
     """Select a transitive set of real bodies. Never leave unresolved stubs."""
-    records, parsed, links = prepared or _read_modules(paths, base, hints, entry_file if node else None, inline=inline)
+    records, parsed, links = prepared or _read_modules(paths, base, hints, entry_file if node else None,
+                                                        inline=inline, rust_items=rust_items)
     return _emit_modules(records, parsed, links, wanted, entry_file, hints,
                          track_bodies=track_bodies, primary=primary)
 
@@ -289,10 +292,11 @@ def lower(source, out, *, functions=(), languages=None, app=False, paths=None, e
     return base, units, summary
 
 
-def lower_snippet(filename, data, *, functions=(), app=False, custom=None):
+def lower_snippet(filename, data, *, functions=(), app=False, custom=None, rust_items=None):
     """Render a single virtual source. No working directory or import resolution."""
     source = Path(filename)
-    units, summary, files = _render(source, [source], source.parent, functions, app, None, custom, inline=data)
+    units, summary, files = _render(source, [source], source.parent, functions, app, None, custom,
+                                    inline=data, rust_items=rust_items)
     if files:
         summary["sources"] = {name: digest(text.encode()) for name, text in files.items()}
     return units, summary, files
@@ -320,7 +324,7 @@ def _alternatives(parsed, wanted, missing):
     return [locations[name] for name in ordered[:5]]
 
 
-def _render(source, paths, base, functions, app, entry_file, custom, *, inline=None, primary=None):
+def _render(source, paths, base, functions, app, entry_file, custom, *, inline=None, primary=None, rust_items=None):
     """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
     node = python_argv = False
@@ -372,7 +376,8 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
     if wanted and not app and prepared is None:
         prepared = _read_modules(paths, base, hints, inline=inline)
     records, units = _lower_modules(paths, base, wanted, python_entry or entry_file, hints, node=node,
-                                    inline=inline, track_bodies=inline is None, primary=primary, prepared=prepared)
+                                    inline=inline, track_bodies=inline is None, primary=primary,
+                                    prepared=prepared, rust_items=rust_items)
     if hints and not app:
         names = Counter(fn["name"] for rec in records for fn in rec["functions"])
         require(all(names[name] == 1 for name in hints),

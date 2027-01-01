@@ -33,6 +33,26 @@ class UnsignedAbs(unittest.TestCase):
         bad, = parse("use other::Counter as i32; fn m() -> u32 { i32::MIN.unsigned_abs() }", "m.rs")
         self.assertIn("shadow", bad.reason)
 
+    def test_extern_crate_alias_cannot_resolve_as_integer_minimum(self):
+        # rustc resolves the crate's MIN here, so the magnitude is 7.
+        for alias in ("i32", "r#i32"):
+            bad, good = parse(f"""extern crate self as {alias};
+                pub const MIN: i64 = -7;
+                pub fn magnitude() -> u32 {{ i32::MIN.unsigned_abs() as u32 }}
+                pub fn extra(n: i64) -> i64 {{ n + 1 }}""", "m.rs")
+            self.assertIn("shadow", bad.reason)
+            self.assertFalse(good.reason)
+
+    def test_constant_width_respects_late_alias_and_module_scope(self):
+        # The magnitude here is u16. Multiplying by 32768 wraps to zero.
+        for declarations in ("type i32 = i16; const X: i32 = -2;", "const X: i32 = -2; type i32 = i16;"):
+            bad, good = parse(f"""mod custom {{ {declarations}
+                pub fn wrapped() -> bool {{ X.unsigned_abs().wrapping_mul(32768) == 0 }}
+            }}
+            pub fn extra(n: i32) -> u32 {{ n.unsigned_abs() }}""", "m.rs")
+            self.assertIn("unsupported Rust constant X", bad.reason)
+            self.assertFalse(good.reason)
+
     def test_receiver_runs_once_and_cannot_capture_a_helper(self):
         code = render("""fn unsigned_abs(x: i64) -> i64 { x }
             fn weight(x: i64) -> u64 {

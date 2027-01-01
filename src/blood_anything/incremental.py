@@ -48,12 +48,21 @@ class _Signature(NamedTuple):
     result: str
 
 
-def _rust_index(tokens, siblings=(), references=None):
-    """Account for every token. The Rust parser otherwise skips unknown items."""
-    from .translate_rust import _items
-    from .translate_tokens import Cursor
+class _Seed(NamedTuple):
+    """A full translation can use these declarations once. Retain only the stamps."""
+    stamps: dict | None
+    rust_items: list | None = None
 
-    items = _items(Cursor(tokens, "rust"))
+
+def _rust_scan(source):
+    from .translate_rust import _items
+    from .translate_tokens import Cursor, lex
+    tokens = lex(source, "rust")
+    return tokens, _items(Cursor(tokens, "rust"))
+
+
+def _rust_index(tokens, items, siblings=(), references=None):
+    """Account for every token. The Rust parser otherwise skips unknown items."""
     names = {item.header[1].text for item in items if len(item.header) > 1}
     if not items or len(names) != len(items) or names & (_RUST_SCALARS | {"Some", "None", "Ok", "Err"}):
         return None
@@ -124,7 +133,7 @@ def _chunks(parts, affected):
     return b"".join(chunks)
 
 
-def _rust_update(filename, source, tokens, signatures, imports):
+def _rust_update(filename, source, items, signatures, imports):
     """Resolve direct calls using unchanged Rust signatures from a full translation."""
     from .translate import _emit_modules
     from .translate_rust import parse
@@ -135,7 +144,7 @@ def _rust_update(filename, source, tokens, signatures, imports):
         sig = signatures[name]
         params = [("", kind) for kind in sig.params]
         interfaces.append(Function(name, params, sig.result, [], sig.line))
-    functions = parse(source, filename, tokens=tokens, imported={fn.name: fn.result for fn in interfaces})
+    functions = parse(source, filename, items=items, imported={fn.name: fn.result for fn in interfaces})
     record = dict(path=filename, language="rust", functions=[])
     _, units = _emit_modules({filename: record}, {filename: functions}, {}, set(),
                              interfaces=interfaces, track_bodies=False)
@@ -166,7 +175,7 @@ class ModuleEdits:
         self.report = None
 
     def lookup(self, filename, data):
-        """Return stamps for a cacheable miss, or the reused result on a hit."""
+        """Return work for a full translation, or the reused result on a hit."""
         if data.count(b"\n") < 2:
             return None, None
         try:
@@ -200,7 +209,7 @@ class ModuleEdits:
                 if result:
                     self.stamps = stamps
                     return None, result
-            return stamps, None
+            return _Seed(stamps), None
         except (Problem, SyntaxError, ValueError, RecursionError, OverflowError):
             # Preserve the standard translator's diagnostics and error positions.
             return None, None
@@ -228,23 +237,26 @@ class ModuleEdits:
                     return None, self._merge(data, {})
                 if len(dirty) < len(parts) and (result := self._edit_rust(filename, data, parts, signatures, dirty)):
                     return None, result
-        from .translate_tokens import lex
-        index = _rust_index(lex(code.decode("ascii"), "rust"))
-        if index and 3 <= len(index) <= MAX_FUNCTIONS and (parts := _rust_parts(code, index)):
-            return {name: (index[name], part[2]) for name, part in parts.items()}, None
-        return None, None
+        tokens, items = _rust_scan(data.decode("ascii"))
+        if 3 <= len(items) <= MAX_FUNCTIONS:
+            index = _rust_index(tokens, items)
+            if index and (parts := _rust_parts(code, index)):
+                stamps = {name: (index[name], part[2]) for name, part in parts.items()}
+                return _Seed(stamps, items), None
+        # Small modules and unsupported signatures still use the normal
+        # translator. Pass along the scan without caching its results.
+        return _Seed(None, items), None
 
     def _edit_rust(self, filename, data, parts, signatures, dirty):
         # Rust callers depend on the declared signature, not the helper body.
         # Any change to the header, visibility or line layout forces a full pass.
-        from .translate_tokens import lex
         refs = {}
         source = _chunks(parts, dirty).decode("ascii")
-        tokens = lex(source, "rust")
-        if _rust_index(tokens, signatures, refs) != {name: signatures[name] for name in dirty}:
+        tokens, items = _rust_scan(source)
+        if _rust_index(tokens, items, signatures, refs) != {name: signatures[name] for name in dirty}:
             return None
         imports = set().union(*refs.values()) - dirty
-        changed = _rust_update(filename, source, tokens, signatures, imports)
+        changed = _rust_update(filename, source, items, signatures, imports)
         if not changed or changed.keys() != dirty:
             return None
         if any(set(row["calls"]) != refs[name] for name, (row, _, _) in changed.items()):

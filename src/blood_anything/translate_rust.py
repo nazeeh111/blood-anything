@@ -40,9 +40,10 @@ def _variant_bindings(item: _Item) -> set[str]:
     return _VARIANTS & {item.header[1].text}
 
 
-def parse(source: str, path: str, *, tokens=None, imported=None) -> list[Function]:
+def parse(source: str, path: str, *, tokens=None, imported=None, items=None) -> list[Function]:
     from .rust_bindings import shadowed_types
-    items = _items(Cursor(lex(source, "rust") if tokens is None else tokens, "rust"))
+    if items is None:
+        items = _items(Cursor(lex(source, "rust") if tokens is None else tokens, "rust"))
     parser_type = _Rust
     if any(i.header[0].text == "fn" and len(i.header) > 2 and i.header[2].text == "<" for i in items):
         from .rust_generics import generic_parser
@@ -54,9 +55,13 @@ def parse(source: str, path: str, *, tokens=None, imported=None) -> list[Functio
     for item in items:
         aliases.setdefault(item.module, set()).update(shadowed_types(item.header, item.body))
         shadowed.setdefault(item.module, set()).update(_variant_bindings(item))
+    # Bindings are module-scoped regardless of source order. A consumer
+    # sees just the constant name and cannot detect a shadowed width.
+    for item in items:
         if item.header[0].text == "const" and item.header[1].text != "_":
             key = (*item.module, item.header[1].text)
-            constants[key] = None if key in constants else _constant(item)
+            hidden = any(t.text in aliases[item.module] for t in item.header[3:])
+            constants[key] = None if key in constants or hidden else _constant(item)
     results = {"__".join((*i.module, i.header[1].text)): i.header[-1].text.replace("size", "64")
                for i in items if i.header[0].text == "fn" and i.header[-2].text == "->"}
     if imported:
@@ -178,7 +183,7 @@ def _items(c: Cursor, module: tuple[str, ...] = (), visible: bool = True,
             if len(header) < 2 or not header[1].text.isidentifier():
                 raise c.error(f"Rust {kind} requires an identifier")
             result.append(_Item(module, header, body, visible and public, reason))
-        elif kind == "use":
+        elif kind == "use" or (foreign and kind == "crate" and len(header) >= 2):
             if body is not None:
                 c.take(";")
             result.append(_Item(module, header, body, visible and public, reason))

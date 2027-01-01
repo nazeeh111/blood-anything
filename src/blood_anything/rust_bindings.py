@@ -11,6 +11,10 @@ _TYPES = {"bool", "f32", "f64", "str", "Option", "Result"} | {
 def shadowed_types(header: list[Token], body: list[Token] | None) -> set[str]:
     """Collect possible aliases before checking any function, including forward uses."""
     kind = header[0].text
+    if kind == "crate":
+        # The item reader has consumed 'extern'. The final name binds the
+        # crate, including after 'as' and the raw identifier prefix r#.
+        return _TYPES.intersection({header[-1].text})
     if kind == "use":
         words = [t.text for t in header[1:] + (body or [])]
         if "*" in words:

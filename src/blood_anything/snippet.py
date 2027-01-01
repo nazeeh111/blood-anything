@@ -49,14 +49,15 @@ def _translate(source, language, *, functions=(), app=False, examples=None, _edi
 
     from .translate import lower_snippet
     filename = "snippet" + _SUFFIX[language]
-    stamps, cached = None, None
+    seed, cached = None, None
     if _edits is not None and not (functions or app or examples):
-        stamps, cached = _edits.lookup(filename, data)
+        seed, cached = _edits.lookup(filename, data)
     try:
         # Keep the ordinary lowering stack depth on every miss. A callback
         # here can change which deeply nested expressions are accepted.
         units, report, code = cached or lower_snippet(filename, data, functions=functions,
-                                                       app=app, custom=examples)
+                                                       app=app, custom=examples,
+                                                       rust_items=seed.rust_items if seed else None)
     except Problem as exc:
         # Keep the input location without echoing an unverified function name.
         name, _, detail = str(exc).partition(" ")
@@ -75,6 +76,6 @@ def _translate(source, language, *, functions=(), app=False, examples=None, _edi
         encoded = wire(report)
     require(len(encoded) <= MAX_RESPONSE_BYTES,
             "translation exceeds 256 KiB, select fewer functions or use file translation")
-    if stamps is not None:
-        _edits.remember(stamps, units, report)
+    if seed is not None and seed.stamps is not None:
+        _edits.remember(seed.stamps, units, report)
     return report, encoded

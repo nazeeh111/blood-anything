@@ -37,6 +37,18 @@ class RustEdits(unittest.TestCase):
         self.assertTrue(parse(actual)["ok"])
         return [call.args[0] for call in parse_rust.call_args_list]
 
+    def test_declarations_are_read_once_and_never_kept_between_requests(self):
+        ordinary = "pub fn amount(n:i64)->i64 {\n    n * 7\n}\n"
+        for source in (ordinary, MODULE, MODULE.replace("x * 7", "x * 9")):
+            frame = wire(dict(language="rust", source=source, id=1))
+            expected = engine._reply(frame, OrderedDict())
+            with patch.object(translate_rust, "_items", wraps=translate_rust._items) as scan:
+                actual = engine._reply(frame, OrderedDict(), self.edits)
+            self.assertEqual(expected, actual)
+            self.assertEqual(scan.call_count, 1)
+            self.assertNotIn("Token(", repr(vars(self.edits)))
+            self.assertEqual(len(self.edits.entries), 0 if source == ordinary else 4)
+
     def test_single_and_multiple_edits_lower_only_changed_items(self):
         self.compare(MODULE)
         self.assertEqual(len(self.edits.entries), 4)
