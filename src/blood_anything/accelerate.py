@@ -28,11 +28,20 @@ def _preflight(root, command, stdin, tasks):
         from .translate import _render
         from .translate_js_app import check_args
         require(stdin is None, "Node argument workloads cannot also read stdin")
-        entry = within(root, os.path.relpath(root / command[1], root))
-        require(entry.is_file() and entry.resolve() == entry and not entry.name.startswith(".env"),
-                "expected a local JavaScript or TypeScript command")
-        _, report, _ = _render(entry, [entry], entry.parent, (), True, None, None)
-        check_args(report["node_args"], [t.command[2:] for t in tasks])
+        from .translate_links import _local_js
+        entry = _local_js(root, root / command[1])
+        try:
+            _, report, _ = _render(entry, [entry], entry.parent, (), True, None, None)
+        except Problem:
+            # An object result or the driver's output format can keep the
+            # caller in Node. Screen the entire graph before profiling it.
+            if entry.suffix not in {".mjs", ".mts"}:
+                raise
+            from .hot_js import check_node_runtime, preflight_node_workload
+            preflight_node_workload(root, command)
+            check_node_runtime(root, command)
+        else:
+            check_args(report["node_args"], [t.command[2:] for t in tasks])
         return True
     if command[1].endswith(".py"):
         from .hot_patch import preflight_python_workload
@@ -109,7 +118,7 @@ def _workload(base, command, draft, *, read_only=False):
             trial.update(protocol="argv", original=command[:2], cases=[command[2:]])
     else:
         from .hot_patch import library_port
-        port = library_port(base.root, command, draft)
+        port = library_port(base.root, command, draft, read_only=read_only)
     return Session(base.root, {**trial, "port": port}, tag="integration", read_only=read_only)
 
 
@@ -128,7 +137,10 @@ def _tracked(session, draft, data):
     for current in (draft, session):
         files.update(current.regressions().glob("ba-*.json"))
     absent = set()
-    if "node_args" in session.port:
+    if session.port.get("node"):
+        from .hot_js import preflight_node_workload
+        files.update(preflight_node_workload(root, session.original, absent=absent))
+    elif "node_args" in session.port:
         from .translate_links import js_dependencies
         entry = (root / session.original[1]).absolute()
         files.update(js_dependencies(root, entry, [], absent=absent))
@@ -231,6 +243,8 @@ def _guard(root, command, files, absent, stdin, target, env, *, directories=(), 
         lines += [f'stamp=$({join(scanner)} <&4) || input',
                   f'[ "${{stamp%% *}}" = {quote(hashes[source])} ] || input',
                   'exec 4<&-']
+    if env and Path(command[0]).name == "node":
+        lines.append('unset BA_TRACE_PATH BA_SHADOW_PATH')
     lines.extend(f'export {k}={quote(v)}' for k, v in env.items())
     lines.append(f'exec {join(target)}' + (" < /dev/null" if source is None else ""))
     return ("\n".join(lines) + "\n").encode()
@@ -365,7 +379,7 @@ def audit_acceleration(path):
     tested = draft.audit()
     session = trial_session(_workload(base, command, draft.root, read_only=True), tasks, files, read_only=True)
     boundary = check_boundary(session, draft, command)
-    require(boundary == record.get("boundary"), "observed Python calls changed")
+    require(boundary == record.get("boundary"), "observed calls changed")
     data = session.audit()
     check_crossings(boundary, data)
     require(path.name == f"acceleration-{key(data)[:12]}.json", "unexpected acceleration report path")
@@ -515,8 +529,8 @@ def describe_acceleration(result):
     detail = []
     if live:
         limit = " (bounded sample)" if live["truncated"] else ""
-        detail.append(f"Replayed {live['samples']} distinct inputs from {sum(live['calls'])} calls "
-                      f"to {live['function']}{limit}.")
+        detail.append(f"Checked all {sum(live['calls'])} observed calls to {live['function']} in shadow. "
+                      f"Replayed {live['samples']} distinct inputs separately{limit}.")
     if "workloads" in result:
         lines = [result["reason"], f"Matched {result['samples']} draft inputs. Sampled agreement only.",
                  f"{result['pairs']} pairs per workload with launcher overhead · target {result['threshold']:g}×"]

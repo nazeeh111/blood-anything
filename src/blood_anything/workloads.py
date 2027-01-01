@@ -85,7 +85,7 @@ def trial_session(session, tasks, files, *, read_only=False):
         if port["kind"] == "library":
             # Session.execute appends the current arguments to both commands.
             runner = port["adapters"]["native"]
-            require(runner[4:] == tasks[0].command[1:], "incompatible Python integration command")
+            require(runner[4:] == tasks[0].command[1:], "incompatible library integration command")
             port["adapters"] = {"native": runner[:5]}
         else:
             require("node_args" in port or "python_args" in port, "use --stdin with a Python stdin command")

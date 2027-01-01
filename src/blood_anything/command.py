@@ -82,7 +82,7 @@ def _local_lines(root, path, graph, files):
     return {line for line, count in lines.items() if count == 1}
 
 
-def _draft_choice(report, root, cmd, selection=None):
+def _draft_choice(report, root, cmd, selection=None, *, node_library=False):
     """Check measured entry points in rank order, without running or writing them."""
     from .translate import _closure, _lower_modules
 
@@ -106,7 +106,7 @@ def _draft_choice(report, root, cmd, selection=None):
         # Lower each entry file with its own dependency closure once. A helper
         # emitted for a blocked caller is not itself a successful entry point.
         graph = {p: f["local"] for p, f in files.items()}
-        checked, declined, local = {}, [], []
+        checked, declined, local, bindings = {}, [], [], {}
         skipped = 0
         diagnostic = chosen = None
         for (path, name, line), elapsed in entries.items():
@@ -124,6 +124,12 @@ def _draft_choice(report, root, cmd, selection=None):
                     checked[path] = ({fn["name"]: fn for fn in record["functions"]}, record.get("error"))
             rows, error = checked[path]
             row = rows.get(name)
+            if node_library and row and row["status"] == "emitted":
+                from .hot_js import replaceable
+                if path not in bindings:
+                    bindings[path] = replaceable(within(root, path))
+                if (name, line) not in bindings[path]:
+                    row, error = None, "automatic Node integration needs a named function declaration"
             if row is not None and (line is None or row["line"] == line):
                 if row.get("exported"):
                     chosen = path, name
@@ -213,7 +219,7 @@ def _entry_script(root, cmd, files):
         return
 
 
-def draft_hot_module(report, root, work, cmd):
+def draft_hot_module(report, root, work, cmd, *, node_library=False):
     """Select a measured entry and keep its reachable helpers, without importing it."""
     from .translate import _closure, lower
 
@@ -236,7 +242,7 @@ def draft_hot_module(report, root, work, cmd):
             report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
         else:
             app = _entry_script(root, cmd, files)
-            path, name = (app, None) if app else _draft_choice(report, root, cmd, selection)
+            path, name = (app, None) if app else _draft_choice(report, root, cmd, selection, node_library=node_library)
             if not path:
                 return
             deps = _closure([path], {p: f["local"] for p, f in files.items()})
@@ -323,6 +329,7 @@ def task(report, path):
 
 def go(args, cmd):
     root = Path.cwd()
+    node_library = getattr(args, "defer_verify", False) and Path(cmd[0]).name == "node"
     work = state(root)
     path = plan_path(root)
     existing = path.is_file()
@@ -370,7 +377,7 @@ def go(args, cmd):
         plan["sources"] = list(before)
         require(not (work / "first.json").exists(), "first response exists without its plan, review the project")
         if not args.profile_only:
-            draft_hot_module(report, root, work, cmd)
+            draft_hot_module(report, root, work, cmd, node_library=node_library)
             draft = report.get("draft", {})
             argv = {k: draft[k] for k in ("node_args", "python_args") if k in draft}
             if (draft.get("kind") == "app" and not draft["kept"] and not (root / "blood").exists()
@@ -394,7 +401,7 @@ def go(args, cmd):
     report["plan"] = str(path.relative_to(root))
     report["stage"] = "profiled"
     if existing and not args.profile_only and path == work / "plan.json":
-        draft_hot_module(report, root, work, cmd)
+        draft_hot_module(report, root, work, cmd, node_library=node_library)
     if (report.get("draft", {}).get("kind") == "app" and port.get("kind") == "app"
             and port.get("dir") == f"{STATE}/draft/port"):
         report["draft"]["workload"] = True

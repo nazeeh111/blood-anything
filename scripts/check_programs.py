@@ -163,6 +163,36 @@ print(close_enough(input(), input(), int(input())))
     print(f"PASS Python spelling command, 13 generated and {len(probes)} direct checks per target", flush=True)
 
 
+def node_library(root):
+    """The JSON caller stays in Node. Only the measured numeric function crosses the bridge."""
+    source = {
+        "app.mjs": ("import {report} from './lib/cart.mjs';\nconst n = Number(process.argv[2]);\n"
+                    "console.log(JSON.stringify(report(n)));\n"),
+        "lib/cart.mjs": ("function cost(n) {\n    let sum = 0;\n"
+                         "    for (let i = 0; i < n; i++) sum += i % 7;\n    return sum;\n}\n"
+                         "export function report(n) { return {value: cost(n)}; }\n"),
+    }
+    (root / "lib").mkdir()
+    for name, body in source.items():
+        (root / name).write_text(body)
+    (root / "sizes.jsonl").write_text('{"label":"small","args":["8"]}\n')
+    env = dict(os.environ, BLOOD_DB=str(root / "store"))
+    trial = run_json(root, env, "go", "--accelerate", "--pairs", "1", "--workloads", "sizes.jsonl",
+                     "--", "node", "app.mjs", "20000000")
+    if (trial["kind"] != "library" or trial["boundary"]["function"] != "cost"
+            or trial["boundary"]["calls"] != [1, 1] or trial["boundary"]["samples"] != 2
+            or trial["status"] != "kept" or any(t["launcher"] for t in trial["workloads"])):
+        raise ValueError("expected two observed native calls and no switch with just one pair")
+    if run_json(root, env, "audit", "--acceleration", trial["benchmark"]) != trial:
+        raise ValueError("could not reproduce the measured Node integration")
+    if any((root / name).read_text() != body for name, body in source.items()):
+        raise ValueError("Node source changed")
+    (root / "lib/package.json").write_text('{"type":"module"}')
+    if run_json(root, env, "status")["status"] != "stale":
+        raise ValueError("new package scope was not detected")
+    print("PASS Node library, private helper, two shadow calls, guarded timings and package drift", flush=True)
+
+
 def accelerate_python(root, sibling=False):
     """Exercise the exact opt-in launcher and the unchanged rollback command."""
     import hashlib
@@ -452,6 +482,7 @@ if __name__ == "__main__":
     for trial, *args in [
         (workload,),
         (js_command,),
+        (node_library,),
         (python_arguments,),
         (accelerate_python,),
         (accelerate_python, True),

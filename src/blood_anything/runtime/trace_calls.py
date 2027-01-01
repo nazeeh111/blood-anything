@@ -1,4 +1,4 @@
-"""Observe one trusted Python run before translation. Never load a Blood library here."""
+"""Trace a trusted Python workload or check each outer call in an untimed shadow run."""
 import builtins
 import hashlib
 from importlib.machinery import SourceFileLoader
@@ -38,6 +38,8 @@ class Observer:
     def __init__(self, source, name, line):
         self.source, self.name, self.line = str(source), name, line
         self.calls = 0
+        self.stream = hashlib.sha256()
+        self.shadow = None
         self.samples = {}
         self.truncated = False
         self.code = self.active = self.error = None
@@ -54,6 +56,13 @@ class Observer:
         answer = encode(scalar(result))
         if len(token) + len(answer) > MAX_ROW_BYTES:
             raise Refused("Python call exceeds the capture limit")
+        # JSON escapes embedded newlines. Hash both complete records in order,
+        # including repeated calls and inputs that the bounded sample drops.
+        self.stream.update(b"\n".join((token, answer, b"")))
+        if self.shadow is not None:
+            self.shadow.compare(args, result, token, answer)
+            self.calls += 1
+            return
         if token in self.samples:
             if self.samples[token][1] != answer:
                 raise Refused("unstable Python result for a repeated input")
@@ -108,8 +117,14 @@ class Observer:
     def report(self):
         if self.error or self.active is not None or not self.calls:
             raise Refused(self.error or "no complete calls to the selected Python function")
+        summary = dict(version=1, calls=self.calls, stream_sha256=self.stream.hexdigest())
+        if self.shadow is not None:
+            receipt = self.shadow.receipt
+            if receipt["traps"] or receipt["calls"] != self.calls:
+                raise Refused("native shadow missed a Python call or trapped")
+            return dict(summary, mismatch=self.shadow.mismatch)
         rows = [dict(args=json.loads(k), value=json.loads(v)) for k, (_, v, _) in self.samples.items()]
-        return dict(version=1, calls=self.calls, rows=rows, truncated=self.truncated,
+        return dict(summary, rows=rows, truncated=self.truncated,
                     distinct_lower_bound=len(rows) + int(self.truncated))
 
 
@@ -130,17 +145,92 @@ def project_file(name):
     return path
 
 
-def main():
-    target = absolute(os.environ.pop("BA_TRACE_PATH"))
+def fresh_path(name):
+    target = absolute(name)
     if (target.is_symlink() or target.exists() or target.parent.resolve() != target.parent
             or not target.parent.is_dir() or any(p.startswith(".env") for p in target.parts)):
         raise Refused("expected a fresh trace file")
+    return target
+
+
+def _module(path, data):
+    # Execute the checked bytes without importing a namesake from the workload
+    # or consulting a bytecode cache. Both adapters locate files via __file__.
+    module = ModuleType("_ba_shadow_" + path.stem)
+    module.__file__ = str(path)
+    exec(compile(data, str(path), "exec", dont_inherit=True), vars(module))
+    return module
+
+
+class Shadow:
+    def __init__(self, source, original, name, target):
+        spec_path = Path(os.environ.pop("BA_SHADOW_SPEC"))
+        build = Path(os.environ.pop("BA_BUILD"))
+        if (os.environ.pop("BA_TARGET") != "native" or os.environ.pop("BA_MODE") != "blood"
+                or not spec_path.is_absolute() or not build.is_absolute()
+                or fresh_path(os.environ["BA_WITNESS"]) == target):
+            raise Refused("expected a verified native shadow build")
+        spec = json.loads(project_file(spec_path).read_bytes())
+        abi = json.loads(project_file(build / "abi.json").read_bytes())
+        if (spec["language"] != "python" or list(spec["functions"]) != [name]
+                or project_file(spec_path.parent / spec["source"]) != source
+                or hashlib.sha256(original).hexdigest() != spec["source_sha256"]):
+            raise Refused("Python shadow caller changed")
+        fn = spec["functions"][name]
+        self.params = fn["params"]
+        args = ["bytes" if kind == "str" else kind for kind in self.params]
+        if (fn["origin"] != name or abi["exports"][fn["symbol"]] != dict(args=args, result=fn["result"])
+                or Path(abi["native"]["file"]).name != abi["native"]["file"]):
+            raise Refused("Python shadow signature changed")
+        project_file(build / abi["native"]["file"])
+        path = project_file(build / "native.py")
+        data = path.read_bytes()
+        runtime = Path(__file__).resolve().parent
+        if (hashlib.sha256(data).hexdigest() != abi["artifacts"]["native.py"]
+                or data != (runtime / "native.py").read_bytes()):
+            raise Refused("native shadow bridge changed")
+        caller = runtime / "call.py"
+        self.call = _module(caller, caller.read_bytes())
+        bridge = _module(path, data)
+        os.environ.pop("BA_WITNESS")
+        self.native = self.call.native_call(self.params, bridge.exports[fn["symbol"]])
+        self.receipt = bridge._receipt
+        self.mismatch = None
+
+    def compare(self, args, result, token, answer):
+        try:
+            for kind, value in zip(self.params, args, strict=True):
+                if kind == "str":
+                    self.call.text(value)
+                elif kind == "bytes":
+                    if type(value) is not bytes:
+                        raise TypeError
+                else:
+                    if kind == "f64" and type(value) is not float:
+                        raise TypeError
+                    self.call.scalar(kind, value)
+            actual = self.native(*args)
+            observed = encode(scalar(actual))
+        except Exception:
+            # Never print a native trap message or the workload's argument values.
+            raise Refused("unsupported Python call or native shadow failure") from None
+        if self.mismatch is None and (type(actual) is not type(result) or observed != answer):
+            self.mismatch = dict(args=json.loads(token), value=result)
+
+
+def main():
+    shadow = "BA_SHADOW_PATH" in os.environ
+    if shadow == ("BA_TRACE_PATH" in os.environ):
+        raise Refused("expected exactly one trace or shadow destination")
+    target = fresh_path(os.environ.pop("BA_SHADOW_PATH" if shadow else "BA_TRACE_PATH"))
     source, entry = project_file(sys.argv[1]), project_file(sys.argv[4])
     observer = Observer(source, sys.argv[2], int(sys.argv[3]))
     if not observer.name.isidentifier() or observer.line < 1:
         raise Refused("expected a function name and positive source line")
     original = {path: path.read_bytes() for path in {source, entry}}
     sys.dont_write_bytecode = True
+    if shadow:
+        observer.shadow = Shadow(source, original[source], observer.name, target)
     sys.orig_argv = sys.orig_argv[:-len(sys.argv)] + sys.argv[4:]
     sys.argv = sys.argv[4:]
     if not sys.flags.safe_path:

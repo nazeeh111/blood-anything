@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "package.json").read_text())["version"]
 NEEDED = ("agent.py", "mcp.py", "status.py", "snippet.py", "api.py", "translate.py", "translate_app.py", "translate_links.py", "translate_vectors.py", "runtime/port.mjs", "runtime/call.py", "runtime/call.mjs", "runtime/call.rb", "translate_ruby.py", "translate_text.py", "translate_argv.py", "translate_js_app.py", "translate_filters.py", "translate_tagged.py", "runtime/addon.c", "runtime/native.py", "runtime/bridge.mjs", "runtime/web.mjs", "runtime/wasi.mjs",
           "accelerate.py", "hot_patch.py", "runtime/hot_patch.py", "runtime/trace_calls.py", "live_calls.py", "cargo_graph.py", "engine.py", "export.py",
+          "hot_js.py", "runtime/hot_patch.mjs",
           "proof.py", "proof_regions.py", "mutants.py", "mutation.py", "rust_bindings.py", "rust_model.py", "rust_project.py", "rust_generics.py",
           "rust_wire.py", "workloads.py", "blood_releases.py", "releases.json", "compatibility.py", "toolchains.py", "sync.py", "sync_cases.py", "translate_plans.py", "incremental.py", "translate_bash.py", "demo.html", "skills/blood-anything/SKILL.md", "cli.py")
 PRIVATE = {".git", ".blood-anything", ".blood", "__pycache__", "node_modules", "dist",

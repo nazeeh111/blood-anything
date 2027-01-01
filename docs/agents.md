@@ -28,7 +28,11 @@ or point the agent to the [portable skill](../src/blood_anything/skills/blood-an
 
 After `go --agent -- node app.mjs`, look for `draft.local_binding`. If true,
 review the selected private helper and its imports before verification with
-Node 24. This checks a function. Integrating the full application is separate.
+Node 24. To measure the full command on trusted code, use
+[`go --accelerate --agent -- node app.mjs`](accelerate.md#keep-the-node-caller).
+In a library trial, `boundary.calls` counts all observed calls checked in shadow.
+`boundary.samples` counts distinct inputs replayed separately. A truncated
+sample still gets a full shadow check on the supplied workload.
 
 ## Preview an unfamiliar project
 

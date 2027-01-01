@@ -111,8 +111,8 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 | Start with | What to try |
 | --- | --- |
 | Python | [CLI arguments](docs/translation.md#pass-command-line-arguments), stdin, Unicode strings, integer lists, loops and local helpers |
-| JavaScript, TypeScript | [String filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
-| Rust | [Structs, enums, methods and selected generics](docs/rust.md), iterators, wrapping arithmetic and local Cargo dependencies |
+| JavaScript, TypeScript | [Keep the Node caller](docs/accelerate.md#keep-the-node-caller), [string filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
+| Rust | [Structs, newtypes, enums, methods and selected generics](docs/rust.md), iterators, wrapping arithmetic and local Cargo dependencies |
 | Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Ruby | Top-level methods with scalar arguments, guards and implicit returns |
@@ -141,7 +141,7 @@ Profile a representative workload from your project root.
 blood-anything go -- python3 workload.py
 ```
 
-A final answer can hide a wrong intermediate value. [See how replay caught a change from 42 to 43](docs/accelerate.md#start-with-a-command) when both programs printed `True`.
+**One wrong return in 1,024 calls.** Both programs printed `True`. The saved sample missed the error. [See how shadow replay found and isolated it](docs/accelerate.md#what-if-the-application-hides-a-wrong-answer).
 
 Open `.blood-anything/TASK.md` for the ranking and `.blood-anything/draft/port/` for editable Blood. Use [`--workloads`](docs/accelerate.md#try-several-input-sizes) to test small and large inputs separately. A win on a large batch can hide a slowdown on a single call.
 

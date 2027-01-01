@@ -118,6 +118,19 @@ class Eligibility(unittest.TestCase):
         self.assertEqual({r["path"] for r in saved["files"]}, {"cart.mjs", "rate.mjs"})
         self.assertEqual((self.root / "cart.mjs").read_text(), source)
 
+    def test_node_trial_can_skip_a_measured_public_arrow_for_a_replayable_function(self):
+        (self.root / "rate.mjs").write_text("export const tax = n => n + 2;\n")
+        (self.root / "cart.mjs").write_text(
+            "import {tax} from './rate.mjs';\nfunction cost(n) { return tax(n * 3); }\n"
+            "export function report(n) { return {value: cost(n)}; }\n")
+        (self.root / "app.mjs").write_text("import {report} from './cart.mjs';\nconsole.log(report(8));\n")
+        report = self.profile([("tax", "rate.mjs", 1, 50), ("cost", "cart.mjs", 2, 40)])
+        cmd = ["node", "app.mjs"]
+        self.assertEqual(_draft_choice(report, self.root, cmd), ("rate.mjs", "tax"))
+        draft_hot_module(report, self.root, self.work, cmd, node_library=True)
+        self.assertEqual(report["draft"]["function"], "cost")
+        self.assertIn("declaration", report["draft"]["declined"][0]["reason"])
+
     def test_local_fallback_needs_a_unique_measured_node_declaration(self):
         source = "const cost = (n: number): number => n * 3;\n"
         helper = self.root / "cart.mts"

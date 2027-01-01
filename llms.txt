@@ -7,6 +7,7 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 ## Start
 
 - [Accelerate a command](docs/accelerate.md) — `go --accelerate` tests trusted Python and Node workloads. Switch only on a measured win. [Try multiple input sizes](docs/accelerate.md#try-several-input-sizes).
+- [Keep the Node caller](docs/accelerate.md#keep-the-node-caller) — Profile a command with a private JavaScript or TypeScript helper and check every observed call in shadow.
 - [Python CLI to Blood](docs/translation.md#pass-command-line-arguments) — Preserve positional arguments and export a native command or WebAssembly build.
 - [Rust to Blood](docs/rust.md) — Concrete types, mutable methods, bounded iterators and local Cargo path dependencies.
 - [Persistent translator](docs/agents.md#persistent-translator) — Send inline source over JSON Lines to `blood-anything serve`.
@@ -25,7 +26,6 @@ The canonical repository is [nazeeh111/blood-anything](https://github.com/nazeeh
 - [Node API](docs/translation.md#call-from-node) — Load verified JavaScript and TypeScript exports with native or WebAssembly targets.
 - [README](README.md) — Install, run a first port and check the tested scope.
 - [Try Pixelmatch](docs/launch.md) — Inspect the wrong image, reduce it and apply the repair offline.
-- [Compiler updates](docs/install.md#follow-official-blood-releases) — Check official releases, verify before switching, pin or roll back.
 - [Install](docs/install.md) — Local wheel, npm tarball, compiler and Wasm linker.
 - [Function examples](docs/languages.md) — Python, JavaScript, TypeScript, C, C++, Rust, Go, Ruby and Bash to Blood.
 - [Workflow](docs/workflow.md) — Profile a workload, choose a boundary and replay the change.

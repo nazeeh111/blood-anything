@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem, save
-from blood_anything.live_calls import _cases, check_crossings
+from blood_anything.live_calls import _cases, _check_shadow, check_crossings
 from tempfile import TemporaryDirectory
 
 
@@ -42,6 +42,20 @@ class LiveCalls(unittest.TestCase):
         check_crossings(dict(calls=[1, 9]), data)
         with self.assertRaisesRegex(Problem, "missed or added"):
             check_crossings(dict(calls=[2, 8]), data)
+
+    def test_shadow_must_cover_the_exact_stream_and_build(self):
+        native = "a" * 64
+        stream = "7" * 64
+        wrong = dict(args=[1002], value=1002)
+        bridge = dict(id=native, calls=100, traps=0)
+        shadow = dict(version=1, stream_sha256=stream, calls=100, mismatch=wrong, bridge=bridge)
+        run = dict(stream_sha256=stream, calls=100, shadow=shadow)
+        self.assertEqual(_check_shadow(run, native), wrong)
+        for changed in (dict(stream_sha256="1" * 64), dict(calls=99),
+                        dict(bridge=dict(bridge, traps=1)), dict(bridge=dict(bridge, calls=99)),
+                        dict(bridge=dict(bridge, id="b" * 64)), dict(bridge=dict(bridge, traps=False))):
+            with self.subTest(changed=changed), self.assertRaises(Problem):
+                _check_shadow(dict(run, shadow=dict(shadow, **changed)), native)
 
 
 if __name__ == "__main__":

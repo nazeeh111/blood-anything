@@ -45,19 +45,64 @@ A `library` trial keeps the selected function's argument binding and replaces
 its body only inside a separate Python process. A native call receipt checks
 that the measured work actually reached Blood.
 
-This trial also records actual arguments to the selected Python function and
-replays those calls against the compiled library. Two runs must agree. For
-each workload it retains up to 32 distinct argument lists, including the first,
-last and lexicographic extremes. The report distinguishes observed examples
-from generated tests and flags truncation. The call recorder runs separately
-from the timed processes.
+### What if the application hides a wrong answer?
 
-**Why check the function if the app already matched?** An application that
-prints `score(921) > 0` prints the same thing whether the result is 42 or 43.
-[This regression test](../scripts/check_boundary.py) hides exactly that bug
-from the final output. It then detects the wrong intermediate value, saves
-the failing call and checks the repair. Run `python3 scripts/check_boundary.py`
+A program can print `True` while one helper returns 43 instead of 42.
+In [this regression test](../scripts/check_boundary.py), that happens once
+in 1,024 calls. Input 921 is missing from the 32 examples saved for replay.
+The checker still finds it, reproduces the wrong return in isolation and saves
+the failing input. After repair, the same test checks that an upstream change
+to 44 replaces the old expectation. Run `python3 scripts/check_boundary.py`
 from the checkout to reproduce it.
+
+For supported Python and Node library trials, the original runs twice
+under observation. A separate shadow run compares each outermost call to
+the native implementation and returns the original's value to the caller.
+The complete ordered sequence of arguments and returns must have the same
+digest in all three runs. The native bridge must report the same number of
+calls and zero traps. An unexplained difference blocks the switch.
+
+For replay outside the application, the tool keeps up to 32 distinct inputs
+per workload, including the first, last and lexicographic extremes. It saves
+the first shadow discrepancy even if that input missed the sample. The agent
+report separates observed `boundary.calls` from retained `boundary.samples`.
+These checks run before timing. They cover the supplied workload and selected
+function, with no guarantee about unseen inputs.
+
+### Keep the Node caller
+
+A Node command that formats an object as JSON can keep its public interface.
+In a fresh directory, try a driver and a module with a private loop.
+
+```sh
+cat > cart.mjs <<'JS'
+function cost(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += i % 7;
+    return sum;
+}
+export function report(n) { return {value: cost(n)}; }
+JS
+cat > app.mjs <<'JS'
+import {report} from './cart.mjs';
+const n = Number(process.argv[2]);
+console.log(JSON.stringify(report(n)));
+JS
+blood-anything go --accelerate -- node app.mjs 20000000
+```
+
+V8 profiles the command. When it selects `cost`, Node 24 loads a separate
+process with the verified binding in memory. The public export and both files
+stay unchanged. The measurements include loading Node and the native addon,
+checking the launcher and printing the JSON. For a small loop these costs can
+outweigh the gain. Look for `prepared` or `kept` in the [decision](#understand-the-decision).
+
+Use named function declarations in imported `.mjs` or `.mts` files, named
+local imports, a separate deterministic driver and an empty `NODE_OPTIONS`.
+The selected function accepts supported integer, boolean or UTF-16 string
+inputs and returns a 32-bit integer or boolean. The preflight rejects
+unsupported operations before repeating the program. A short workload can
+finish before V8 samples a useful frame.
 
 ### A Python driver with an imported function
 
@@ -165,9 +210,9 @@ evidence and executable hashes without rerunning the application.
 
 ### Scope
 
-Automatic trials cover supported deterministic Python scripts with a single
-selected function in the script or an imported sibling, and supported complete
-Python and Node commands. A conservative source check rejects many other
+Automatic trials cover supported complete Python and Node commands or one
+selected function in a Python script, a Python sibling or an imported Node
+module. A conservative source check rejects many other
 scripts. It is not a sandbox. Review imports, runtime configuration, argument
 types and input bounds. Files outside the declared observations, network
 traffic, background jobs and external services require a [custom adapter](protocol.md).

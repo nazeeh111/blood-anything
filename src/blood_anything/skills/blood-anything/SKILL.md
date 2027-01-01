@@ -80,7 +80,9 @@ For a workload connected by `go`, check its saved plan separately from the
 draft. Use `bench --plan FILE --pairs 11 --agent` through the real caller.
 For a requested acceleration trial on a trusted, repeatable workload, use
 `blood-anything go --accelerate -- COMMAND`. A prepared launcher applies
-only to that tested input. Keep the original command for rollback.
+only to that tested input. Keep the original command for rollback. For library
+trials distinguish calls checked in shadow (`boundary.calls`) from distinct
+inputs retained for replay (`boundary.samples`).
 
 Report skipped work, sample counts, targets, timing intervals and evidence
 paths. Keep the original active unless switching is requested and supported by

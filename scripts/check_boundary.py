@@ -22,7 +22,7 @@ APP = """def score(n: int) -> int:
     return n + 1
 
 if __name__ == "__main__":
-    print(score(921) > 0)
+    print(all(score(i) > 0 for i in range(1024)))
 """
 
 
@@ -46,10 +46,16 @@ def test(work):
     shared = (within(draft, initial["directory"]), prepared.audit()["build"])
     application = session.verify(shared=shared)
     row, = application["observations"]
-    require(row["results"]["native"]["metrics"]["bridge"]["calls"] == 1, "missing bridge receipt")
+    require(row["results"]["native"]["metrics"]["bridge"]["calls"] == 1024, "missing bridge receipt")
     try:
         check_boundary(session, prepared, command, shared=shared)
     except Failure as exc:
+        path, = draft.glob("observed-*.trace.json")
+        run, = open_seal(path)["runs"]
+        require(run["truncated"] and run["calls"] == 1024 and len(run["rows"]) == 32
+                and not any(row["args"] == [921] for row in run["rows"])
+                and run["shadow"]["mismatch"] == {"args": [921], "value": 42},
+                "the trial must exercise a wrong call outside the saved sample")
         regression = open_seal(within(work, exc.report["regression"]))
         require(regression["input"] == {"function": "score", "inputs": [[921]]}
                 and regression["expected"]["stdout"] == [42], "wrong minimized observation")
@@ -70,7 +76,7 @@ def test(work):
     replay = Session.from_path(work / "updated/blood-anything.json", read_only=True).audit()
     require(any(r["input"] == regression["input"] and r["expected"]["stdout"] == [44]
                 for r in replay["observations"]), "sync reused an outdated answer")
-    print("Observed score(921), caught 43 instead of 42, verified the repair and rechecked upstream 44.")
+    print("Caught score(921) outside 32 saved rows in 1,024 calls. Verified the repair and rechecked upstream 44.")
 
 
 if __name__ == "__main__":

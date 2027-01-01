@@ -1,4 +1,4 @@
-"""Wire a verified Python export into a trusted script without editing its source."""
+"""Wire a verified export into a trusted Python or Node script without editing its source."""
 from __future__ import annotations
 
 import ast
@@ -298,20 +298,38 @@ def _import_safe(path, siblings):
                 message)
 
 
+def _node_binding(root, command, base, source, report, fn):
+    from .hot_js import preflight_node_workload, replaceable
+    from .translate_links import js_dependencies
+
+    driver = _local(root, command[1])
+    files = preflight_node_workload(root, command)
+    require(source != driver and source in files and source.suffix in {".mjs", ".mts"},
+            "select a function in an imported ES module")
+    require((fn["name"], fn["line"]) in replaceable(source),
+            "automatic Node integration requires one named function declaration")
+    imports = js_dependencies(base, source, report["files"])
+    require(all(files.get(p) == sha for p, sha in imports.items()), "Node dependency graph changed")
+    return driver, source, imports, fn
+
+
 def preflight(root, command, draft):
     """Reject unsafe extra imports before running verify_draft on a trusted script."""
     root = Path(root).resolve()
-    script = _script(root, command)
     draft = _local(root, draft)
     report = load(_local(root, draft / "translation.json"))
     require(isinstance(report, dict) and report.get("version") == 1 and report.get("files")
-            and isinstance(report.get("source_root"), str), "expected a Python translation draft")
+            and isinstance(report.get("source_root"), str), "expected a translation draft")
     exports = [(r, fn) for r in report["files"] for fn in r["functions"] if fn.get("exported")]
-    require(report.get("kind", "library") == "library" and len(exports) == 1
-            and exports[0][0]["language"] == "python", "expected one Python library export")
+    require(report.get("kind", "library") == "library" and len(exports) == 1, "expected one library export")
     record, fn = exports[0]
     base = _local(root, draft / report["source_root"])
     source = _local(root, base / record["path"])
+    if Path(command[0]).name == "node":
+        require(record["language"] in ("javascript", "typescript"), "expected a JavaScript or TypeScript draft")
+        return _node_binding(root, command, base, source, report, fn)
+    require(record["language"] == "python", "expected a Python library export")
+    script = _script(root, command)
     require(source.parent == script.parent and source.suffix == ".py"
             and (source == script or source.stem.isidentifier() and source.stem != "__init__"),
             "expected a function in the Python script or an imported sibling")
@@ -325,7 +343,7 @@ def preflight(root, command, draft):
     return script, source, imports, fn
 
 
-def library_port(root, command, draft):
+def library_port(root, command, draft, *, read_only=False):
     """Return a Session port for the real workload. Reuse the audited shared build."""
     root = Path(root).resolve()
     draft = _local(root, draft)
@@ -333,31 +351,50 @@ def library_port(root, command, draft):
     plan = _local(root, draft / PLAN)
     session = Session.from_path(plan, read_only=True)
     evidence = session.audit()
+    node = Path(command[0]).name == "node"
+    program, ext = ("node", "mjs") if node else ("python3", "py")
+    caller = f"caller/call.{ext}"
     require(session.port["kind"] == "library" and session.port["dir"] == "port"
-            and session.port["adapters"].get("native") == ["python3", "caller/call.py", "blood"]
+            and bool(session.port.get("node")) == node
+            and session.port["adapters"].get("native") == [program, caller, "blood"]
             and "native" in evidence["targets"] and session.sources == ["caller/spec.json"]
-            and session.original[:3] == ["python3", "caller/call.py", "original"]
+            and session.original[:3] == [program, caller, "original"]
             and [_local(root, draft / name) for name in session.original[3:]] == [source, *sorted(imports)],
-            "expected a verified native Python translation")
+            f"expected a verified native {program} translation")
     path = _local(root, draft / "caller/spec.json")
-    adapter = _local(root, draft / "caller/call.py")
+    adapter = _local(root, draft / caller)
     spec = load(path)
-    require(spec["language"] == "python" and set(spec["functions"]) == {fn["name"]}
+    languages = {"javascript", "typescript"} if node else {"python"}
+    require(spec["language"] in languages and set(spec["functions"]) == {fn["name"]}
             and _local(root, path.parent / spec["source"]) == source
             and spec["source_sha256"] == file_hash(source)
             and {_local(root, path.parent / n): h for n, h in spec.get("imports", {}).items()} == imports
-            and file_hash(adapter) == file_hash(ROOT / "runtime/call.py"),
-            "Python caller changed, retranslate and verify")
+            and file_hash(adapter) == file_hash(ROOT / "runtime" / adapter.name),
+            "caller changed, retranslate and verify")
     export = spec["functions"][fn["name"]]
     abi = evidence["build"]
-    args = ["bytes" if t == "str" else t for t in export["params"]]
+    if node:
+        require(set(export["params"]) <= {"i32", "u32", "bool", "utf16"}
+                and export["result"] in {"i32", "u32", "bool"} and "addon.node" in abi["artifacts"],
+                "Node integration requires a native integer or boolean function with supported parameters")
+    args = ["bytes" if t in ("str", "utf16") else t for t in export["params"]]
     require(export["origin"] == fn["name"] and export["symbol"] == fn["symbol"]
             and abi["exports"].get(fn["symbol"]) == {"args": args, "result": export["result"]}
             and any(row["input"]["function"] == fn["name"] and row["expected"]["exit"] == 0
                     for row in evidence["observations"]), "expected a tested native function")
     manifest = _local(root, within(draft, evidence["directory"]) / "abi.json")
-    pin = digest("".join(file_hash(p) for p in (script, path, adapter, manifest)).encode())
-    runner = [command[0], str(ROOT / "runtime/hot_patch.py"), str(path.relative_to(root)), pin, *command[1:]]
     tracked = {script, source, *imports, path, adapter, plan, draft / "translation.json"}
-    return dict(kind="library", dir=str((draft / "port").relative_to(root)), entry=session.port["entry"],
+    if node:
+        from .hot_js import preflight_node_workload, workload_spec
+        absent = set()
+        files = preflight_node_workload(root, command, absent=absent)
+        path = workload_spec(path, spec, source, script, files, absent, read_only=read_only)
+        tracked.update(files)
+        tracked.add(path)
+    pin = digest("".join(file_hash(p) for p in (script, path, adapter, manifest)).encode())
+    runner = [command[0], str(ROOT / f"runtime/hot_patch.{ext}"), str(path.relative_to(root)), pin, *command[1:]]
+    port = dict(kind="library", dir=str((draft / "port").relative_to(root)), entry=session.port["entry"],
                 sources=sorted(str(p.relative_to(root)) for p in tracked), adapters={"native": runner})
+    if node:
+        port["node"] = True
+    return port
