@@ -144,6 +144,35 @@ class ProofTests(unittest.TestCase):
         (self.port.parent / "package.blood").write_text('Package { name: "changed" }\n')
         self.check("unsupported")
 
+    def test_edited_blood_cannot_retype_an_example_driven_export(self):
+        self.source.write_text("def fee(n, flag): return flag if n < 4 else flag\n")
+        lower(self.source, self.out, custom=[dict(function="fee", inputs=[[3, True], [5, False]])])
+        original = self.port.read_text()
+        self.assertIn("v_flag: bool", original)
+        edited = original.replace("bool", "i32")
+        for alternative in ("v_flag", "v_flag + 1i32"):
+            with self.subTest(alternative=alternative):
+                self.port.write_text(edited.replace("else { v_flag }", "else { " + alternative + " }"))
+                report = self.check("unsupported")
+                self.assertIn("recorded i32 signature", report["reason"])
+                self.assertNotIn("case", report)
+                self.assertNotIn("counterexample", report["functions"][0])
+
+    def test_recorded_signature_must_match_arity_result_and_examples(self):
+        self.source.write_text("def fee(n): return n + 1\n")
+        lower(self.source, self.out, custom=[dict(function="fee", inputs=[[3], [5]])])
+        self.check("proved")
+        manifest = self.out / "translation.json"
+        for params, result, hints in (([], "i32", ["i32"]), (["i32"], "bool", ["i32"]),
+                                      (["i32"], "i32", ["bool"]), (["bool"], "i32", ["i32"])):
+            with self.subTest(params=params, result=result, hints=hints):
+                draft = load(manifest)
+                draft.pop("generator", None)  # Also check older, unsealed reports.
+                draft["files"][0]["functions"][0].update(params=params, result=result)
+                draft["hints"]["fee"] = hints
+                save(manifest, draft)
+                self.assertIn("recorded i32 signature", self.check("unsupported")["reason"])
+
     def test_check_original_without_running_it(self):
         marker = self.root / "unexpected"
         self.translate(f'open({str(marker)!r}, "w").close()\ndef f(n): return n+2\n')
@@ -227,15 +256,28 @@ class ProofTests(unittest.TestCase):
         self.check("proved", function="fee")
 
     def test_replacement_during_proof_is_stale(self):
-        self.translate("def fee(n): return n+1\n")
+        old = self.translate("def fee(n): return n+1\n")
         compare = proof._compare
+        manifest = self.out / "translation.json"
+        for path in (self.source, manifest, self.port, self.port.parent / "package.blood"):
+            for delete in (True, False):
+                with self.subTest(file=path.name, delete=delete):
+                    self.port.write_text(old if delete else old.replace("1i32", "2i32"))
+                    before = path.read_bytes()
 
-        def edit(*args):
-            compare(*args)
-            self.source.write_text("def fee(n): return n+2\n")
+                    def edit(*args):
+                        compare(*args)
+                        self.assertEqual(args[0]["status"], "proved" if delete else "counterexample")
+                        if delete:
+                            path.unlink()
+                        else:
+                            path.write_bytes(b"corrupt")
 
-        with patch.object(proof, "_compare", edit):
-            self.assertEqual(self.check("stale")["functions"], [])
+                    with patch.object(proof, "_compare", edit):
+                        report = self.check("stale")
+                    self.assertEqual(report["functions"], [])
+                    self.assertNotIn("case", report)
+                    path.write_bytes(before)
 
     def test_legacy_paths_must_be_relative_and_canonical(self):
         self.translate("def fee(n): return n+1\n")

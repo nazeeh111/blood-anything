@@ -366,13 +366,20 @@ def _region(evidence, box, parameters, source, candidate):
     return _witness(a, b, names, box) if a != b else None
 
 
-def _compare(row, module, definitions, low, high):
+def _compare(row, fn, hints, module, definitions, low, high):
     name, symbol = row["name"], row["symbol"]
     matches = [fn for fn in module.body if isinstance(fn, ast.FunctionDef) and fn.name == name]
     require(len(matches) == 1 and matches[0].lineno == row["line"],
             "original Python definition is missing or ambiguous")
     names, parameters, block = _signature(matches[0])
     row["parameters"] = names
+    # Ordinary scalar drafts omit the signature. Example-driven drafts
+    # record it, and editing Blood cannot change the original call domain.
+    if name in hints or "params" in fn or "result" in fn:
+        expected_types = ["i32"] * len(names)
+        require(fn.get("params") == expected_types and fn.get("result") == "i32"
+                and hints.get(name, expected_types) == expected_types,
+                "proof requires a recorded i32 signature matching the Python parameters")
     require(symbol in definitions, f"missing Blood function {symbol}")
     export, args, result, body = definitions[symbol]
     expected = ", ".join(f"{parameter}: i32" for parameter in parameters)
@@ -438,6 +445,8 @@ def _check(out, report, function, low, high):
     require(draft["version"] == 1 and draft.get("kind", "library") == "library",
             "expected a library translation")
     _check_exports(draft)
+    hints = draft.get("hints", {})
+    require(isinstance(hints, dict), "invalid translation hints")
     source_root = draft["source_root"]
     require(isinstance(source_root, str) and source_root and not Path(source_root).is_absolute(),
             "expected a relative source root")
@@ -486,13 +495,19 @@ def _check(out, report, function, low, high):
                 module = ast.parse(text.removeprefix("\ufeff"), type_comments=True)
                 compile(module, row["source"], "exec", dont_inherit=True)
                 modules[output] = module, _definitions(raw.decode("utf-8"))
-            _compare(row, *modules[output], low, high)
+            _compare(row, fn, hints, *modules[output], low, high)
         except _Inconclusive as exc:
             row.update(status="inconclusive", reason=str(exc))
         except _INVALID as exc:
             row.update(status="unsupported", reason=str(exc))
-    if (key(load(manifest)) != key(draft) or blood_sources(port) != sources or any(
-            file_hash(_path(base, rec["path"], inside=True)) != rec["sha256"] for rec in files)):
+    try:
+        base = _path(out, source_root)
+        unchanged = (key(load(_path(out, "translation.json"))) == key(draft)
+                     and blood_sources(_path(out, "port")) == sources and all(
+                         file_hash(_path(base, rec["path"], inside=True)) == rec["sha256"] for rec in files))
+    except _INVALID as exc:
+        raise _Stale("could not recheck translation or source after proof") from exc
+    if not unchanged:
         raise _Stale("translation or source changed during proof")
     for status in ("counterexample", "unsupported", "inconclusive"):
         for row in report["functions"]:

@@ -119,7 +119,7 @@ def _pending(folder, options, app):
         name = options["cases"]
         require(options.keys() <= {"target", "cases"} and isinstance(name, str)
                 and name and "\0" not in name and not Path(name).is_absolute()
-                and _path(folder, name).is_file(), "invalid cases path")
+                and name == os.path.normpath(name) and _path(folder, name).is_file(), "invalid cases path")
     else:
         require(options.keys() <= {"target", "count", "min", "max", "seed"}
                 and all(type(value) is int for key, value in options.items() if key != "target")

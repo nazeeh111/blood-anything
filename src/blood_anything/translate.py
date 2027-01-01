@@ -736,6 +736,17 @@ def _verify(base, out, units, report, *, compiler, budget=40, fresh=None, agains
     return report
 
 
+def _case_path(inputs):
+    """Resolve a CLI case file once for both reading and subsequent suggestions."""
+    if inputs is None:
+        return None
+    # relpath would collapse link/.. before following the directory link.
+    try:
+        return inputs.resolve(strict=True)
+    except RuntimeError as exc:  # Symlink loop on Python 3.11 and 3.12.
+        raise Problem("cannot resolve case file") from exc
+
+
 def _batches(inputs):
     if inputs is None:
         return None
@@ -746,7 +757,7 @@ def _sampling(out, target, inputs, count, seed, low, high):
     # Keep requested options for suggestions only, never the compiler or case contents.
     pending = {"target": target} if target != "native" else {}
     if inputs is not None:
-        pending["cases"] = os.path.relpath(inputs.absolute(), out)
+        pending["cases"] = os.path.relpath(inputs, out)
     else:
         from .runtime.call import SAFE
         require(1 <= count <= 10000, "sample count must be 1..10000")
@@ -834,6 +845,7 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
     target = target or "native"
     count, seed = 32 if count is None else count, 42 if seed is None else seed
     low, high = -16 if low is None else low, 16 if high is None else high
+    inputs = _case_path(inputs)
     report["sampling"] = _sampling(out, target, inputs, count, seed, low, high)
     return _verify(base, out, units, report, target=target, custom=_batches(inputs),
                    count=count, seed=seed, low=low, high=high,
@@ -846,6 +858,7 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     out = out.parent.resolve() / out.name
     require(not app or target != "wasm", "choose native or both for applications")
     require(verify or not app or inputs is None, "use --verify for --app with --cases")
+    inputs = _case_path(inputs)
     custom = _batches(inputs)
     pending = _sampling(out, target, inputs, count, seed, low, high)
     base, units, report = lower(source, out, functions=functions, languages=languages,

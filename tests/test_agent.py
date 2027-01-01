@@ -239,6 +239,31 @@ class Client(unittest.TestCase):
             "main.mjs:1", "snippet.mjs:1"))
         self.assertNotIn("private-text", json.dumps(source))
 
+    def test_cases_keep_the_selected_file_across_a_directory_link_and_parent(self):
+        (self.cwd / "shop").mkdir()
+        (self.cwd / "shop" / "rate.py").write_text(SOURCE)
+        selected = self.cwd / "review set"
+        (selected / "src").mkdir(parents=True)
+        (self.cwd / "active").symlink_to("review set/src", target_is_directory=True)
+        (selected / "rates.jsonl").write_text('{"function":"fee","inputs":[[98765]]}\n')
+        (self.cwd / "rates.jsonl").write_text('{"function":"fee","inputs":[[0]]}\n')
+        preview = self.invoke("translate", "shop", "draft", "--preview", "--agent",
+                              "--cases", "active/../rates.jsonl")
+        draft = self.invoke(*preview["next"]["argv"][1:])
+        resumed = self.invoke("status", "draft", "--agent")
+        for reply in (preview, draft, resumed):
+            args = reply["next"]["argv"]
+            self.assertEqual(args[args.index("--cases") + 1], "review set/rates.jsonl")
+            self.assertNotIn("98765", json.dumps(reply))
+        path = self.cwd / draft["report"]
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved["sampling"]["cases"], "../review set/rates.jsonl")
+        saved["pending"]["cases"] = "../active/../rates.jsonl"
+        path.write_text(json.dumps(saved))
+        stale = self.invoke("status", "draft", "--agent")
+        self.assertEqual(stale["status"], "stale")
+        self.assertNotIn("next", stale)
+
     def test_compact_partial_translation_and_resume_with_spaces(self):
         name = "port with spaces"
         code = SOURCE + "".join(f"def skip{i}(v): return v.upper()\n" for i in range(300))
