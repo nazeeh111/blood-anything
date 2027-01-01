@@ -187,6 +187,9 @@ inspect the prior draft with `sync DRAFT --agent`. To recheck a trusted
 workload, repeat the original [acceleration command with `--refresh`](accelerate.md#refresh-after-a-source-change).
 Use the new `draft` and `plan` paths in the reply. The `refresh` object gives
 the prior evidence digest, preserved edit count and regression input count.
+On failure, follow `next.argv` to inspect the attempted `draft` if present.
+A bare `status` inspects the last completed trial. Keep the regression and
+repair the attempted draft before retrying the same refresh.
 An agent should obtain workload arguments from the user or a trusted project
 script. They stay out of the status reply.
 
@@ -276,7 +279,8 @@ reuse unchanged bodies. Python `i32` functions use the full syntax tree and
 invalidate connected callers and dependencies. Rust supports direct calls
 between public and private scalar functions. With stable signatures and
 line boundaries, changing a helper body does not require retranslating
-all its callers. Signature edits, a visibility change, shared state,
+all its callers. Rust line comments, doc comments and Windows line endings
+can coexist with reuse. The source digest still covers the entire file. Signature edits, a visibility change, shared state,
 uncertain bindings or explicit selections trigger a full translation.
 The worker still takes a full document per request. It stores no files.
 [Matched cold and persistent measurements](benchmarks.md#how-fast-is-translation-for-a-coding-agent)

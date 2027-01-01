@@ -124,6 +124,28 @@ pub fn other(n:i64)->i64{separate(n)*2}
             self.assertIn(incompatible, self.compare(incompatible))
             self.compare(updated)
 
+    def test_documented_rust_reuses_callers_without_treating_comments_as_code(self):
+        callers = "".join(f"/// Invoice line {i}.\npub fn price_{i}(n:i64)->i64{{rate(n)+{i}}} // net\n"
+                          for i in range(179))
+        base = "//! Tax table.\n/// Apply `rate` once.\nfn rate(n:i64)->i64{n*5} // /* per unit\n" + callers
+        self.compare(base)
+        self.assertEqual(len(self.edits.entries), 180)
+        updated = base.replace("n*5", "n*7").replace("\n", "\r\n")
+        changed, = self.compare(updated)
+        self.assertEqual(changed.strip(), "fn rate(n:i64)->i64{n*7}")
+        self.assertFalse(self.compare(updated.replace("Invoice line", "Caller")))
+        self.assertNotIn("Tax table", repr(vars(self.edits)))
+
+    def test_comment_can_hide_a_delimiter_or_reveal_a_binding(self):
+        base = "// fn extra(x:i64)->i64{x+7}\n" + MODULE
+        self.compare(base)
+        for old, new in (("// fn extra", "fn extra"), ("x * 7 }", "x * 7 // }"),
+                         ("x * 5", '"//"'), ("x * 5", "/* // */ x * 5")):
+            with self.subTest(change=new):
+                changed = base.replace(old, new)
+                self.assertIn(changed, self.compare(changed))
+                self.compare(base)
+
     def test_large_caller_uses_declared_types_of_every_unchanged_helper(self):
         helpers = "".join(f"fn part_{i}(n:i64)->i64{{n+{i}}}\n" for i in range(179))
         body = "".join(f"    total += part_{i}(n);\n" for i in range(179))

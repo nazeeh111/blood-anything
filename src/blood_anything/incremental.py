@@ -7,6 +7,7 @@ malformed output, or caller-supplied examples survive in this cache.
 from __future__ import annotations
 
 import ast
+import re
 from typing import NamedTuple
 
 from .core import Problem, digest, key
@@ -209,12 +210,15 @@ class ModuleEdits:
                 and list(stamps) == list(self.stamps))
 
     def _rust(self, filename, data):
-        # No tokens can cross a cached line boundary without literals or
-        # comments. One initial line comment is isolated and never lowered.
-        if not data.isascii() or b"\r" in data:
+        # Rust // comments stop at the physical newline. Keep every newline
+        # and fingerprint the original bytes for the report. A literal or
+        # block comment opener before a // still forces a complete parse.
+        if not data.isascii():
             return None, None
-        code = data[data.find(b"\n"):] if data.startswith((b"// ", b"//\t")) else data
-        if any(t in code for t in (b"//", b"/*", b"#", b"'", b'"', b"\\")):
+        code = data.replace(b"\r\n", b"\n") if b"\r" in data else data
+        if b"//" in code:
+            code = re.sub(rb"//[^\n]*", b"", code)
+        if any(t in code for t in (b"\r", b"/*", b"#", b"'", b'"', b"`", b"\\")):
             return None, None
         if self.report and self.report["files"][0]["path"] == filename:
             signatures = {name: sig for name, (sig, _) in self.stamps.items()}
