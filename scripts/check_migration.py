@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from test_cargo_oracle import WORKSPACE
 from test_rust_model import BUILDER
+from test_rust_index import INDEXED
+from test_rust_tuple_records import QUOTES, BATCHES as QUOTE_CASES
 from test_rust_wire import SOURCE as RUST
 from test_rust_generics import EXAMPLE, FUNCTIONS
 from test_translate_bash import PROGRAM as BASH
@@ -237,6 +239,16 @@ pub fn update(old: State, visits: u64) -> State { State { visits, ..old } }
     check(report["kind"] == "module" and report["exports"] == 3 and report["verified_samples"] >= 36, report)
 
 
+def tuples(root):
+    """Exercise signed wraparound and nested tuple receivers on both targets."""
+    (root / "quotes.rs").write_text(QUOTES)
+    (root / "cases.jsonl").write_text("".join(json.dumps(row) + "\n" for row in QUOTE_CASES))
+    report = cli(root, "translate", "quotes.rs", "draft", "--strict", "--verify",
+                 "--cases", "cases.jsonl", "--target", "both")
+    check(report["exports"] == len(QUOTE_CASES) and report["kind"] == "module"
+          and report["verified_samples"] == sum(len(row["inputs"]) for row in QUOTE_CASES), report)
+
+
 def builders(root):
     """Consuming builders change a copy. Only &mut self changes the observed argument."""
     (root / "quote.rs").write_text(BUILDER)
@@ -251,10 +263,10 @@ def builders(root):
 
 
 def sequences(root):
-    """Check position-sensitive sums with the Python and Go callers in one package."""
+    """Check Python code points, Go offsets and indexed Rust bytes in one package."""
     src = root / "src"
     src.mkdir()
-    (src / "weights.py").write_text("""def weighted(data: bytes, cutoff: int):
+    (src / "weights.py").write_text("""def weighted_cutoff(data: bytes, cutoff: int):
     return sum((i + 1) * b for i, b in enumerate(data) if b >= cutoff if b != 255)
 
 def digits(text: str):
@@ -277,8 +289,11 @@ func SumOdd(s string) int {
     return n
 }
 """)
+    (src / "indexed.rs").write_text(INDEXED)
     texts = [[s] for s in ("", "ab", "λ2", "🙂a", "aλ🙂b", "e\u0301x", "\0α\u0301🙂", "05٣９")]
-    batches = dict(weighted=[[[], -3], [[0, 128, 254, 255, 3], 2], [list(range(256)), 22]],
+    data = [[xs] for xs in ([], [58], [0, 58, 255], [255, 0, 16], list(range(256)))]
+    batches = dict(position=data, weighted=data, text_weight=texts,
+                   weighted_cutoff=[[[], -3], [[0, 128, 254, 255, 3], 2], [list(range(256)), 22]],
                    quota=[[-2, 1], [0, 0], [21, 3], [240, 7]],
                    Window=[[n] for n in (-1, 0, 1, 3, 6, 10)])
     batches.update(dict.fromkeys(("digits", "Offsets", "Count", "SumOdd"), texts))
@@ -388,7 +403,7 @@ if __name__ == "__main__":
             upgrade(Path(directory).resolve(), against)
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
-    for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices,
+    for test in (arithmetic, module, generics, workspace, shell, predicates, records, tuples, slices,
                  local_bindings, selected_local, edited_helpers, guarded_return, builders, sequences):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:

@@ -467,38 +467,64 @@ class _Rust(Cursor):
         self.take(")")
         return self.byte_views.get(source, source), refs
 
+    def _loop_iterator(self, destructure: bool, indexed: bool) -> tuple[ast.Name, bool]:
+        name, refs = self._byte_iterator()
+        if self.peek() == "." and self.peek(1) in {"copied", "cloned"}:
+            if not refs:
+                raise self.error(".copied() and .cloned() require borrowed byte items")
+            self.take(".")
+            self.take()
+            self.take("(")
+            self.take(")")
+            refs = 0
+        if destructure and not refs:
+            raise self.error("cannot match a byte value with a reference pattern")
+        if indexed:
+            self.take(".")
+            self.take("enumerate")
+            self.take("(")
+            self.take(")")
+        elif self.peek() == "." and self.peek(1) == "enumerate":
+            raise self.error("use an (index, byte) pattern with .enumerate()")
+        return ast.Name(name, ast.Load()), destructure or not refs
+
     def _loop(self) -> ast.stmt:
         kind = self.take()
-        binding = None
+        binding = index = None
         if kind == "for":
+            if self.accept("("):
+                index = self.identifier()
+                self.take(",")
             copied = self.accept("&")
             local = self.identifier()
+            if index is not None:
+                self.accept(",")
+                self.take(")")
+                if index == local and local != "_":
+                    raise self.error("enumerate requires distinct Rust index and byte bindings")
             self.take("in")
             if self._starts_iterator():
-                name, refs = self._byte_iterator()
-                if copied and not refs:
-                    raise self.error(".bytes() yields values, not references")
-                copied = copied or not refs
-                items = ast.Name(name, ast.Load())
-                if self.accept("."):
-                    if self.take() not in {"copied", "cloned"} or copied:
-                        raise self.error("expected .copied() on a borrowed byte iterator")
-                    self.take("(")
-                    self.take(")")
-                    copied = True
+                items, copied = self._loop_iterator(copied, index is not None)
             else:
+                if index is not None:
+                    raise self.error("use .enumerate() on a byte iterator")
                 items = self.expr()
                 if self._kind(items) == "utf8":
                     raise self.error("use .bytes() to iterate over a Rust string")
             if self.peek() in {"..", "..="}:
-                if copied:
-                    raise self.error("cannot destructure a range index by reference")
+                if index is not None or copied:
+                    raise self.error("use one value binding for a Rust range")
                 op = "range_inclusive" if self.take() == "..=" else "range"
                 items = _call(op, items, self.expr())
                 copied = True
             elif not isinstance(items, ast.Name):
                 raise self.error("expected a Rust range or byte slice")
             self.scopes.append({})
+            if index == "_":
+                index = None  # No position needed, keep the direct byte loop.
+            if index is not None:
+                index = self._bind(index, False)
+                self.types[index] = "u64"
             binding = ast.Name(self._bind(local, False, not copied), ast.Store())
             self.types[binding.id] = ("u8" if isinstance(items, ast.Name) else
                                       self._kind(items.args[0]) or self._kind(items.args[1]) or "i32")
@@ -510,6 +536,14 @@ class _Rust(Cursor):
         self._finish(body, False)
         if binding is not None:
             self.scopes.pop()
+            if index is not None:
+                # Both iterators count bytes, including UTF-8 continuation bytes.
+                # The range advances the usize index even after a continue.
+                if local != "_":
+                    item = ast.Subscript(items, self._read(index), ast.Load())
+                    body.insert(0, ast.Assign([binding], item))
+                binding = ast.Name(index, ast.Store())
+                items = _call("range", _call("len", items))
             return ast.For(binding, items, body, [])
         return ast.While(test, body, [])
 

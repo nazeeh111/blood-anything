@@ -13,7 +13,7 @@ import struct
 from textwrap import indent
 
 from .core import Problem, require
-from .rust_model import Model
+from .rust_model import Model, blood_field
 
 _INTS = {f"{sign}{width}" for sign in "iu" for width in (8, 16, 32, 64)}
 _FLOATS = {"f32": ">f", "f64": ">d"}
@@ -37,6 +37,8 @@ def _element(kind):
 def _words(model, kind, value):
     if kind in model.records:
         fields = model.records[kind]
+        if model.is_tuple(kind) and isinstance(value, (list, tuple)):
+            value = model.positions(kind, value)
         require(isinstance(value, dict) and value.keys() == fields.keys(),
                 f"{kind} requires exactly these fields: {', '.join(fields)}")
         for name, field in fields.items():
@@ -81,7 +83,7 @@ def _line(model, index, fn, args):
 
 
 def encode(model: Model, name: str, args) -> str:
-    """Encode one call. Pass the receiver first, records as dicts and enums by name or value."""
+    """Pass the receiver first, named records as dicts, tuple structs as arrays and enums by name or value."""
     for index, fn in enumerate(_methods(model)):
         if fn.name == name:
             return _line(model, index, fn, args)
@@ -142,7 +144,9 @@ _BAD = "fail std.Malformed { at: cursor }"
 def _read(model, kind, rust):
     """Emit a single value expression, consuming exactly its own input words."""
     if kind in model.records:
-        fields = [f"{f}: {_read(model, t, rust)}," for f, t in model.records[kind].items()]
+        if rust and model.is_tuple(kind):
+            return f"{kind}(" + ", ".join(_read(model, t, rust) for t in model.records[kind].values()) + ")"
+        fields = [f"{blood_field(f)}: {_read(model, t, rust)}," for f, t in model.records[kind].items()]
         return f"{kind} " + _block(fields)
     if kind in model.enums or kind == "bool":
         variants = ({"false": 0, "true": 1} if kind == "bool" else model.enums[kind])
@@ -203,7 +207,8 @@ def _observe(model, kind, value, rust):
         lines = [_push(" " + kind, rust)]
         for field, t in model.records[kind].items():
             lines.append(_push(f" {field}=", rust))
-            lines.extend(_observe(model, t, f"{value}.{field}", rust))
+            key = field if rust else blood_field(field)
+            lines.extend(_observe(model, t, f"{value}.{key}", rust))
         return lines
     if kind in model.enums:
         prefix = kind + "::" if rust else "."

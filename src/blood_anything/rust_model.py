@@ -45,6 +45,22 @@ class Model:
     functions: list[Method] = field(default_factory=list)
     declarations: str = ""
 
+    def is_tuple(self, kind):
+        # Tuple fields have decimal names in Rust. Identifiers cannot be numeric.
+        return "0" in self.records.get(kind, {})
+
+    def positions(self, kind, values):
+        """Use the same field order and arity for constructors and external calls."""
+        fields = self.records[kind]
+        require(len(values) == len(fields),
+                f"wrong field count for {kind} (expected {len(fields)}, got {len(values)})")
+        return dict(zip(fields, values))
+
+
+def blood_field(name):
+    """Keep the Rust spelling in the model and give positional fields Blood identifiers."""
+    return f"field{name}" if name.isdecimal() else name
+
 
 @dataclass
 class _Item:
@@ -99,16 +115,26 @@ def _declare(item: _Item, model: Model, types):
     require(not item.reason, item.reason)
     require(name.isascii() and name.isidentifier() and name not in SCALAR | {"Self", "Option", "Result", "bytes"},
             f"unsupported Rust type name {name}")
-    require(len(item.head) == 2 and item.body, f"expected a nonempty concrete {kind} {name}")
-    c = Cursor(item.body, "rust")
+    positional = kind == "struct" and item.body is None
+    if positional:
+        header = Cursor(item.head[2:], "rust")
+        body = header.group("(", ")")
+        require(body and not header.peek(), f"expected a nonempty concrete tuple struct {name}")
+    else:
+        require(len(item.head) == 2 and item.body, f"expected a nonempty concrete {kind} {name}")
+        body = item.body
+    c = Cursor(body, "rust")
     fields, variants = {}, {}
     tag = 0
     while c.peek():
         if kind == "struct":
             if c.accept("pub") and c.peek() == "(":
                 c.group("(", ")")
-            key = c.identifier()
-            c.take(":")
+            if positional:
+                key = str(len(fields))
+            else:
+                key = c.identifier()
+                c.take(":")
             field_type = c.identifier()
             require(key not in fields and (field_type in SCALAR or field_type in types),
                     f"unsupported field {name}.{key}: {field_type}")
@@ -125,7 +151,7 @@ def _declare(item: _Item, model: Model, types):
             c.take(",")
     if kind == "struct":
         model.records[name] = fields
-        return f"@derive(Copy)\npub struct {name} " + block([f"{k}: {v}" for k, v in fields.items()])
+        return f"@derive(Copy)\npub struct {name} " + block([f"{blood_field(k)}: {v}" for k, v in fields.items()])
     model.enums[name] = variants
     return f"@derive(Copy, Eq)\npub enum {name} " + block(list(variants))
 
@@ -281,8 +307,9 @@ class _Body(Cursor):
                     if not self.accept("}"):
                         raise self.error("expected a named Rust update base as the final field")
                     return _Record(kind, fields, base, deref)
-                key = self.identifier()
+                key = self.take() if self.peek().isdecimal() else self.identifier()
                 require(key not in fields, f"duplicate field {kind}.{key}")
+                require(not key.isdecimal() or self.peek() == ":", "tuple fields need an explicit value")
                 fields[key] = self.expr() if self.accept(":") else ast.Name(key, ast.Load())
                 if self.peek() != "}":
                     self.take(",")
@@ -291,8 +318,12 @@ class _Body(Cursor):
 
     def postfix(self, value):
         while True:
-            if self.accept("."):
-                value = ast.Attribute(value, self.identifier(), ast.Load())
+            if self.peek().startswith(".") and self.peek()[1:].isdecimal():
+                # The shared lexer keeps a leading decimal point with the digits.
+                value = ast.Attribute(value, self.take()[1:], ast.Load())
+            elif self.accept("."):
+                field = self.take() if self.peek().isdecimal() else self.identifier()
+                value = ast.Attribute(value, field, ast.Load())
             elif self.accept("("):
                 args = []
                 while not self.accept(")"):
@@ -375,6 +406,7 @@ class _Emit(Emitter):
         super().__init__(scalar, symbols, {}, "rust")
         self.names = names
         self.model, self.receiver, self.shadowed = model, fn.receiver, shadowed
+        self.owner = fn.owner
         self.mutable_params = fn.mutable_params
         self.mutable, self.calls = set(), set()
         # A name reused in a different scope may denote a narrower integer
@@ -426,7 +458,7 @@ class _Emit(Emitter):
             var, kind = self.expr(node.value)
             scalar = self.model.records.get(kind, {}).get(node.attr)
             require(scalar, f"unknown Rust field {kind}.{node.attr}")
-            return Value(f"{var}.{node.attr}", scalar)
+            return Value(f"{var}.{blood_field(node.attr)}", scalar)
         if isinstance(node, _Path):
             require(node.member in self.model.enums.get(node.owner, {}),
                     f"unknown enum variant {node.owner}::{node.member}")
@@ -437,7 +469,7 @@ class _Emit(Emitter):
                     and (node.base or len(fields) == len(node.fields)),
                     f"expected all declared fields of {node.kind} exactly once")
             # Keep source evaluation order even when the declaration order differs.
-            values = [f"{k}: {self.expr(v, fields[k]).code}" for k, v in node.fields.items()]
+            values = [f"{blood_field(k)}: {self.expr(v, fields[k]).code}" for k, v in node.fields.items()]
             if node.base:
                 base = self.env.get(node.base)
                 require(base and base.kind == node.kind and base.code not in self.mutable,
@@ -447,7 +479,7 @@ class _Emit(Emitter):
                 borrowed = node.base == "self" and self.receiver == "&self"
                 require(node.deref == borrowed and (not borrowed or all(fields[k] in SCALAR for k in inherited)),
                         "borrowed Rust updates require ..*self and inherited scalar fields")
-                values.extend(f"{k}: {base.code}.{k}" for k in inherited)
+                values.extend(f"{blood_field(k)}: {base.code}.{blood_field(k)}" for k in inherited)
             return Value(f"{node.kind} {{ {', '.join(values)} }}", node.kind)
         if isinstance(node, _Match):
             source, enum = self.expr(node.subject)
@@ -511,6 +543,10 @@ class _Emit(Emitter):
             if name in _TAGS:
                 return self.tag(name, args)
             require(name not in self.env, f"local {name} shadows a function")
+            kind = self.owner if name == "Self" else name
+            if self.model.is_tuple(kind):
+                require(kind not in self.symbols, f"ambiguous Rust constructor {kind}")
+                return self.value(_Record(kind, self.model.positions(kind, args)), expected)
         fn = self.symbols.get(name)
         require(fn and fn.owner == owner, f"unknown Rust function or method {name}")
         require(bool(fn.receiver) == bool(receiver), f"invalid receiver for {name}")

@@ -80,6 +80,23 @@ Structured modules also accept `mut` on named, by-value parameters. Mutable
 slice bindings are still unsupported. Run `python3 scripts/check_migration.py builders`
 to check the return, the caller's original copy and wraparound on both targets.
 
+### Keep tuple structs and newtypes
+
+Tuple fields keep their position. For example, a call to `price` below
+accepts `[[[-3],false]]` as its single argument row and returns `-3`.
+
+```rust
+pub struct Cents(pub i64);
+pub struct Quote(pub Cents, pub bool);
+
+pub fn price(q: Quote) -> i64 { q.0.0 }
+```
+
+Blood uses named fields such as `field0`. The replay interface uses arrays in
+Rust declaration order. Constructors, updates and mutable receivers are
+covered by `python3 scripts/check_migration.py tuples`. Generic tuple structs,
+tuple destructuring and unnamed tuple types remain unsupported.
+
 ### Inspect generated files
 
 In a `module` draft, `types.blood` contains declarations, `port.blood` holds
@@ -137,7 +154,22 @@ For a shared slice, `iter()` and `into_iter()` yield references. Use
 or `.cloned()` yields the integer itself. Mutable iterators and custom
 iterator methods are outside this subset.
 
-Run `python3 scripts/check_migration.py slices workspace` to compare
+Use `.enumerate()` for byte positions. This example returns the first colon's
+offset, or the length if there is no colon.
+
+```rust
+pub fn position(data: &[u8]) -> usize {
+    for (i, &b) in data.iter().enumerate() {
+        if b == b':' { return i; }
+    }
+    data.len()
+}
+```
+
+`text.bytes().enumerate()` counts UTF-8 bytes. The colon in `"λ:a"` is
+at byte offset 2. A `continue` still advances the index.
+
+Run `python3 scripts/check_migration.py slices workspace sequences` to compare
 Rust with native and WebAssembly builds. The slice tests include empty
 input and wraparound at both signed 64-bit limits.
 
