@@ -85,7 +85,7 @@ if __name__ == "__main__":
     runs = [json.loads((ROOT/"evidence"/file).read_text())["hosts"]
             for file in ("hosted.json", "repeat.json")]
     readme = (ROOT/"README.md").read_text()
-    trials = json.loads((ROOT / "evidence/trials.json").read_bytes(), object_pairs_hook=unique)
+    trials = json.loads((ROOT / "evidence/trials-0.0.30.json").read_bytes(), object_pairs_hook=unique)
     results_page = (ROOT / "docs/benchmarks.md").read_text()
     standalone = json.loads((ROOT / "evidence/command.json").read_bytes(), object_pairs_hook=unique)
     for host in standalone["hosts"]:

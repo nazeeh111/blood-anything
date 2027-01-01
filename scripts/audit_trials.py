@@ -320,11 +320,18 @@ def main():
         for i in range(0, len(encoded), 3600):
             print(f"::notice title=Trials {i//3600+1} {key(data)}::{encoded[i:i+3600]}")
     else:
-        hosts = load(args.file or ROOT / "evidence/trials.json")["hosts"]
-        require({item["engine"]["system"] for item in hosts} == {"Linux", "Darwin"} and len(hosts) == 2
-                and len({item["revision"] for item in hosts}) == 1, "expected two hosts at the same revision")
-        for host in hosts:
-            audit(host)
+        published = [
+            ("trials.json", "377b55f0efe013cd57b126ae3ca363cc9c0cc31b4c26c01bfa5df2db2988823f"),
+            ("trials-0.0.30.json", "6069e044087d42a07bdfa7f5a0585d8422f7502f4997a75c44af4dfefc581554"),
+        ]
+        for filename, sha in [(args.file, None)] if args.file else published:
+            record = load(args.file or ROOT / "evidence" / filename)
+            require(sha is None or key(record) == sha, f"published {filename} changed")
+            hosts = record["hosts"]
+            require({item["engine"]["system"] for item in hosts} == {"Linux", "Darwin"} and len(hosts) == 2
+                    and len({item["revision"] for item in hosts}) == 1, "expected two hosts at the same revision")
+            for host in hosts:
+                audit(host)
         tables = []
         if not args.file:
             tables.append(published_edits())

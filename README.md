@@ -20,7 +20,7 @@
 blood-anything go --accelerate -- python3 workload.py 4000000
 ```
 
-[Try this example](docs/benchmarks.md#can-a-python-cli-run-without-python) or [profile your own command](docs/accelerate.md). Blood Anything translates a supported hot path, checks the result and times the **whole application**, including startup and any bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back.
+[Try this example](docs/benchmarks.md#can-a-python-cli-run-without-python) or [profile your own command](docs/accelerate.md). Blood Anything translates a supported hot path, checks the result and times the **whole application**, including startup and any bridge. You get an opt-in launcher only when the gain clears the threshold. Run the original command to switch back. After editing the source, [add `--refresh`](docs/accelerate.md#refresh-after-a-source-change) to test the same migration again.
 
 **How much faster?** We turned a [two-file Python command](docs/benchmarks.md#translate-an-imported-python-function-into-a-standalone-command) using TheAlgorithms’ edit-distance function into a standalone executable. Comparing two 1,152-character strings ran **20.49× faster on Linux** and **5.94× faster on macOS**. At eight characters the Mac kept Python.
 
@@ -28,11 +28,11 @@ blood-anything go --accelerate -- python3 workload.py 4000000
 
 | Workload | Linux x64 | macOS arm64 |
 | --- | ---: | ---: |
-| 384 characters × 16 | **4.56× faster** | **2.96× faster** |
+| 384 characters × 16 | **4.46× faster** | **3.25× faster** |
 | 128 characters × 32 | Keep Python | Keep Python |
 | 8 characters × 1 | Keep Python | Keep Python |
 
-[Reproduce all 66 pairs](docs/benchmarks.md#reproduce-and-audit) · [Raw data](evidence/trials.json) · [12/12 automatic native migrations](docs/comparison.md) · [Rust head-to-head](docs/benchmarks.md#blood-anything-vs-rust2blood)
+[Reproduce all 66 pairs](docs/benchmarks.md#reproduce-and-audit) · [Raw data](evidence/trials-0.0.30.json) · [12/12 automatic native migrations](docs/comparison.md) · [Rust head-to-head](docs/benchmarks.md#blood-anything-vs-rust2blood)
 
 [Install](#install) · [Accelerate](docs/accelerate.md) · [Agents](#bring-your-coding-agent) · [Translate](#migrate-a-function) · [Demo](#try-the-offline-demo) · [Benchmarks](docs/benchmarks.md) · [Docs](llms.txt)
 
@@ -71,7 +71,7 @@ printf 'def fee(n): return 3 * n + 7\n' |
   blood-anything translate - --language python --agent
 ```
 
-Editing one function in a 2,201-line Rust file took **1.53 ms on Linux** and **2.05 ms on macOS** in the persistent worker. [Every edited reply matched full translation](docs/benchmarks.md#editing-a-2201-line-rust-module). These are medians for independent numeric functions. [See what changes when 179 functions share a helper](docs/benchmarks.md#editing-linked-rust-functions).
+Editing one function in a 2,201-line Rust file took **1.29 ms on Linux** and **1.94 ms on macOS** in the persistent worker. [Every edited reply matched full translation](docs/benchmarks.md#editing-a-2201-line-rust-module). These are medians for independent numeric functions. [See what changes when 179 functions share a helper](docs/benchmarks.md#editing-linked-rust-functions).
 
 [Persistent translation](docs/agents.md#persistent-translator) · [Agent quickstart](docs/agents.md) · [Machine contract](docs/agents.md#machine-contract) · [Portable skill](src/blood_anything/skills/blood-anything/SKILL.md)
 
