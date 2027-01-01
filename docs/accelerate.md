@@ -59,6 +59,14 @@ from the final output. It then detects the wrong intermediate value, saves
 the failing call and checks the repair. Run `python3 scripts/check_boundary.py`
 from the checkout to reproduce it.
 
+### A Python driver with an imported function
+
+When the command directly prints the result of one function from a sibling
+file, the translator can compile the function, its helpers and argument
+handling into one executable. A change to either file invalidates the trial.
+[Try the two-file command](translation.md#call-a-function-from-the-next-file)
+using the original Python edit-distance implementation.
+
 ### Other standalone commands
 
 A [Python stdin program](translation.md#translate-a-python-command) or

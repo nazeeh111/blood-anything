@@ -21,6 +21,8 @@ Work from the user's project on Linux or macOS. Use `blood-anything` on PATH or
 Use `-f NAME` to select a function and its helpers, `--strict` to require complete
 coverage, or `--app` for Python stdin and Python/JS/TS argv commands. For
 inline text, use MCP `translate_source` or `translate - --language python --agent`.
+For a Python driver that directly prints a call imported from a sibling,
+preview the driver with `--app` and inspect the definition in `entries`.
 For repeated previews, pipe JSON Lines to `blood-anything serve` with `id`,
 `language` and `source`. Check both `ok` and `result.emitted`.
 

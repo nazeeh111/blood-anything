@@ -141,6 +141,40 @@ For a trusted command, [`go --accelerate`](accelerate.md#start-with-a-command)
 can choose this boundary automatically. The executable starts directly in
 Blood. The original Python file stays in place.
 
+### Call a function from the next file
+
+A Python command can also import a function directly from one sibling
+module. This example uses the [unchanged edit-distance function](../examples/distance/upstream/levenshtein_distance.py)
+in the repository. Start in a fresh directory with a copy of that file.
+
+```sh
+cat > compare.py <<'PY'
+import sys
+from levenshtein_distance import levenshtein_distance as score
+print(score(sys.argv[1], sys.argv[2]))
+PY
+
+python3 compare.py kitten sitting
+blood-anything translate compare.py draft --app --preview --agent
+blood-anything translate compare.py draft --app --verify --target both
+blood-anything export draft native-out
+./native-out/app kitten sitting
+```
+
+Expect `3` from both commands. The preview identifies the real definition
+in `levenshtein_distance.py`. `compare.py` remains the executable reference.
+[Automatic acceleration](accelerate.md) can also select this boundary with
+`blood-anything go --accelerate -- python3 compare.py kitten sitting`.
+
+Use a direct call to one named function imported with `from module import name`.
+An alias is fine. The driver can use positional arguments or `input()`.
+The sibling can have its own local helpers. Package imports, additional
+local modules and import-time work need a separate integration. Use the same
+interpreter for the CLI and original with normal script lookup and cache
+settings. The verifier checks for package shadows and stale bytecode.
+After changing the helper, inspect `blood-anything sync draft --agent`.
+A saved regression follows the driver into a compatible update.
+
 ## Translate a Node command
 
 The following JavaScript command calls a TypeScript function. Save the two
