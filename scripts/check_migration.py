@@ -322,12 +322,29 @@ pub fn charge(mut n: i32) -> i32 {
 #[test] fn bulk_order() { assert!(charge(1000) > 0); }
 """
     source.write_text(original)
-    options = ["translate", "shop.rs", "draft", "-f", "charge", "--strict", "--verify", "--rust-tests"]
+    options = ["translate", "shop.rs", "draft", "-f", "charge", "--strict", "--verify", "--rust-tests",
+               "--target", "both"]
     report = cli(root, *options)
-    check(report["rust_tests"]["native_calls"] == 1 and report["rust_tests"]["runs"] == 2, report)
+    check(report["targets"] == ["native", "wasm"] and report["rust_tests"]["native_calls"] == 1
+          and report["rust_tests"]["runs"] == 2, report)
     session = Session.from_path(root / "draft/blood-anything.json", read_only=True)
     evidence = session.audit()
     build = session.root / evidence["directory"]
+    # Exercise the documented Rust client with the detached bundle, outside the draft.
+    bundle = detached(root, "bundle", "native")
+    (root / "order.rs").write_text('''#[path = "bundle/bridge.rs"]
+mod bridge;
+
+fn main() {
+    assert_eq!(bridge::call_port_charge(1000), Ok(995));
+}
+''')
+    subprocess.run(["rustc", "--edition=2021", "order.rs", "-L", "native=bundle", "-o", "order"],
+                   cwd=root, check=True, timeout=180)
+    subprocess.run([root / "order"], cwd=root, check=True, timeout=30,
+                   env=dict(os.environ, LD_LIBRARY_PATH=str(bundle), DYLD_LIBRARY_PATH=str(bundle)))
+    check(cli(root, "audit", "--export", bundle)["status"] == "intact", "bundle changed")
+    print("Ran the detached Rust client through the exported bridge.")
     altered = root / "broken-bridge"
     altered.mkdir()
     library = evidence["build"]["native"]["file"]
@@ -454,4 +471,7 @@ if __name__ == "__main__":
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())
-                print(f"Passed {test.__name__} on native and WebAssembly", flush=True)
+                if test is rust_caller:
+                    print("Passed Rust input replay on both targets and caller substitution on native", flush=True)
+                else:
+                    print(f"Passed {test.__name__} on native and WebAssembly", flush=True)

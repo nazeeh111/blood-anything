@@ -217,8 +217,8 @@ checks `charge(1000) > 0`, the bridge must return exactly `995`.
 [Run the broken binding example](../scripts/check_migration.py) with
 `python3 scripts/check_migration.py rust_caller`.
 
-- `rust_tests.mode = native` reports the actual calls from Rust into Blood
-  per run. Recursion inside Blood adds no bridge calls. The draft retains
+- With `rust_tests.mode = native`, `native_calls` counts calls from Rust into
+  Blood per run. Recursion inside Blood adds no bridge calls. The draft retains
   the call order and both runs' hashes for offline audit.
 - `rust_tests.mode = inputs` reports why the suite supplied inputs only.
   A Wasm-only check or a selection with floating-point or tagged returns
