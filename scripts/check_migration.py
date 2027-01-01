@@ -162,6 +162,36 @@ def local_bindings(root):
     check(cli(root, "status", "draft")["status"] == "stale", "missed a changed JS dependency")
 
 
+def selected_local(root):
+    """A blocked public result must not hide a measured, replayable helper."""
+    from blood_anything.command import draft_hot_module
+    from blood_anything.profile import inventory, rank
+
+    sources = {
+        "app.mjs": "import {report} from './cart.mjs';\nconsole.log(report(8));\n",
+        "cart.mjs": ("import {tax} from './rate.mjs';\nfunction cost(n) { return tax(n * 3); }\n"
+                     "export function report(n) { return {value: cost(n)}; }\n"),
+        "rate.mjs": "export const tax = n => n + 2;\n",
+    }
+    for name, source in sources.items():
+        (root / name).write_text(source)
+    # Keep frame selection reproducible even on machines too fast to sample this call.
+    repo = inventory(root)
+    nodes = {name: dict(name=name, file="cart.mjs", line=line, calls=1, ms=ms)
+             for name, line, ms in [("report", 3, 60), ("cost", 2, 35)]}
+    report = dict(inventory=repo, nodes=nodes, edges=[], notes=[],
+                  candidates=rank(nodes, {}, 100, repo["files"]))
+    draft_hot_module(report, root, root / ".blood-anything", ["node", "app.mjs"])
+    draft = report["draft"]
+    check(draft.get("local_binding") and draft["function"] == "cost"
+          and (draft["emitted"], draft["exports"]) == (2, 1), draft)
+    result = cli(root, "verify", draft["directory"], "--target", "both", "--count", "9")
+    check(result["verified_samples"] == 9 and result["targets"] == ["native", "wasm"], result)
+    check(all((root / k).read_text() == v for k, v in sources.items()), "profiled modules changed")
+    (root / "rate.mjs").write_text(sources["rate.mjs"].replace("+ 2", "+ 3"))
+    check(cli(root, "status", draft["directory"])["status"] == "stale", "upstream change missed")
+
+
 def predicates(root):
     """Single build across Python, JavaScript and TypeScript callers."""
     src = root / "src"
@@ -359,7 +389,7 @@ if __name__ == "__main__":
         print("Passed two-compiler draft replay, artifact checks and reference mismatch")
         raise SystemExit(0)
     for test in (arithmetic, module, generics, workspace, shell, predicates, records, slices,
-                 local_bindings, edited_helpers, guarded_return, builders, sequences):
+                 local_bindings, selected_local, edited_helpers, guarded_return, builders, sequences):
         if len(sys.argv) == 1 or test.__name__ in sys.argv[1:]:
             with TemporaryDirectory(prefix="ba-check-") as directory:
                 test(Path(directory).resolve())

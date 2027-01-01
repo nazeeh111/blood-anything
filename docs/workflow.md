@@ -45,6 +45,12 @@ commands it can try the source file passed to the program. Inspect the result
 in `.blood-anything/draft/port/` and the skipped functions in
 `.blood-anything/draft/translation.json`. A repeat keeps your edits.
 
+For Node, a supported command takes priority, followed by measured public
+functions. If neither translates, `go` can select a measured private function
+in an unchanged `.mjs` or `.mts` module. The declaration must be unambiguous
+and its local imports must be free of top-level work. Node 24 can replay it
+without adding an export to your code.
+
 Run `blood-anything verify .blood-anything/draft` to test that draft against
 trusted code. Importing a module can run top-level statements. Keep workload
 drivers separate from pure libraries or guard the Python entry point with

@@ -52,6 +52,36 @@ def recommendations(report):
     return "\n".join(lines)
 
 
+def _local_lines(root, path, graph, files):
+    """Only replay unambiguous declarations from an unchanged, importable graph."""
+    from collections import Counter
+    from .core import digest
+    from .translate import _closure
+    from .translate_js import _chunks
+    from .translate_js_app import validate_helper
+    from .translate_links import _js_tokens, js_dependencies
+
+    # V8 reports names and locations, even for nested methods. A helper
+    # that shares its line with another declaration needs explicit selection.
+    lines = Counter()
+    try:
+        deps = _closure([path], graph)
+        linked = js_dependencies(root, root / path, [])
+        require(all(p.name == "package.json" or p.relative_to(root).as_posix() in deps
+                    for p in linked), "incomplete profiled import graph")
+        for rel in sorted(deps):
+            data = within(root, rel).read_bytes()
+            require(digest(data) == files[rel].get("sha256"), "source changed since profiling")
+            source = data.decode("utf-8-sig")
+            validate_helper(source, rel)
+            if rel == path:
+                for tokens, _ in _chunks(*_js_tokens(path, source)):
+                    lines.update({tokens[0].line, tokens[-1].line})
+    except (Problem, OSError, UnicodeError, RecursionError):
+        return set()
+    return {line for line, count in lines.items() if count == 1}
+
+
 def _draft_choice(report, root, cmd, selection=None):
     """Check measured entry points in rank order, without running or writing them."""
     from .translate import _closure, _lower_modules
@@ -70,20 +100,20 @@ def _draft_choice(report, root, cmd, selection=None):
         for ident in sorted(group - internal or group):
             node = nodes[ident]
             if node["file"] in files and node["name"].isidentifier():
-                entries[node["file"], node["name"], node.get("line")] = None
+                entries[node["file"], node["name"], node.get("line")] = node.get("ms", 0)
                 names.setdefault(node["file"], set()).add(node["name"])
     if report["candidates"]:
         # Lower each entry file with its own dependency closure once. A helper
         # emitted for a blocked caller is not itself a successful entry point.
         graph = {p: f["local"] for p, f in files.items()}
-        checked, declined = {}, []
+        checked, declined, local = {}, [], []
         skipped = 0
         diagnostic = chosen = None
-        for path, name, line in entries:
+        for (path, name, line), elapsed in entries.items():
             if path not in checked:
                 paths = [within(root, p) for p in sorted(_closure([path], graph))]
-                # Explicit selection would force an export for an inaccessible
-                # JS helper. Node can replay only the module's original exports.
+                # Find existing public boundaries first. Passing explicit names
+                # here would give private JS helpers the same preference.
                 wanted = set() if files[path].get("language") in {"JavaScript", "TypeScript"} else names[path]
                 try:
                     records, _ = _lower_modules(paths, root, wanted, entry_file=path, track_bodies=False)
@@ -100,11 +130,29 @@ def _draft_choice(report, root, cmd, selection=None):
                     break
                 if row["status"] == "blocked":
                     diagnostic = diagnostic or (path, name)
+                elif (row["status"] == "emitted" and line and elapsed > 0
+                      and Path(cmd[0]).name == "node" and path.endswith((".mjs", ".mts"))):
+                    local.append((path, name, line, skipped))
                 error = row.get("reason", "not exported by the original module")
             skipped += 1
             if len(declined) < 3:
                 reason = error or "no matching top-level function at the measured line"
                 declined.append(dict(source=path, function=name, reason=reason.partition("\n")[0][:160]))
+        if not chosen and local:
+            lines = {}
+            for path, name, line, before in local:
+                if path not in lines:
+                    lines[path] = _local_lines(root, path, graph, files)
+                if line in lines[path]:
+                    chosen = path, name
+                    skipped = before
+                    del declined[before:]
+                    selection["local_binding"] = True
+                    report["notes"].append("Selected a measured local helper. Verification uses Node 24 "
+                                           "to observe the binding without changing the module's exports.")
+                    break
+                if before < len(declined):
+                    declined[before]["reason"] = "cannot confirm an unchanged, declaration-only module at this line"
         if declined:
             selection.update(declined=declined, declined_count=skipped)
             first = declined[0]
@@ -144,18 +192,17 @@ def _entry_script(root, cmd, files):
     if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
         return
     try:
-        source = path.read_text(encoding="utf-8-sig" if node else "utf-8")
+        from .translate import _render
         if node:
-            from .translate_js_app import parse_command, check_args
-            command = parse_command(source, path.name)
-            check_args(command.params, [cmd[2:]])
+            # Parsing the driver alone assumes every import returns an integer.
+            # Lower linked bodies and check argv before preferring a whole app.
+            _render(path, [path], path.parent, (), True, None, [cmd[2:]])
         else:
             from .translate_app import check_args, parse_program
-            _, params, argv, sibling = parse_program(source, path)
+            _, params, argv, sibling = parse_program(path.read_text(encoding="utf-8"), path)
             if sibling is not None:
                 # Confirm the named entry and its actual sibling signature. A
                 # driver alone cannot tell us if that function can be lowered.
-                from .translate import _render
                 _render(path, [path], path.parent, (), True, None, None)
             if argv:
                 check_args(params, [cmd[2:]])

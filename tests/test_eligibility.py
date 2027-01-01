@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from blood_anything.command import draft_hot_module
+from blood_anything.command import _draft_choice, draft_hot_module
 from blood_anything.core import load
 from blood_anything.profile import inventory, rank
 from blood_anything.translate import _lower_modules
@@ -87,7 +87,7 @@ class Eligibility(unittest.TestCase):
         self.assertFalse(self.draft.exists())
         self.assertIn("measured line", " ".join(report["notes"]))
 
-    def test_javascript_requires_a_real_export_to_replay(self):
+    def test_javascript_prefers_a_measured_public_export(self):
         (self.root / "fees.mjs").write_text(
             "function privateFee(n) { return n * 2; }\n"
             "export function bill(n) { return privateFee(n) + 1; }\n")
@@ -96,6 +96,60 @@ class Eligibility(unittest.TestCase):
         draft = report["draft"]
         self.assertEqual((draft["function"], draft["exports"], draft["emitted"]), ("bill", 1, 2))
         self.assertIn("not exported", draft["declined"][0]["reason"])
+        self.assertNotIn("local_binding", draft)
+
+    def test_measured_private_esm_helper_keeps_its_real_dependencies(self):
+        (self.root / "rate.mjs").write_text("export const tax = n => n + 2;\n")
+        source = ("import {tax} from './rate.mjs';\nfunction cost(n) { return tax(n * 3); }\n"
+                  "export function report(n) { return {value: cost(n)}; }\n")
+        (self.root / "cart.mjs").write_text(source)
+        (self.root / "app.mjs").write_text("import {report} from './cart.mjs';\nconsole.log(report(8));\n")
+        report = self.profile([("report", "cart.mjs", 3, 60), ("cost", "cart.mjs", 2, 35)])
+        draft_hot_module(report, self.root, self.work, ["node", "app.mjs"])
+        draft = report["draft"]
+        self.assertEqual((draft["source"], draft["function"], draft["exports"], draft["emitted"]),
+                         ("cart.mjs", "cost", 1, 2))
+        self.assertTrue(draft["local_binding"])
+        self.assertIn("Node 24", " ".join(report["notes"]))
+        self.assertEqual([d["function"] for d in draft["declined"]], ["report"])
+        self.assertEqual(draft["declined_count"], 1)
+        saved = load(self.draft / "translation.json")
+        self.assertEqual(saved["selected"], ["cost"])
+        self.assertEqual({r["path"] for r in saved["files"]}, {"cart.mjs", "rate.mjs"})
+        self.assertEqual((self.root / "cart.mjs").read_text(), source)
+
+    def test_local_fallback_needs_a_unique_measured_node_declaration(self):
+        source = "const cost = (n: number): number => n * 3;\n"
+        helper = self.root / "cart.mts"
+        helper.write_text(source)
+        cmd = ["node", "app.mjs"]
+        for line, elapsed, command in ((1, 40, cmd), (2, 40, cmd), (1, 0, cmd), (1, 40, ["python3", "app.py"])):
+            with self.subTest(line=line, elapsed=elapsed, command=command):
+                report = self.profile([("cost", "cart.mts", line, elapsed)])
+                info = {}
+                expected = ("cart.mts", "cost") if line == 1 and elapsed and command == cmd else (None, None)
+                self.assertEqual(_draft_choice(report, self.root, command, info), expected)
+                if expected[0]:
+                    self.assertEqual(info, {"function": "cost", "local_binding": True})
+        report = self.profile([("cost", "cart.mts", 1, 30)])
+        helper.write_text(source.replace("* 3", "* 4"))
+        self.assertEqual(_draft_choice(report, self.root, cmd), (None, None))
+
+    def test_private_fallback_skips_methods_and_import_effects(self):
+        local = "function cost(n) { return n + 2; }"
+        for source in ("class Cart { cost(n) { return n; } }\n" + local,
+                       local + " function other(n) { return {cost(x) { return x; }}.cost(n); }",
+                       local + "\nconsole.log(cost(1));"):
+            with self.subTest(source=source):
+                (self.root / "cart.mjs").write_text(source)
+                report = self.profile([("cost", "cart.mjs", 1, 60)])
+                self.assertEqual(_draft_choice(report, self.root, ["node", "app.mjs"]), (None, None))
+        (self.root / "setup.mjs").write_text("export const rate = n => n;\nconsole.log('setup');\n")
+        for gap in ("", "/* skipped by the inventory scanner */"):
+            (self.root / "cart.mjs").write_text(f"import {{rate}} from {gap} './setup.mjs';\n" + local)
+            report = self.profile([("cost", "cart.mjs", 2, 60)])
+            self.assertEqual(_draft_choice(report, self.root, ["node", "app.mjs"]), (None, None))
+            self.assertIn("declaration-only", " ".join(report["notes"]))
 
     def test_preflight_batches_same_file_and_caps_diagnostics(self):
         self.script.write_text("".join(f"def f{i}(n): return {{'value': n}}\n" for i in range(10))

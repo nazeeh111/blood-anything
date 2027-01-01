@@ -26,6 +26,10 @@ or point the agent to the [portable skill](../src/blood_anything/skills/blood-an
 > edge cases. Time the application. Show the smallest failure or the evidence
 > path and how to roll back. Keep the original selected.
 
+After `go --agent -- node app.mjs`, look for `draft.local_binding`. If true,
+review the selected private helper and its imports before verification with
+Node 24. This checks a function. Integrating the full application is separate.
+
 ## Preview an unfamiliar project
 
 ```sh
