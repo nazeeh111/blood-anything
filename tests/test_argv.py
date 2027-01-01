@@ -12,6 +12,35 @@ from blood_anything.build import application
 from blood_anything.core import Problem, open_seal, un64, wire
 from blood_anything.process import observe, payload
 from blood_anything.session import Failure, Session
+from blood_anything.translate_argv import main_function
+
+
+class CommandEmitter(unittest.TestCase):
+    def test_python_requires_positions_and_reads_codepoints_on_both_targets(self):
+        main = main_function("port_fits", ["str", "i32", "str"], "bool", python=True)
+        self.assertIn("std.json.decode(input.to_str()?)?", main)
+        self.assertIn("} else { std.os.args() }", main)
+        check = "if args.len() < 3 { fail std.Malformed { at: args.len() } }"
+        self.assertLess(main.index(check), main.index("ba_codepoints(args[0])"))
+        self.assertEqual(main.count("priv fn ba_codepoints"), 1)
+        self.assertIn("bytes.push_u32_le(point)", main)
+        self.assertIn("let value1: i32 = std.num.parse_i32(args[1])?", main)
+        self.assertNotIn("is_empty()", main)
+        self.assertIn("port_fits(value0.view_of(), value1, value2.view_of())", main)
+        self.assertIn('write_out(if answer { "True\\n" } else { "False\\n" })?', main)
+
+    def test_node_keeps_defaults_and_python_has_no_fallback(self):
+        node = main_function("entry", ["utf16", "i32"], "bool")
+        self.assertIn("if args.len() > 0 { ba_argv_utf16le(args[0]) } else { [] }", node)
+        self.assertIn("if args.len() > 1 && !args[1].is_empty() { std.num.parse_i32(args[1])? } else { 0 }", node)
+        self.assertIn('write_out("$answer\\n")?', node)
+        py = main_function("entry", ["i32"], "i32", python=True)
+        self.assertNotIn("else { 0 }", py)
+        self.assertNotIn("priv fn", py)
+        self.assertIn('write_out("$answer\\n")?', py)
+        for python, kind in ((True, "utf16"), (False, "str")):
+            with self.subTest(kind=kind), self.assertRaises(Problem):
+                main_function("entry", [kind], "i32", python=python)
 
 
 class Arguments(unittest.TestCase):

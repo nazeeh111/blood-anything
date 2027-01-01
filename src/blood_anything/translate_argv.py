@@ -18,11 +18,13 @@ priv fn ba_argv_utf16le(text: str) -> Vec<u8> {
 """
 
 
-def main_function(symbol: str, params: list[str], result: str) -> str:
-    """Bridge a supported Node command, preserving missing-argument defaults."""
+def main_function(symbol: str, params: list[str], result: str, *, python=False) -> str:
+    """Read required Python arguments or defaulted Node arguments."""
+    text = "str" if python else "utf16"
+    convert = "ba_codepoints" if python else "ba_argv_utf16le"
     require(isinstance(symbol, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol)
-            and symbol not in ("main", "ba_argv_utf16le"), "invalid Blood entry symbol")
-    require(isinstance(params, list) and len(params) <= 256 and all(t in ("utf16", "i32") for t in params),
+            and symbol not in ("main", convert), "invalid Blood entry symbol")
+    require(isinstance(params, list) and len(params) <= 256 and all(t in (text, "i32") for t in params),
             "expected at most 256 text or signed decimal arguments")
     require(result in ("i32", "bool"), "expected an integer or boolean command result")
 
@@ -40,23 +42,35 @@ def main_function(symbol: str, params: list[str], result: str) -> str:
             "    std.json.decode(input.to_str()?)?",
             "} else { std.os.args() }",
         ]
+        if python:
+            lines.append(f"if args.len() < {len(params)} {{ fail std.Malformed {{ at: args.len() }} }}")
     values = []
     for i, kind in enumerate(params):
-        present = f"args.len() > {i}"
-        if kind == "utf16":
+        if kind == text:
             target_type = "Vec<u8>"
-            read, default = f"ba_argv_utf16le(args[{i}])", "[]"
+            read, default = f"{convert}(args[{i}])", "[]"
             values.append(f"value{i}.view_of()")
         else:
             target_type = "i32"
-            present += f" && !args[{i}].is_empty()"
             read, default = f"std.num.parse_i32(args[{i}])?", "0"
             values.append(f"value{i}")
-        lines.append(f"let value{i}: {target_type} = if {present} {{ {read} }} else {{ {default} }}")
+        if not python:
+            present = f"args.len() > {i}"
+            if kind == "i32":
+                present += f" && !args[{i}].is_empty()"
+            read = f"if {present} {{ {read} }} else {{ {default} }}"
+        lines.append(f"let value{i}: {target_type} = {read}")
     lines.append(f'let answer: {result} = {symbol}({", ".join(values)})')
-    lines.append('std.sys.Stdio.write_out("$answer\\n")?')
+    if python and result == "bool":
+        lines.append('std.sys.Stdio.write_out(if answer { "True\\n" } else { "False\\n" })?')
+    else:
+        lines.append('std.sys.Stdio.write_out("$answer\\n")?')
     body = "\n        ".join(lines)
-    helper = _UTF16 if "utf16" in params else ""
+    if "str" in params:
+        from .translate_app import CODEPOINTS
+        helper = CODEPOINTS
+    else:
+        helper = _UTF16 if "utf16" in params else ""
     return f"""{helper}pub fn main() fails {{ {errors} }} {{
     provide {{ std.sys.Host }} {{
         {body}

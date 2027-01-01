@@ -324,7 +324,7 @@ def _alternatives(parsed, wanted, missing):
 def _render(source, paths, base, functions, app, entry_file, custom, *, inline=None, primary=None):
     """Use the same parser, selection, reporting and package text for files and snippets."""
     wanted = set(functions)
-    node = False
+    node = python_argv = False
     rust_input = None
     if not app and source.suffix == ".rs" and len(paths) == 1 and source.name == paths[0].name:
         raw = source.read_bytes() if inline is None else inline
@@ -357,8 +357,8 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
                 paths += [path for path in dependencies if path.name != "package.json"]
             wanted = {ENTRY}
         else:
-            from .translate_app import parse_app
-            entry, params = parse_app(original.decode("utf-8"))
+            from .translate_app import parse_command
+            entry, params, python_argv = parse_command(original.decode("utf-8"))
             wanted = {entry}
             if "str" in params:
                 hints = {entry: params}
@@ -404,12 +404,23 @@ def _render(source, paths, base, functions, app, entry_file, custom, *, inline=N
         entry, = wanted
         spec = units[0][2][entry]
         summary.update(kind="app", entry=entry, arity=len(spec["params"]), app_result=spec["result"], exports=0)
-        if node:
+        if node or python_argv:
             from .translate_argv import main_function
-            summary["node_args"] = spec["params"]
+            summary["node_args" if node else "python_args"] = spec["params"]
+            main = main_function(spec["symbol"], spec["params"], spec["result"], python=python_argv)
         else:
             from .translate_app import main_function
-        main = main_function(spec["symbol"], spec["params"], spec["result"])
+            main = main_function(spec["symbol"], spec["params"], spec["result"])
+        if custom is not None:
+            # Validate caller examples during static preview and before writing a draft.
+            if node:
+                from .translate_js_app import check_args
+                check_args(spec["params"], custom)
+            elif python_argv:
+                from .translate_app import check_args
+                check_args(spec["params"], custom)
+            else:
+                require(custom and all(isinstance(s, str) for s in custom), "expected JSONL stdin strings")
     files = {}
     if generated:
         if app:
@@ -543,17 +554,23 @@ def _prepare(base, out, units, report, *, target, custom, count, seed, low, high
         port = dict(kind="app", dir="port", entry="main",
                     targets=["native", "wasm"] if target == "both" else ["native"])
         requests = custom
-        if "node_args" in report:
-            from .translate_js_app import check_args, sample_args
-            from .translate_links import js_dependencies
-            params = port["node_args"] = report["node_args"]
-            dependencies = js_dependencies(base, original, report["files"])
-            require({p.relative_to(base).as_posix(): h for p, h in dependencies.items()} == report["dependencies"],
-                    "application imports changed")
+        if "node_args" in report or "python_args" in report:
+            if "node_args" in report:
+                from .translate_js_app import check_args, sample_args
+                from .translate_links import js_dependencies
+                params = port["node_args"] = report["node_args"]
+                dependencies = js_dependencies(base, original, report["files"])
+                require({p.relative_to(base).as_posix(): h for p, h in dependencies.items()} == report["dependencies"],
+                        "application imports changed")
+                program = "node"
+            else:
+                from .translate_app import check_args, sample_args
+                params = port["python_args"] = report["python_args"]
+                program = "python3"
             if requests is None:
                 requests = sample_args(params, count, seed, low, high)
             check_args(params, requests)
-            program, protocol = "node", "argv"
+            protocol = "argv"
         else:
             if requests is None:
                 batch, = cases(units[0][2], count, seed, low, high)
@@ -825,14 +842,15 @@ def verify_draft(out: Path, *, target=None, inputs=None, count=None, seed=None, 
                                         primary=report.get("selection", {}).get("primary"))
     if node:
         from .translate_js_app import ENTRY
-        require(report["entry_file"] == records[0]["path"] and report["entry"] == ENTRY
+        require("python_args" not in report and report["entry_file"] == records[0]["path"] and report["entry"] == ENTRY
                 and units and ENTRY in units[0][2] and units[0][2][ENTRY]["params"] == report["node_args"],
                 "application signature changed")
     elif report.get("kind") == "app":
-        from .translate_app import parse_app
-        require(len(paths) == 1, "expected a single Python application")
-        entry, params = parse_app(paths[0].read_text(encoding="utf-8"))
-        require(entry == report["entry"] and report["arity"] == len(params)
+        from .translate_app import parse_command
+        require(len(paths) == 1 and "node_args" not in report, "expected a single Python application")
+        entry, params, argv = parse_command(paths[0].read_text(encoding="utf-8"))
+        require(argv == ("python_args" in report) and (not argv or params == report["python_args"])
+                and entry == report["entry"] and report["arity"] == len(params)
                 and hints == ({entry: params} if "str" in params else {})
                 and units and list(units[0][2]) == [entry] and units[0][2][entry]["params"] == params,
                 "application signature changed")
@@ -857,7 +875,6 @@ def translate(source: Path, out: Path, *, functions=(), languages=None, verify=F
     require(not preview or not (check or verify), "--preview cannot run --check or --verify")
     out = out.parent.resolve() / out.name
     require(not app or target != "wasm", "choose native or both for applications")
-    require(verify or not app or inputs is None, "use --verify for --app with --cases")
     inputs = _case_path(inputs)
     custom = _batches(inputs)
     pending = _sampling(out, target, inputs, count, seed, low, high)

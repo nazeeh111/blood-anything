@@ -167,6 +167,10 @@ def _node_addon(out, exports):
              "-o", "addon.node"], out)
 
 
+def _argv_json(config):
+    return bool(config.get("node_args") or config.get("python_args"))
+
+
 def build(root, config, *, compiler="blood", destination=None, db=None):
     kind = config.get("kind")
     require(kind in ("app", "library"), "port.kind must be app or library")
@@ -210,7 +214,7 @@ def build(root, config, *, compiler="blood", destination=None, db=None):
                     folder, timeout=900, env=wasm_env)
             abi["wasm"] = {"file": "app.wasm", "sha256": file_hash(out / "app.wasm")}
             launcher = (ROOT / "runtime" / "wasi.mjs").read_text()
-            if config.get("node_args"):
+            if _argv_json(config):
                 marker = "const argvAsStdin = false;"
                 require(launcher.count(marker) == 1, "missing WASI argument transport")
                 launcher = launcher.replace(marker, "const argvAsStdin = true;")
@@ -263,7 +267,7 @@ def targets(root, config, *, compiler="blood", shared=None, db=None):
                 and app == ("exports" not in abi)
                 and all(name in abi for name in requested)
                 and (not app or "wasm" not in requested or
-                     bool(config.get("node_args")) == (abi["wasm"].get("stdin") == "argv-json"))
+                     _argv_json(config) == (abi["wasm"].get("stdin") == "argv-json"))
                 and abi["entry"] == config["entry"]
                 and abi["sources"] == blood_sources(within(root, config["dir"]))
                 and abi["compiler"] == compiler_info(compiler, root, db=db)[1], "shared package changed")

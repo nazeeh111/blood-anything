@@ -334,6 +334,31 @@ class Sync(unittest.TestCase):
         self.assertIn("8i32", body)
         self.assertIn("4i32", body)
 
+    def test_same_signature_cannot_switch_between_stdin_and_python_argv(self):
+        body = "def fee(n): return n + 1\n"
+        stdin = body + "print(fee(int(input())))\n"
+        argv = "import sys\n" + body + "print(fee(int(sys.argv[1])))\n"
+        for i, (before, after) in enumerate(((argv, stdin), (stdin, argv))):
+            old = self.root / f"before-{i}"
+            self.f.write_text(before)
+            translate(self.f, old, app=True)
+            saved = snapshot(old)
+            self.f.write_text(after)
+            result = sync(old, destination=self.new)
+            self.assertEqual(result["status"], "blocked", result)
+            self.assertIn("contract changed", str(result["blockers"]))
+            self.assertFalse(self.new.exists())
+            self.assertEqual(saved, snapshot(old))
+
+    def test_python_argv_signature_is_bound_to_the_generator_baseline(self):
+        self.f.write_text("import sys\ndef fee(n): return n + 1\nprint(fee(int(sys.argv[1])))\n")
+        translate(self.f, self.old, app=True)
+        path = self.old / "translation.json"
+        report = load(path)
+        self.assertEqual(report.pop("python_args"), ["i32"])
+        save(path, report)
+        self.assertIn("baseline changed", str(sync(self.old)["blockers"]))
+
     def test_node_application_import_and_package_scope_are_part_of_sync(self):
         main = self.src / "main.mjs"
         main.write_text('import {fee} from "./price.mjs";\n'

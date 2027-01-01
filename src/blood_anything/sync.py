@@ -69,7 +69,8 @@ def generation_key(report, base=None):
     """Bind a draft to its generator and immutable selection, excluding later verification."""
     data = {name: report[name] for name in (
         "source_root", "selection", "selected", "entry_file", "hints", "kind", "entry",
-        "arity", "app_result", "node_args", "dependencies", "watch", "sources", "emitted", "exports", "partial",
+        "arity", "app_result", "node_args", "python_args", "dependencies", "watch",
+        "sources", "emitted", "exports", "partial",
     ) if name in report}
     data["files"] = [{name: rec[name] for name in (
         "path", "language", "sha256", "functions", "output", "imports", "protocol", "error", "replay",
@@ -392,7 +393,7 @@ def _regenerate(out, old, stage, result, *, reuse=False):
                           if "reason" in fn)
         if not issues:
             issues.append("No supported function bodies remain.")
-    if app and (any(old.get(k) != new.get(k) for k in ("arity", "node_args", "entry", "hints"))
+    if app and (any(old.get(k) != new.get(k) for k in ("arity", "node_args", "python_args", "entry", "hints"))
                 or "app_result" in old and old["app_result"] != new["app_result"]):
         result["blockers"].append("Application entry, input or output contract changed. Review a fresh translation.")
     if custom is not None and not app and not module:

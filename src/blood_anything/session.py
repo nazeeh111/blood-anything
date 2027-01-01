@@ -6,6 +6,7 @@ from functools import cached_property
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 from time import time_ns
 
@@ -104,10 +105,13 @@ class Session:
         p = self.port
         require(isinstance(p, dict), "expected a port object")
         kind = p.get("kind")
-        permit = {"command": {"command"}, "app": {"dir", "entry", "targets", "node_args", "operations"},
+        permit = {"command": {"command"},
+                  "app": {"dir", "entry", "targets", "node_args", "python_args", "operations"},
                   "library": {"dir", "entry", "adapters", "node", "calls"}}
         require(kind in permit and not (set(p) - {"kind", "sources"} - permit[kind]),
                 "invalid port configuration, use command, app or library")
+        require(len({"node_args", "python_args", "operations"}.intersection(p)) <= 1,
+                "choose one application input signature")
         if "operations" in p:
             names = p["operations"]
             require(self.protocol == "stdio" and _arrays(names) and names
@@ -117,6 +121,13 @@ class Session:
             require(self.protocol == "argv" and len(self.original) == 2
                     and Path(self.original[0]).name == "node" and _arrays(p["node_args"])
                     and all(t in ("i32", "utf16") for t in p["node_args"]), "invalid Node command")
+        if "python_args" in p:
+            params = p["python_args"]
+            require(self.protocol == "argv" and len(self.original) == 2
+                    and re.fullmatch(r"python(?:3(?:\.[0-9]+)?)?", Path(self.original[0]).name)
+                    and self.original[1].endswith(".py") and not self.original[1].startswith("-")
+                    and _arrays(params) and 1 <= len(params) <= 256
+                    and all(t in ("i32", "str") for t in params), "invalid Python command")
         require(_arrays(p.get("sources", [])), "port.sources must list file names")
         if kind == "command":
             argv(p.get("command"))
@@ -137,6 +148,14 @@ class Session:
         # Rollback to the original needs only the request, even if the corpus is offline.
         return self._cases()
 
+    def _check_args(self, rows):
+        if self.port and "python_args" in self.port:
+            from .translate_app import check_args
+            check_args(self.port["python_args"], rows)
+        elif self.port and "node_args" in self.port:
+            from .translate_js_app import check_args
+            check_args(self.port["node_args"], rows)
+
     def _cases(self):
         values = self.plan.get("cases", {"stdio": [""], "argv": [[]]}.get(self.protocol))
         if isinstance(values, str):
@@ -150,11 +169,10 @@ class Session:
             # Reject a malformed corpus before recording the first command.
             for value in values:
                 payload(value, self.protocol)
-            if self.port and "node_args" in self.port:
-                from .translate_js_app import check_args
-                check_args(self.port["node_args"], values)
+            self._check_args(values)
             if "workload" in self.plan:
                 payload(self.plan["workload"], self.protocol)
+                self._check_args([self.plan["workload"]])
         if "workload" in self.plan and key(self.plan["workload"]) not in {key(v) for v in values}:
             values = [*values, self.plan["workload"]]
         return values
@@ -178,6 +196,8 @@ class Session:
             isinstance(b, dict) and set(b) == {"input", "label"} and isinstance(b["label"], str)
             for b in sizes), "benchmark must be an array of {label, input}")
         require(len({b["label"] for b in sizes}) == len(sizes), "benchmark labels must be distinct")
+        if self.protocol == "argv":
+            self._check_args([b["input"] for b in sizes])
         return [(b["label"], b["input"]) for b in sizes]
 
     def check_js_library(self):
@@ -217,9 +237,8 @@ class Session:
         return expected
 
     def execute(self, runner, value, *, detail=False):
-        if self.port and "node_args" in self.port:
-            from .translate_js_app import check_args
-            check_args(self.port["node_args"], [value])
+        if self.protocol == "argv":
+            self._check_args([value])
         cmd, extra, witness = runner or (self.original, {}, None)
         if detail:
             extra = {**extra, "BA_DETAIL": "1"}
@@ -390,6 +409,8 @@ class Session:
         extras = generate(self.plan.get("domain"), count, seed, known)
         if self.protocol == "stdio":
             require(not extras, "fresh structured inputs require JSON")
+        if self.protocol == "argv" and (saved or extras):
+            self._check_args([v for _, v, _ in saved] + extras)
         return extras
 
     def preflight_fresh(self, count=None, seed=None):
@@ -416,6 +437,8 @@ class Session:
         fresh, seed = self._fresh_options(fresh, seed)
         saved = self._saved()
         extras = self._generate(saved, fresh, seed)
+        if pairs and self.protocol == "argv" and "benchmark" in self.plan:
+            self.sizes()  # Reject invalid argument vectors before recording or compiling.
         self.check_js_library()
         self.invalidate("verification started")
         new = not self.baseline.exists()

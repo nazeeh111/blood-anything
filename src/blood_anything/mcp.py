@@ -29,7 +29,7 @@ _TOOL = {
             "language": {"type": "string", "enum": list(LANGUAGES)},
             "functions": {"type": "array", "items": {"type": "string"},
                           "description": "Select functions by name, including their local helpers."},
-            "app": {"type": "boolean", "description": "Translate Python stdin or a self-contained JS/TS command with positional arguments."},
+            "app": {"type": "boolean", "description": "Translate Python stdin or a self-contained Python/JS/TS command with positional arguments."},
             "examples": {
                 "type": "array", "minItems": 1,
                 "description": "Infer library argument types from positional calls. Up to 64 KiB of JSON. "

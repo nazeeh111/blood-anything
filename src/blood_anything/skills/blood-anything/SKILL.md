@@ -19,7 +19,7 @@ Work from the user's project on Linux or macOS. Use `blood-anything` on PATH or
 | Trusted workload | `blood-anything go --agent -- COMMAND` to profile and draft |
 
 Use `-f NAME` to select a function and its helpers, `--strict` to require complete
-coverage, or `--app` for a supported Python stdin or JS/TS argv command. For
+coverage, or `--app` for Python stdin and Python/JS/TS argv commands. For
 inline text, use MCP `translate_source` or `translate - --language python --agent`.
 For repeated previews, pipe JSON Lines to `blood-anything serve` with `id`,
 `language` and `source`. Check both `ok` and `result.emitted`.
@@ -57,8 +57,9 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
 - On the first `blood-anything verify PORT --agent` choose `--target both` if
   native and Wasm are needed. For a real input pass `--cases FILE`, one JSON
   batch per line such as `{"function":"fee","inputs":[[1],[25]]}`. Use an argv
-  array for Node or a stdin string for Python commands. Passing cases to a
-  static translation infers argument types. Pass them again to verify.
+  array for positional commands or a JSON string for Python stdin.
+  A static `--app --cases FILE --preview` checks the format without running
+  code. Review `protocol` and pass the same cases to verification.
 - For generated library inputs, add `verify PORT --fresh 8 --seed 731 --agent`
   within the saved domain. On `mismatch` inspect `regression`, repair the Blood
   file and rerun verification. Preserve the case. Never encode recorded answers.

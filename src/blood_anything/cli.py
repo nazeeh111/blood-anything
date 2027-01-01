@@ -153,9 +153,9 @@ def parser(machine=None):
     a.add_argument("--check", action="store_true", help="typecheck generated Blood")
     a.add_argument("--verify", action="store_true", help="compile and run trusted originals and their Blood ports")
     a.add_argument("--strict", action="store_true", help="fail if any selected body is missing")
-    a.add_argument("--app", action="store_true", help="translate a Python stdin command or a JS/TS command with positional arguments")
+    a.add_argument("--app", action="store_true", help="translate a Python stdin command or a Python/JS/TS command with positional arguments")
     a.add_argument("--target", choices=["native","wasm","both"], default="native")
-    a.add_argument("--cases", type=Path, help="infer signatures from JSONL batches. Add --verify to replay them. Use --app --verify for Python stdin strings or Node argument arrays")
+    a.add_argument("--cases", type=Path, help="validate JSONL cases or infer library signatures. For --app use stdin strings or argument arrays. Add --verify to replay")
     a.add_argument("--count", type=int, default=32, help="up to this many inputs per function")
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--min", type=int, default=-16, help="inclusive sampling bound")
@@ -300,7 +300,8 @@ def _translate(a):
             data["hint"] = selection["hint"]
             message += "\n" + selection["hint"]
     if a.cases and data["emitted"] and not a.verify and not data.get("missing"):
-        message += "\nInferred argument types only. Use --cases again to replay these calls."
+        message += ("\nValidated the input format. Pass --cases to verify to run these commands." if a.app else
+                    "\nInferred argument types only. Use --cases again to replay these calls.")
     return data, message
 
 

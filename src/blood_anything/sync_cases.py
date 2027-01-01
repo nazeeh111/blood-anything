@@ -37,11 +37,16 @@ def _path_for(record):
 
 def _protocol(report):
     if report.get("kind") == "app":
-        return "argv" if "node_args" in report else "stdio"
+        return "argv" if "node_args" in report or "python_args" in report else "stdio"
     return "json"
 
 
-def _requests(protocol, batch, signatures):
+def _app_args(report):
+    require(not ("python_args" in report and "node_args" in report), "ambiguous application signature")
+    return report.get("python_args", report.get("node_args", []))
+
+
+def _requests(protocol, batch, signatures, record):
     """Validate a complete old request before considering compatibility with new code."""
     if protocol == "json":
         require(isinstance(batch, dict) and set(batch) == {"function", "inputs"}
@@ -57,7 +62,10 @@ def _requests(protocol, batch, signatures):
                 raise Problem("regression input does not match its signature") from exc
         return len(batch["inputs"])
     if protocol == "argv":
-        from .translate_js_app import check_args
+        if record["language"] == "python":
+            from .translate_app import check_args
+        else:
+            from .translate_js_app import check_args
         check_args(signatures, [batch])
     else:
         require(protocol == "stdio" and isinstance(batch, str), "invalid regression stdin")
@@ -73,7 +81,7 @@ def _pinned(out, record, protocol):
     require(doc.keys() == {"path", "protocol", "signatures", "inputs"}
             and doc["path"] == record["path"] and doc["protocol"] == protocol
             and isinstance(doc["inputs"], list), "invalid synced regression inputs")
-    count = sum(_requests(protocol, b, doc["signatures"]) for b in doc["inputs"])
+    count = sum(_requests(protocol, b, doc["signatures"], record) for b in doc["inputs"])
     require(0 < count == pin["count"] <= _MAX_INPUTS, "incorrect regression input count")
     return doc, len(data)
 
@@ -107,7 +115,7 @@ def bind_replays(out, report, records):
             names = {f["name"] for f in rec["functions"] if f.get("exported")}
             require(doc["signatures"].keys() <= names, "synced export changed")
         else:
-            require(previous is report["files"][0] and doc["signatures"] == report.get("node_args", []),
+            require(previous is report["files"][0] and doc["signatures"] == _app_args(report),
                     "synced application signature changed")
         size += length
         total += previous["replay"]["count"]
@@ -181,7 +189,11 @@ def _fixtures(out, report, rec, budget, multiple):
     require(plan["protocol"] == protocol and plan["port"]["kind"] == ("library" if library else "app")
             and plan.get("regressions", "regressions") == directory.as_posix(),
             "unexpected generated regression scope")
-    signatures = report.get("node_args", [])
+    signatures = _app_args(report)
+    if protocol == "argv":
+        field = "python_args" if rec["language"] == "python" else "node_args"
+        require(field in report and field in plan["port"] and _app_args(plan["port"]) == signatures,
+                "regression application signature changed")
     if library:
         signatures = plan.get("domain", {}).get("functions")
         if signatures is None:
@@ -199,7 +211,7 @@ def _fixtures(out, report, rec, budget, multiple):
         require(doc.keys() == {"protocol", "input", "expected"} and doc["protocol"] == protocol
                 and identity == fixture["sha256"] and path.name == f"ba-{identity[:16]}.json",
                 "regression file changed or mislabeled")
-        budget["rows"] -= _requests(protocol, doc["input"], signatures)
+        budget["rows"] -= _requests(protocol, doc["input"], signatures, rec)
         require(budget["rows"] >= 0, "too many regression inputs to sync")
         yield doc["input"], signatures
 
@@ -234,7 +246,7 @@ def transfer_cases(out, old, stage, new, units, result):
             result["warnings"].append(f"{rec['path']} has no matching caller. Its regressions stay in the old draft.")
             continue
         compatible, skipped = [], set()
-        signatures = {} if protocol == "json" else old.get("node_args", [])
+        signatures = {} if protocol == "json" else _app_args(old)
         for batch, previous in earlier:
             if protocol == "json":
                 name = batch["function"]
@@ -248,7 +260,7 @@ def transfer_cases(out, old, stage, new, units, result):
         inputs = list(_additional(protocol, [], compatible))
         if not inputs:
             continue
-        count = sum(_requests(protocol, b, signatures) for b in inputs)
+        count = sum(_requests(protocol, b, signatures, target) for b in inputs)
         result["replay_inputs"] += count
         data = wire(dict(path=rec["path"], protocol=protocol, signatures=signatures, inputs=inputs)) + b"\n"
         atomic(stage / _path_for(target), data, new=True)

@@ -100,6 +100,47 @@ exports. [The program tests](../scripts/check_programs.py) wrap an unchanged
 [edit-distance function](../examples/distance/upstream/levenshtein_distance.py)
 in a three-line spelling check and exercise both builds.
 
+### Pass command-line arguments
+
+Translate a small Python CLI to native Blood and WebAssembly. Save it as
+`accept.py` and keep your existing command.
+
+```python
+from sys import argv
+
+def accepts(text: str, limit: int) -> bool:
+    return len(text) <= limit
+
+if __name__ == "__main__":
+    label = argv[1]
+    n = int(argv[2])
+    print(accepts(label, n))
+```
+
+```sh
+python3 accept.py 'é🚆' 2
+printf '%s\n' '["é🚆","2"]' '["e\u0301","1"]' > args.jsonl
+blood-anything translate accept.py draft --app --cases args.jsonl --preview --agent
+blood-anything translate accept.py draft --app --cases args.jsonl --target both --verify
+blood-anything export draft native-out
+blood-anything export draft wasm-out --target wasm
+./native-out/app 'é🚆' 2
+node wasm-out/wasi.mjs 'é🚆' 2
+```
+
+All three commands print `True`. The second case in the file contains a
+combining accent, so Python counts two code points and returns `False`.
+Use `import sys` with `sys.argv[1]` or `from sys import argv` with `argv[1]`.
+Start at slot 1 and read once in order. Text may contain spaces, newlines
+and empty strings. Integer slots accept a sign and 1–10 ASCII digits in
+signed 32-bit range. All referenced slots are required. Extra arguments are
+ignored. Flags, reordered slots, argument mutation, mixing stdin with argv,
+and the error behavior of invalid calls are outside the contract.
+
+For a trusted command, [`go --accelerate`](accelerate.md#start-with-a-command)
+can choose this boundary automatically. The executable starts directly in
+Blood. The original Python file stays in place.
+
 ## Translate a Node command
 
 The following JavaScript command calls a TypeScript function. Save the two

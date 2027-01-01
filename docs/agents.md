@@ -39,6 +39,12 @@ When the destination is free, `next.argv` can propose writing a draft.
 For a single private function it offers a second preview with an explicit
 selection, so you can review the resulting interface before writing.
 
+For a standalone command, add `--app`. An agent can check a case file
+with `--cases calls.jsonl --preview` before it runs anything. With
+`protocol: argv` each line is an array of argument strings. With
+`protocol: stdio` each line is a JSON string containing the input.
+[Try the Python CLI example](translation.md#pass-command-line-arguments).
+
 ## First port
 
 For a library, check `exports` before running verification. When a draft
@@ -291,8 +297,8 @@ and read `code["port.blood"]` directly.
 
 Both interfaces accept `python`, `javascript`, `typescript`, `rust`, `go`, `c`,
 `cpp`, `ruby` and `bash`. Optional `functions` selects names. Set `app` to `true`
-for a Python stdin command or a self-contained JS/TS command with positional
-arguments. Omit `examples` for apps. Limits are 64 KiB each for UTF-8 source,
+for a Python stdin command or a self-contained Python, JavaScript or
+TypeScript command with positional arguments. Omit `examples` for apps. Limits are 64 KiB each for UTF-8 source,
 function selection and encoded examples, 256 KiB per translation report and
 512 KiB per incoming line.
 

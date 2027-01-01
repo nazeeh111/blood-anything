@@ -210,6 +210,42 @@ class SyncCases(unittest.TestCase):
                 self.prepare(new, count=1)
                 self.assertIn(request, load(new / "blood-anything.json")["cases"])
 
+    def test_python_argv_preserves_required_slots_across_successive_edits(self):
+        code = "import sys\ndef fee(text, n): return len(text) + n\nprint(fee(sys.argv[1], int(sys.argv[2])))\n"
+        self.f.write_text(code)
+        translate(self.f, self.old, app=True)
+        self.prepare(self.old)
+        request = ["two words\n🙂", "-0", "--literal"]
+        original = self.fixture(request)
+        self.f.write_text(code.replace("+ n", "+ n + 2"))
+        first = sync(self.old, destination=self.new)
+        self.assertEqual((first["status"], first["replay_inputs"]), ("written", 1), first)
+        self.assertEqual(sync(self.new)["replay_inputs"], 1)
+        self.f.write_text(code.replace("+ n", "+ n + 3"))
+        second = sync(self.new, destination=self.next)
+        self.assertEqual((second["status"], second["replay_inputs"]), ("written", 1), second)
+        corpus, = (self.next / "synced-inputs").iterdir()
+        self.assertEqual(load(corpus), {"path": "fee.py", "protocol": "argv",
+                                        "signatures": ["str", "i32"], "inputs": [request]})
+        self.assertIn("SECRET-OLD-ANSWER", original.read_text())
+        self.prepare(self.next, count=1)
+        plan = load(self.next / "blood-anything.json")
+        self.assertEqual(plan["protocol"], "argv")
+        self.assertEqual(plan["port"]["python_args"], ["str", "i32"])
+        self.assertEqual(plan["cases"][-1], request)
+
+    def test_python_argv_regression_cannot_default_a_missing_or_empty_number(self):
+        self.f.write_text("import sys\ndef fee(n): return n + 1\nprint(fee(int(sys.argv[1])))\n")
+        translate(self.f, self.old, app=True)
+        self.prepare(self.old)
+        for request in ([], [""], ["5.5"]):
+            with self.subTest(request=request):
+                path = self.fixture(request)
+                result = sync(self.old, destination=self.new)
+                self.assertEqual(result["status"], "blocked", result)
+                self.assertFalse(self.new.exists())
+                path.unlink()
+
     def test_corpus_limit_blocks_instead_of_truncating(self):
         self.library()
         with patch("blood_anything.sync_cases._MAX_FILES", 0):

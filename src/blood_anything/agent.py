@@ -98,6 +98,8 @@ def _translation(data, out):
     view["more_issues"] = max(0, len(failures) - 5)
     view["file_count"] = len(data["files"])
     view.update(selection_hint(data))
+    if view["kind"] == "app":
+        view["protocol"] = "argv" if "python_args" in data or "node_args" in data else "stdio"
     if out:
         view["report"] = str(out / "translation.json")
         if outputs:
@@ -243,7 +245,7 @@ def response(args, data, code):
         report.update(status="blocked", reason=_short(data["reason"].splitlines()[0] if data["reason"] else "Blocked"))
         if "\n" in data["reason"]:
             report["review"] = "Open the full diagnostic locally without --agent before retrying."
-        if name == "translate" and str(args.source) != "-":
+        if name == "translate" and str(args.source) != "-" and not args.preview:
             out = args.out or args.destination or Path("blood-port")
             if (out / "translation.json").is_file():
                 report["next"] = _command("status", out)

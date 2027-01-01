@@ -1,4 +1,4 @@
-"""Recognize a Python line-oriented command without executing the source."""
+"""Recognize Python stdin and positional commands without executing the source."""
 from __future__ import annotations
 
 import ast
@@ -10,50 +10,72 @@ from .translate_py import parse
 
 
 _EXPECTED = "expected print(function(...)) with one input() or int(input()) per argument"
+_POSITIONAL = "expected print(function(...)) with ordered argv slots starting at 1"
 _RESERVED = {"__name__", "input", "int", "str", "print"}
 
 
-def _input(node):
+def _input(node, binding, index):
+    kind = "str"
     match node:
-        case ast.Call(ast.Name("int"), [ast.Call(ast.Name("input"), [], [])], []):
-            return "i32"
-        case ast.Call(ast.Name("input"), [], []):
-            return "str"
+        case ast.Call(ast.Name("int"), [value], []):
+            kind, node = "i32", value
+    match node:
+        case ast.Call(ast.Name("input"), [], []) if not binding:
+            return kind
+        case ast.Subscript(ast.Attribute(ast.Name("sys"), "argv"), ast.Constant(slot)) if binding == "sys":
+            pass
+        case ast.Subscript(ast.Name("argv"), ast.Constant(slot)) if binding == "argv":
+            pass
         case _:
-            raise Problem(_EXPECTED)
+            raise Problem(_POSITIONAL if binding else _EXPECTED)
+    require(type(slot) is int and slot == index, f"expected argv[{index}] in positional order")
+    return kind
 
 
-def _command(body, names):
+def _command(body, names, binding):
+    expected = _POSITIONAL if binding else _EXPECTED
     match body:
         case [ast.If(ast.Compare(ast.Name("__name__"), [ast.Eq()], [ast.Constant("__main__")]), run, [])]:
             body = run
-    require(body, _EXPECTED)
+    require(body, expected)
     match body[-1]:
         case ast.Expr(ast.Call(ast.Name("print"), [ast.Call(ast.Name(target), args, [])], [])):
             pass
         case _:
-            raise Problem(_EXPECTED)
+            raise Problem(expected)
+    if binding:
+        require(1 <= len(args) <= 256, "expected 1..256 required positional arguments")
     inputs = {}
     for stmt in body[:-1]:
         match stmt:
             case ast.Assign([ast.Name(name)], value) | ast.AnnAssign(ast.Name(name), ast.Name(), value):
-                require(name not in names and name not in _RESERVED and name not in inputs,
+                require(name != binding and name not in names and name not in _RESERVED and name not in inputs,
                         f"input shadows {name!r}")
-                kind = _input(value)
+                kind = _input(value, binding, len(inputs) + 1)
                 if isinstance(stmt, ast.AnnAssign):
                     require(stmt.annotation.id == ("str" if kind == "str" else "int"),
                             f"input for {name} conflicts with its annotation")
                 inputs[name] = kind
             case _:
-                raise Problem(_EXPECTED)
+                raise Problem(expected)
     assigned = args[:len(inputs)]
     require(all(isinstance(arg, ast.Name) for arg in assigned)
             and [arg.id for arg in assigned] == list(inputs), "pass every input in read order")
-    return target, [*inputs.values(), *(_input(arg) for arg in args[len(inputs):])]
+    params = list(inputs.values())
+    for arg in args[len(inputs):]:
+        params.append(_input(arg, binding, len(params) + 1))
+    return target, params
 
 
 def parse_app(source: str) -> tuple[str, list[str]]:
-    """Infer the entry signature from the input expressions and validate every body."""
+    """Keep the stdin-only interface for line-oriented callers."""
+    target, params, positional = parse_command(source)
+    require(not positional, "expected a Python stdin command")
+    return target, params
+
+
+def parse_command(source: str) -> tuple[str, list[str], bool]:
+    """Return the entry, its inferred types and whether it reads argv."""
     try:
         module = ast.parse(source.removeprefix("\ufeff"))
     except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
@@ -62,22 +84,58 @@ def parse_app(source: str) -> tuple[str, list[str]]:
     match body:
         case [ast.ImportFrom("__future__", [ast.alias("annotations", None)], 0), *rest]:
             body = rest
+    binding = None
+    match body:
+        case [ast.Import([ast.alias("sys", None)]), *rest]:
+            binding, body = "sys", rest
+        case [ast.ImportFrom("sys", [ast.alias("argv", None)], 0), *rest]:
+            binding, body = "argv", rest
     definitions = [stmt.name for stmt in body if isinstance(stmt, ast.FunctionDef)]
     require(all(isinstance(stmt, ast.FunctionDef) for stmt in body[:len(definitions)]),
             "define pure functions before the command, without other module statements")
-    target, params = _command(body[len(definitions):], definitions)
+    target, params = _command(body[len(definitions):], definitions, binding)
     require(target in definitions, f"define {target!r} in this file")
     functions = parse(source, "<app>", hints={target: params})
     symbols = {fn.name: fn for fn in functions}
     names = {name: "port_" + name for name in symbols}
     for fn in functions:
-        require(fn.name not in _RESERVED, f"line {fn.line}: shadowed {fn.name!r}")
+        require(fn.name != binding and fn.name not in _RESERVED, f"line {fn.line}: shadowed {fn.name!r}")
         require(not fn.reason, f"{fn.name}: {fn.reason}")
         emit(fn, symbols, names, "python")
     fn = symbols[target]
     require([t for _, t in fn.params] == params and fn.result in ("i32", "bool"),
-            f"{target} must match the input lines and return int or bool")
-    return target, params
+            f"{target} must match the command inputs and return int or bool")
+    return target, params, binding is not None
+
+
+def check_args(params, rows):
+    """Only accept required slots with a lossless Python and Blood interpretation."""
+    from .process import payload
+
+    require(isinstance(params, list) and 1 <= len(params) <= 256
+            and all(t in ("str", "i32") for t in params), "invalid Python argv signature")
+    require(isinstance(rows, list) and rows, "expected JSONL argument arrays")
+    for index, row in enumerate(rows, 1):
+        try:
+            payload(row, "argv")
+        except Problem as exc:
+            raise Problem(f"row {index}: {exc}") from exc
+        require(len(row) >= len(params), f"row {index} requires at least {len(params)} positional arguments")
+        for slot, (kind, value) in enumerate(zip(params, row), 1):
+            if kind == "i32":
+                require(re.fullmatch(r"[+-]?[0-9]{1,10}", value) and -2**31 <= int(value) < 2**31,
+                        f"row {index} argv[{slot}] expects a signed decimal i32")
+
+
+def sample_args(params, count, seed, low, high):
+    """Generate required argv slots using the ordinary scalar and Unicode probes."""
+    from .translate_cases import cases
+
+    batch, = cases({"main": {"params": params}}, count, seed, low, high)
+    # Python can receive empty strings and newlines, but an OS argument cannot carry NUL.
+    rows = [[str(value).replace("\0", "␀") for value in row] for row in batch["inputs"]]
+    check_args(params, rows)
+    return rows
 
 
 _TEXT = r"""// Piped Python input() removes LF only. Preserve CR, NUL and spaces.
@@ -105,7 +163,9 @@ priv fn ba_input_lines(count: u64) -> Vec<str> needs { std.sys.Stdio }
     lines
 }
 
-// The function indexes Unicode code points, including combining characters.
+"""
+
+CODEPOINTS = r"""// The function indexes Unicode code points, including combining characters.
 priv fn ba_codepoints(text: str) -> Vec<u8> {
     let bytes = Vec.with_capacity<u8>(text.len() * 4u64)
     for point in text.chars() { bytes.push_u32_le(point) }
@@ -113,6 +173,8 @@ priv fn ba_codepoints(text: str) -> Vec<u8> {
 }
 
 """
+
+_TEXT += CODEPOINTS
 
 
 def main_function(target_name: str, params: list[str], result: str) -> str:

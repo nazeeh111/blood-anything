@@ -58,6 +58,35 @@ class Preview(unittest.TestCase):
         self.assertEqual(actual, generated["code"])
         self.assertFalse((self.root / "executed").exists())
 
+    def test_command_corpus_handoff_does_not_execute_or_echo_arguments(self):
+        from test_python_args import DIRECT
+        for filename, code, cases, protocol in (
+            ("quote.py", DIRECT, [["-0", "private case"], ["+17", "λ"]], "argv"),
+            ("lines.py", "def size(s): return len(s)\nprint(size(input()))\n", ["private case\n"], "stdio"),
+            ("count.mjs", "const s = process.argv[2] ?? ''\nconsole.log(s.length)", [["private case"]], "argv"),
+        ):
+            with self.subTest(filename=filename):
+                (self.src / filename).write_text(code)
+                rows = self.root / "my cases.jsonl"
+                rows.write_text("".join(json.dumps(v) + "\n" for v in cases))
+                out = filename + "-draft"
+                opts = [f"src/{filename}", out, "--app", "--target", "both", "--cases", rows.name]
+                before = self.snapshot()
+                preview = self.invoke(*opts, "--preview")
+                self.assertEqual(before, self.snapshot())
+                self.assertFalse(preview["next"]["runs_code"])
+                self.assertEqual(preview["protocol"], protocol)
+                draft = self.invoke(*preview["next"]["argv"][2:-1])
+                self.assertEqual(draft["protocol"], protocol)
+                self.assertEqual(draft["next"], {
+                    "argv": ["blood-anything", "verify", "--target", "both", "--cases", rows.name, out, "--agent"],
+                    "runs_code": True})
+                self.assertNotIn("private case", json.dumps([preview, draft]))
+                rows.write_text('{"wrong":"private case"}\n')
+                refused = self.invoke(*opts, "--preview", code=2)
+                self.assertNotIn("private case", json.dumps(refused))
+                self.assertNotIn("next", refused)
+
     def test_private_function_is_previewed_before_proposing_a_different_interface(self):
         source = self.src / "tax.mjs"
         source.write_text("function fee(n) { return n * 3; }")
