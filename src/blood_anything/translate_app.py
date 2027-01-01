@@ -11,7 +11,7 @@ from .translate_py import parse
 
 _EXPECTED = "expected print(function(...)) with one input() or int(input()) per argument"
 _POSITIONAL = "expected print(function(...)) with ordered argv slots starting at 1"
-_RESERVED = {"__name__", "input", "int", "str", "print"}
+_RESERVED = {"__name__", "__annotations__", "input", "int", "str", "print"}
 
 
 def _input(node, binding, index):

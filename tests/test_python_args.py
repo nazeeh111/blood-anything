@@ -85,6 +85,16 @@ class PositionalCommands(unittest.TestCase):
         with self.assertRaises(Problem):
             parse_command("from sys import argv\ndef echo(x): return x\nargv = int(argv[1])\nprint(echo(argv))")
 
+    def test_annotation_storage_cannot_be_replaced_by_an_argument(self):
+        code = ("from __future__ import annotations\nimport sys\n"
+                "def cost(x, y): return len(x) + y\n"
+                "__annotations__ = sys.argv[1]\ny: int = int(sys.argv[2])\n"
+                "print(cost(__annotations__, y))\n")
+        with self.assertRaisesRegex(Problem, "shadows"):
+            parse_command(code)
+        with self.assertRaisesRegex(Problem, "shadowed"):
+            parse_command(DIRECT.replace("quote", "__annotations__"))
+
     def test_argv_is_required_and_bounded_to_signed_ascii_i32(self):
         for value in ("", " ", "1 ", "1_2", "1.0", "٣", "-1\n", "+", "0x10",
                       "00000000001", "2147483648", "-2147483649"):
