@@ -29,10 +29,10 @@ from blood_anything.bench import interval
 from blood_anything.core import Problem, digest, file_hash, key, parse, require, save
 from blood_anything.process import checked, spawn
 
-PEER = "ef7584defa0b665c38a2b7e78c8cb57676433dba"
-PEER_VERSION = "0.1.11"
+PEER = "7925045ebdff6843b3a41b2199f5de12ade4e26b"
+PEER_VERSION = "0.1.13"
 PEER_TOOLCHAIN = "0.0.26"
-BLOOD_VERSION = "0.0.28"
+BLOOD_VERSION = "0.0.30"
 VERIFY_COUNT = 32
 SOURCE = "benches/medium_module.rs"
 SHA256 = "4c8763c3af47df83f5c2b670376c919e77ecf3d53cbc597e56e5a4cab1752df8"

@@ -165,11 +165,15 @@ def numeric(data):
 
 
 def rust_module(data, *, local=False):
-    # The first published experiment used an older peer and compiler. Only
-    # its immutable source revision can use those identities offline.
-    initial = data["revision"] == "fea3d0567bfc5b17c7e4df46c4b019fcde660665"
-    expected = ("362834160a326b07b8e6e0236941572eba807b42", "0.1.9", "0.0.26") if initial else (
-        rust.PEER, rust.PEER_VERSION, rust.BLOOD_VERSION)
+    # Older records can use only the versions measured at their own revisions.
+    first = "fea3d0567bfc5b17c7e4df46c4b019fcde660665"
+    initial = data["revision"] == first
+    historical = {
+        first: ("362834160a326b07b8e6e0236941572eba807b42", "0.1.9", "0.0.26"),
+        "28922e5a9beb990451d7d7138d3afaee41ad8c21": (
+            "ef7584defa0b665c38a2b7e78c8cb57676433dba", "0.1.11", "0.0.28"),
+    }
+    expected = historical.get(data["revision"], (rust.PEER, rust.PEER_VERSION, rust.BLOOD_VERSION))
     require(data["peer"] == expected[0] and data["source_sha256"] == rust.SHA256
             and data["versions"]["blood"].startswith(f"blood {expected[2]} ")
             and data["versions"]["rust2blood"].startswith(f"rust2blood {expected[1]} "), "unexpected peer input")

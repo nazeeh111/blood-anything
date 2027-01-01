@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: cinderflaer/rust2blood
-          ref: ef7584defa0b665c38a2b7e78c8cb57676433dba
+          ref: 7925045ebdff6843b3a41b2199f5de12ade4e26b
           path: .peer
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
@@ -40,7 +40,7 @@ jobs:
           package-manager-cache: false
       - name: Prepare a pinned compiler in runner scratch
         run: |
-          python3 scripts/toolchain.py --blood-version 0.0.28 --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
+          python3 scripts/toolchain.py --blood-version 0.0.30 --dir "$RUNNER_TEMP/ba" --cache "$RUNNER_TEMP/archives" --ci-env "$GITHUB_ENV"
           mkdir "$RUNNER_TEMP/results"
       - name: Expose the Blood compiler
         run: echo "$BLOOD_BIN" >> "$GITHUB_PATH"

@@ -302,7 +302,7 @@ python3 scripts/audit_trials.py
 
 To repeat the two-host trials in `trials.json`, use a clean checkout at
 `28922e5a9beb990451d7d7138d3afaee41ad8c21`. Run
-[the workflow](../.github/workflows/benchmarks.yml) or install the
+[the original workflow](https://github.com/nazeeh111/blood-anything/blob/28922e5a9beb990451d7d7138d3afaee41ad8c21/.github/workflows/benchmarks.yml) or install the
 [toolchain](install.md#compile-ports), Python, Node 24, Git and Rust.
 Review the third-party code before running on a disposable host.
 The Rust trial runs the peer compiler and its pinned input generator.
@@ -315,6 +315,12 @@ python3 scripts/bench_engine.py --pairs 21 --out "$scratch/engine.json"
 python3 scripts/bench_application.py --pairs 11 --out "$scratch/application.json"
 python3 scripts/bench_rust_peer.py --paired --scale --runs 11 --checkout "$scratch/peer" --out "$scratch/rust.json"
 ```
+
+The [current workflow](../.github/workflows/benchmarks.yml) uses Blood 0.0.30
+and [rust2blood v0.1.13](https://github.com/cinderflaer/rust2blood/tree/7925045ebdff6843b3a41b2199f5de12ade4e26b).
+The three input fixtures and the two observers are unchanged. For a fresh
+run, use this checkout and replace the peer revision in the commands above
+with `7925045ebdff6843b3a41b2199f5de12ade4e26b`.
 
 Offline audit checks recorded observations and recomputes the summaries.
 A clean rerun is the independent check.

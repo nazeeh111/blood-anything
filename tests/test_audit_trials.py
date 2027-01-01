@@ -33,6 +33,12 @@ class Trials(unittest.TestCase):
             with self.assertRaises(Problem):
                 audit_trials.linked(data)
 
+    def test_historical_peer_cannot_be_relabelled_as_a_fresh_comparison(self):
+        host = audit_trials.load(audit_trials.ROOT / "evidence/trials.json")["hosts"][0]
+        audit_trials.rust_module(host["rust"])
+        with self.assertRaisesRegex(Problem, "unexpected peer input"):
+            audit_trials.rust_module(dict(host["rust"], revision="a" * 40))
+
     def test_guarded_command_table_and_full_input_inventory(self):
         root = audit_trials.ROOT
         record = audit_trials.load(root / "evidence/subtotal.json")
