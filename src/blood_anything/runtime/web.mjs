@@ -4,8 +4,8 @@ const ticks = () => Math.round(performance.now() * 1e6);
 function scalar(kind, arg) {
   if (kind === "bool" && typeof arg === "boolean") return Number(arg);
   if (kind === "f64" && Number.isFinite(arg)) return arg;
-  if (kind === "u32" && (arg >>> 0) === arg) return arg;
-  if (kind === "i32" && (arg | 0) === arg) return arg;
+  if (kind === "u32" && Object.is(arg >>> 0, arg)) return arg;
+  if (kind === "i32" && Object.is(arg | 0, arg)) return arg;
   if (typeof arg === "bigint") {
     if (kind === "u64" && BigInt.asUintN(64, arg) === arg) return arg;
     if (kind === "i64" && BigInt.asIntN(64, arg) === arg) return arg;
