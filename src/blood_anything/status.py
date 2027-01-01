@@ -238,26 +238,37 @@ def _translation(root, folder):
         return dict(result, status="stale", reason="Translation files or verification plans are missing or changed.")
 
 
-def _latest_trial(state: Path):
-    """Inspect the last trial. A stale one must not promote an older win."""
+def latest_trial_path(state: Path):
+    """Inspect only the newest trial. Never fall back to an older win."""
+    if not state.is_dir():
+        return None
+    require(not state.is_symlink(), "refusing linked project state")
     latest = None
+    for path in state.iterdir():
+        if re.fullmatch(r"acceleration-[0-9a-f]{12}\.json", path.name):
+            info = path.lstat()
+            item = (info.st_mtime_ns, path, info)
+            if latest is None or item[:2] > latest[:2]:
+                latest = item
+    if latest is None:
+        return None
+    _, path, info = latest
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected a local trial report")
+    return path
+
+
+def _latest_trial(state: Path):
     try:
-        for path in state.iterdir():
-            if re.fullmatch(r"acceleration-[0-9a-f]{12}\.json", path.name):
-                info = path.lstat()
-                item = (info.st_mtime_ns, path, info)
-                if latest is None or item[:2] > latest[:2]:
-                    latest = item
-        if latest is None:
+        path = latest_trial_path(state)
+        if path is None:
             return None
         from .accelerate import audit_acceleration
         from .agent import acceleration_summary
-        _, path, info = latest
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected a local trial report")
         return dict(acceleration_summary(audit_acceleration(path)), scope="acceleration")
     except _ERRORS:
         return dict(scope="acceleration", status="stale",
-                    reason="The latest trial no longer passes audit. Keep the original active.")
+                    reason="The latest trial no longer passes audit. Keep the original active. "
+                           "After a source edit, review the diff and repeat go --accelerate with --refresh.")
 
 
 def inspect_status(root: Path, path: Path | None = None, *, plan: Path | None = None) -> dict:

@@ -8,7 +8,6 @@ import re
 
 from .core import LIMIT, b64, digest, file_hash, key, parse, require, within
 from .process import payload
-from .session import Session
 
 
 @dataclass(frozen=True)
@@ -63,25 +62,35 @@ def read_workloads(root: Path, filename, command, stdin):
     return tasks, files
 
 
+def workload_cases(root, tasks, files):
+    """Derive the same inputs and evidence location when checking a previous revision."""
+    require(all(file_hash(root / name) == sha for name, sha in files.items()), "workload inputs changed")
+    if tasks[0].stdin is not None:
+        protocol = "stdio"
+        values = [b64((root / w.stdin).read_bytes()) for w in tasks]
+        require(sum(map(len, values)) <= LIMIT, "combined workload inputs exceed the limit")
+        inputs = [{"base64": v} for v in values]
+    else:
+        protocol = "argv"
+        inputs = [w.command[2:] for w in tasks]
+    require(len(set(map(key, inputs))) == len(inputs), "duplicate workload, including the profiled invocation")
+    cases = [dict(label=task.label, input=value) for task, value in zip(tasks, inputs, strict=True)]
+    return protocol, cases, "workloads-" + key([cases, files])[:12]
+
+
 def trial_session(session, tasks, files, *, read_only=False):
     """Use one verified build and one independently recorded full-program corpus."""
     if len(tasks) == 1:
         return session
-    root = session.root
-    require(all(file_hash(root / name) == sha for name, sha in files.items()), "workload inputs changed")
     cmd = tasks[0].command
     port = dict(session.port)
-    if tasks[0].stdin is not None:
-        protocol = "stdio"
+    protocol, cases, tag = workload_cases(session.root, tasks, files)
+    inputs = [case["input"] for case in cases]
+    if protocol == "stdio":
         require(session.protocol == protocol, "this command only accepts arguments")
-        values = [b64((root / w.stdin).read_bytes()) for w in tasks]
-        require(sum(map(len, values)) <= LIMIT, "combined workload inputs exceed the limit")
-        require(payload(session.cases[0], protocol) == payload({"base64": values[0]}, protocol),
-                "profiled stdin changed")
-        inputs = [{"base64": v} for v in values]
+        require(payload(session.cases[0], protocol) == payload(inputs[0], protocol), "profiled stdin changed")
     else:
-        protocol, cmd = "argv", cmd[:2]
-        inputs = [w.command[2:] for w in tasks]
+        cmd = cmd[:2]
         if port["kind"] == "library":
             # Session.execute appends the current arguments to both commands.
             runner = port["adapters"]["native"]
@@ -89,11 +98,9 @@ def trial_session(session, tasks, files, *, read_only=False):
             port["adapters"] = {"native": runner[:5]}
         else:
             require("node_args" in port or "python_args" in port, "use --stdin with a Python stdin command")
-    require(len(set(map(key, inputs))) == len(inputs), "duplicate workload, including the profiled invocation")
-    cases = [dict(label=task.label, input=value) for task, value in zip(tasks, inputs, strict=True)]
     sources = sorted(set(session.sources) | set(files))
     plan = dict(session.plan, original=cmd, protocol=protocol, cases=inputs, benchmark=cases,
                 sources=sources, port=port)
-    trial = Session(root, plan, tag="workloads-" + key([cases, files])[:12], read_only=read_only)
+    trial = session.subtrial(plan, tag, read_only=read_only)
     trial.cases  # Validate every case before timing any of them.
     return trial

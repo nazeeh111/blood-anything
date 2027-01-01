@@ -182,6 +182,14 @@ failure and rerun the same comparison after repair. For a successful draft,
 
 ## Resume after a change
 
+For a completed acceleration trial, first review the upstream diff and
+inspect the prior draft with `sync DRAFT --agent`. To recheck a trusted
+workload, repeat the original [acceleration command with `--refresh`](accelerate.md#refresh-after-a-source-change).
+Use the new `draft` and `plan` paths in the reply. The `refresh` object gives
+the prior evidence digest, preserved edit count and regression input count.
+An agent should obtain workload arguments from the user or a trusted project
+script. They stay out of the status reply.
+
 Run `blood-anything status draft --agent`. If you edited Blood, review the diff
 and rerun `verify draft`. If the original changed, inspect its impact first.
 

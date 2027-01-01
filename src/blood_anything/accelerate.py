@@ -14,7 +14,7 @@ from .command import go
 from .core import (STATE, Failure, Problem, argv as command_line, atomic, blood_sources, digest,
                    executable, file_hash, key, load, open_seal, require, seal, within)
 from .process import payload
-from .session import PLAN, Session, plan_path
+from .session import PLAN, Session, plan_path, session_root, trial_folder
 from .translate import _draft_sources, verify_draft
 from .workloads import read_workloads, trial_session
 from .live_calls import check_boundary, check_crossings
@@ -60,30 +60,37 @@ def _preflight(root, command, stdin, tasks):
     return False
 
 
-def _generated(root):
+def _generated(root, scope=None, *, historical=False):
     """Decline custom plans before profiling, replaying, or updating their evidence."""
     path = plan_path(root)
     require(path == root / STATE / "plan.json" and not path.is_symlink(),
             "automatic acceleration needs a generated plan. Use bench for a custom plan.")
-    session = Session(root, read_only=True)
+    folder = trial_folder(root, scope)
+    path = folder / "plan.json"
+    require(not path.is_symlink(), "refusing linked trial plan")
+    session = Session.from_path(path, read_only=True)
     port = session.port or {}
-    require(set(session.plan) <= {"version", "original", "protocol", "cases", "port", "sources", "timeout"}
+    directory = str(folder.relative_to(root))
+    require(set(session.plan) <= {"version", "original", "protocol", "cases", "port", "sources", "timeout", "regressions"}
+            and session.plan.get("regressions") == (directory + "/regressions" if scope else None)
             and session.protocol in ("stdio", "argv") and len(session.cases) == 1
             and port.get("kind") == "app" and port.get("entry") == "main"
-            and port.get("dir") in ("blood", f"{STATE}/draft/port")
+            and port.get("dir") in ("blood", f"{directory}/draft/port")
             and set(port) <= {"kind", "entry", "dir", "node_args", "python_args", "python_module"},
             "automatic acceleration needs a generated single-workload plan. Use bench for a custom plan.")
     first = session.work / "first.json"
     require(first.is_file() and not first.is_symlink(), "missing first response. Review the saved workload.")
     record = open_seal(first)
-    require(record["identity"] == session.inputs() and key(record["input"]) == key(session.cases[0]),
-            "missing or stale first response. Review the saved workload before replay.")
-    if session.baseline.exists():
-        session._recording()
+    require(key(record["input"]) == key(session.cases[0]), "stale first input differs from the saved plan")
+    if not historical:
+        require(record["identity"] == session.inputs(),
+                "missing or stale first response. After reviewing source changes, retry with --refresh.")
+        if session.baseline.exists():
+            session._recording()
     return session
 
 
-def _check_draft(draft):
+def _check_draft(draft, *, merged=False):
     path = draft / "translation.json"
     require(not draft.is_symlink() and path.is_file() and not path.is_symlink()
             and not (draft / PLAN).is_symlink(), "expected a translation without symlinks")
@@ -92,24 +99,27 @@ def _check_draft(draft):
     if report.get("emitted"):
         require(not (draft / "port").is_symlink(), "unexpected symlink in the Blood draft")
         sources = blood_sources(draft / "port")
-        if sources != report.get("sources"):
+        if not merged and sources != report.get("sources"):
             from .status import inspect_status
+            root = session_root(draft.parent / "plan.json")
             require(report.get("verified_sources") == sources
-                    and inspect_status(draft.parent.parent, draft)["status"] == "sampled",
-                    f"kept edited Blood. Review it, run blood-anything verify {STATE}/draft, then retry acceleration.")
+                    and inspect_status(root, draft)["status"] == "sampled",
+                    f"kept edited Blood. Review it, run blood-anything verify {draft.relative_to(root)}, "
+                    "then retry acceleration.")
         _draft_sources(draft, report)
     return report
 
 
 def _workload(base, command, draft, *, read_only=False):
-    if base.port["dir"] == f"{STATE}/draft/port":
+    directory = str((draft / "port").relative_to(base.root))
+    if base.port["dir"] == directory:
         return base
     # A profile-only plan predates the draft. Give it a separate integration
     # session and preserve its original plan, first response and recordings.
     report = load(draft / "translation.json")
     trial = dict(base.plan)
     if report.get("kind") == "app":
-        port = dict(kind="app", dir=f"{STATE}/draft/port", entry="main")
+        port = dict(kind="app", dir=directory, entry="main")
         if "python_module" in report:
             port["python_module"] = report["python_module"]
         argv = {k: report[k] for k in ("node_args", "python_args") if k in report}
@@ -119,14 +129,16 @@ def _workload(base, command, draft, *, read_only=False):
     else:
         from .hot_patch import library_port
         port = library_port(base.root, command, draft, read_only=read_only)
-    return Session(base.root, {**trial, "port": port}, tag="integration", read_only=read_only)
+    return base.subtrial({**trial, "port": port}, "integration", read_only=read_only)
 
 
 def _tracked(session, draft, data):
     root = session.root
-    work = root / STATE
+    work = draft.root.parent
     out = within(root, data["directory"])
     files = {work / name for name in ("first.json", "plan.json")}
+    if work != root / STATE:
+        files.add(work / "origin.json")
     files.update({draft.path, draft.latest, draft.baseline, draft.root / "translation.json",
                   session.latest, session.baseline, out / "abi.json"})
     files.update(out / name for name in data["build"]["artifacts"])
@@ -310,8 +322,9 @@ def _present(root, path, evidence, record, bucket, *, suffix=""):
     reason = ("The full interval clears the target." if prepared else
               "The timing interval does not clear the target." if bucket["interval"] else
               "Too few pairs for a confidence interval. Use --pairs 11.")
-    return dict(status="prepared" if prepared else "kept", reason=reason, draft=f"{STATE}/draft",
-                target="native", plan=f"{STATE}/plan.json", evidence=str(evidence.relative_to(root)),
+    folder = trial_folder(root, record.get("scope")).relative_to(root)
+    return dict(status="prepared" if prepared else "kept", reason=reason, draft=str(folder / "draft"),
+                target="native", plan=str(folder / "plan.json"), evidence=str(evidence.relative_to(root)),
                 samples=record["samples"], benchmark=name, pairs=bucket["pairs"], threshold=record["threshold"],
                 speedup=bucket["speedup"], interval=bucket["interval"], original=bucket["original"],
                 candidate=bucket["candidate"], launcher=launcher, rollback=command, stdin=record["stdin"],
@@ -354,10 +367,17 @@ def _confirm(session, data, record, candidates):
     require(record["calls"] == [c for _, _, c in candidates]
             and record["guard"] == [digest(s) for s, _, _ in candidates], "the launcher inputs have changed")
     calls = {key(v): count for (_, v), count in zip(session.sizes(), record["calls"], strict=True)}
-    field = "input_sha256" if record["version"] == 2 else "input"
+    field = "input" if record["version"] == 1 else "input_sha256"
     require(all(field in b for b in record["benchmark"]["results"]["native"]["buckets"]),
             "unexpected benchmark input format")
     _check_timings(session, data, record["benchmark"], threshold, candidates[0][1], calls)
+
+
+def _scope(record):
+    scope = record.get("scope")
+    require((record["version"] == 3 and scope is not None)
+            or (record["version"] in (1, 2) and "scope" not in record), "invalid acceleration revision")
+    return scope
 
 
 def audit_acceleration(path):
@@ -369,9 +389,9 @@ def audit_acceleration(path):
     root = path.parent.parent.resolve()
     path = root / STATE / path.name
     record = open_seal(path)
-    base = _generated(root)
+    base = _generated(root, _scope(record))
     command = _profile_input(base, record["stdin"])
-    require(record["version"] in (1, 2) and record["command"] == command, "changed workload")
+    require(record["command"] == command, "changed workload")
     manifest = root / record["workloads"] if record["workloads"] else None
     tasks, files = read_workloads(root, manifest, command, record["stdin"])
     translation = _check_draft(base.work / "draft")
@@ -391,6 +411,10 @@ def audit_acceleration(path):
     _confirm(session, data, record, candidates)
     report = _summarize(root, path, session.latest, record, tasks)
     report.update(_coverage(translation, data))
+    if "scope" in record:
+        origin = open_seal(base.work / "origin.json")
+        require(record["scope"] == "refresh-" + origin["intent"][:16], "refresh identity changed")
+        report["refresh"] = {k: origin[k] for k in ("previous", "preserved", "replay_inputs")}
     for row, (script, _, _) in zip(report.get("workloads", [report]), candidates, strict=True):
         if row["launcher"]:
             launcher = root / row["launcher"]
@@ -407,7 +431,7 @@ def _coverage(translation, data):
 def _time(base, session, draft, tasks, workloads, data, tested, translation, pairs, threshold, boundary):
     root = session.root
     candidates = list(_candidates(session, draft, data, tasks))
-    path = base.work / f"acceleration-{key(data)[:12]}.json"
+    path = root / STATE / f"acceleration-{key(data)[:12]}.json"
     expected = {key(r["input"]): r["expected"] for r in data["observations"]}
     with TemporaryDirectory(prefix=".accelerate-", dir=base.work) as stage:
         # Charge the candidate for checking its decision file. While timing
@@ -421,6 +445,8 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
                       boundary=boundary,
                       calls=[c for _, _, c in candidates], guard=[digest(s) for s, _, _ in candidates],
                       threshold=threshold)
+        if base.work != root / STATE:
+            record.update(version=3, scope=base.work.name)
         seal(decision, dict(record, status="timing"))
         budget = 16384 + (pairs * 2400 + 8192) * len(tasks)
         with decision.open("ab") as stream:
@@ -447,56 +473,76 @@ def _time(base, session, draft, tasks, workloads, data, tested, translation, pai
         require(session.audit() == data and draft.audit() == tested and
                 [file_hash(p) for p in executables] == record["guard"], "evidence changed during timing")
         require(file_hash(decision) == receipt, "trial receipt changed while timing")
+        base.check_first(base.cases[0], data["observations"][0]["expected"])
+        require(list(_candidates(session, draft, data, tasks)) == candidates,
+                "launcher inputs changed while timing")
         checked = Path(stage) / "checked.json"
         seal(checked, record, new=True)
         require(checked.stat().st_size <= decision.stat().st_size, "timing report exceeded the measured size")
-        os.link(checked, path)
-        summary = _summarize(root, path, session.latest, record, tasks)
+        # A decision becomes visible only after all its guarded launchers
+        # exist. Before that link, the launchers cannot pass their guard.
+        summary = _summarize(root, checked, session.latest, record, tasks)
         for row, temp in zip(summary.get("workloads", [summary]), executables, strict=True):
             if row["launcher"]:
-                # Use the exact executable we timed. Never replace an earlier integration.
                 os.link(temp, root / row["launcher"])
-        return audit_acceleration(path)
+        os.link(checked, path)
+    return audit_acceleration(path)
 
 
-def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain=False,
-               kernel=4.0, boundary_us=1.0, workloads=None):
+def accelerate(argv, *, pairs=None, threshold=None, timeout=None, stdin=None, plain=False,
+               kernel=4.0, boundary_us=1.0, workloads=None, refresh=False):
     """Profile a trusted command and prepare an opt-in launcher only for a measured gain."""
     command = command_line(argv)
+    root = Path.cwd()
+    from .status import latest_trial_path
+    work = trial_folder(root)
+    latest = latest_trial_path(work)
+    previous = open_seal(latest) if latest else None
+    scope = _scope(previous) if previous is not None else None
+    require(not refresh or previous is not None, "--refresh requires an earlier completed acceleration trial")
+    if pairs is None:
+        pairs = len(previous["benchmark"]["results"]["native"]["buckets"][0]["raw"]) if refresh else 11
+    if threshold is None:
+        threshold = previous["threshold"] if refresh else 1.1
     require(type(pairs) is int and 1 <= pairs <= 200, "pairs must be 1..200")
     require(type(threshold) in (int, float) and 1 <= threshold <= 1000, "invalid speed threshold")
-    root = Path.cwd()
-    work = root / STATE
-    draft_path = work / "draft"
-    require(not any(p.is_symlink() for p in (work, draft_path, plan_path(root))),
+    draft_path = trial_folder(root, scope) / "draft"
+    require(not draft_path.is_symlink() and not plan_path(root).is_symlink(),
             "refusing a symlinked state directory, plan or draft")
     if stdin is not None:
         stdin = os.path.relpath(_input_path(root, stdin), root)
     if plan_path(root).exists():
-        base = _generated(root)
+        base = _generated(root, scope, historical=refresh)
         require(command == _profile_input(base, stdin), "workload changed. Review the saved plan first.")
-        if draft_path.exists():
+        if not refresh and draft_path.exists():
             _check_draft(draft_path)
     else:
-        require(not any((work / name).exists() for name in ("draft", "first.json", "recording.json", "latest.json")),
+        require(not previous and not any((work / name).exists()
+                                        for name in ("draft", "first.json", "recording.json", "latest.json")),
                 "existing work without its plan. Review the saved evidence before proceeding.")
     tasks, files = read_workloads(root, workloads, command, stdin)
     if not _preflight(root, command, stdin, tasks):
         return dict(status="kept", reason="Use go without --accelerate to profile this command.",
                     launcher=None, rollback=command, stdin=stdin, launch=None)
+    merged, regressions = False, []
+    if refresh:
+        from .refresh import refresh as prepare_refresh
+        scope, merged, regressions = prepare_refresh(base, previous, tasks, files, workloads)
+        draft_path = trial_folder(root, scope) / "draft"
+        _check_draft(draft_path, merged=merged)
     bind_trial(command, stdin, files, pairs, threshold)
     args = SimpleNamespace(cases=None, stdin=stdin, timeout=timeout, kernel=kernel,
                            boundary_us=boundary_us, plain=plain, profile_only=False,
                            pairs=0, defer_verify=True)
-    report = go(args, command)
+    report = go(args, command, scope=scope) if scope else go(args, command)
     draft = report.get("draft", {})
     if not draft.get("emitted") or (draft["kind"] != "app" and not draft["exports"]):
         return dict(status="kept", reason="No callable translation for this workload.",
                     plan=report["plan"], draft=draft.get("directory"), launcher=None,
                     rollback=command, stdin=stdin, launch=None)
-    base = _generated(root)
+    base = _generated(root, scope)
     require(command == _profile_input(base, stdin), "workload changed during profiling")
-    _check_draft(draft_path)
+    selected = _check_draft(draft_path, merged=merged)
     if draft["kind"] == "library":
         from .hot_patch import preflight
         preflight(root, command, draft_path)
@@ -504,14 +550,22 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
         require(draft["kind"] == "app" and (root / command[1]).resolve() == (root / draft["source"]).resolve(),
                 "this application is not wired to the profiled workload. Review the generated plan.")
     try:
-        translation = verify_draft(draft_path, target="native")
+        if scope and selected.get("pending"):
+            from .sync import verify_synced
+            translation = verify_synced(draft_path)
+        else:
+            translation = verify_draft(draft_path, target="native")
     except Failure as exc:
         regression = str(draft_path.relative_to(root) / exc.report["regression"])
         raise Failure({**exc.report, "regression": regression}) from exc
+    if merged:
+        _check_draft(draft_path)
     prepared = Session.from_path(draft_path / PLAN, read_only=True)
     tested = prepared.audit()
     session = trial_session(_workload(base, command, draft_path), tasks, files)
     shared = (within(draft_path, tested["directory"]), tested["build"])
+    for value in regressions:
+        session._save_regression(value, session.stable(None, value, "refreshed original"))
     boundary = check_boundary(session, prepared, command, shared=shared)
     data = session.verify(shared=shared)
     try:
@@ -527,6 +581,9 @@ def accelerate(argv, *, pairs=11, threshold=1.1, timeout=None, stdin=None, plain
 def describe_acceleration(result):
     live = result.get("boundary")
     detail = []
+    if updated := result.get("refresh"):
+        detail.append(f"Refreshed {result['draft']} · preserved {updated['preserved']} edits · "
+                      f"replayed {updated['replay_inputs']} regression inputs.")
     if live:
         limit = " (bounded sample)" if live["truncated"] else ""
         detail.append(f"Checked all {sum(live['calls'])} observed calls to {live['function']} in shadow. "

@@ -476,6 +476,17 @@ def sync(out: Path, *, destination: Path | None = None) -> dict:
     return result
 
 
+def verify_synced(out, *, compiler="blood"):
+    """Validate saved sampling options without executing any saved command."""
+    from .translate import verify_draft
+    report = load(out / "translation.json")
+    options = _pending(out, report.get("pending", {}), report.get("kind") in {"app", "module"})
+    return verify_draft(out, compiler=compiler, target=options.get("target"),
+                        inputs=out / options["cases"] if "cases" in options else None,
+                        count=options.get("count"), low=options.get("min"), high=options.get("max"),
+                        seed=options.get("seed"))
+
+
 def describe_sync(report):
     lines = [f"Sync {report['status']} · {report['draft']}"]
     if report.get("replay_inputs"):

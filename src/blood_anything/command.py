@@ -239,7 +239,7 @@ def draft_hot_module(report, root, work, cmd, *, node_library=False):
             require(entry.is_relative_to(root), "draft source is outside the workload")
             path = entry.relative_to(root).as_posix()
             result["status"] = inspect_status(root, out)["status"]
-            report["notes"].append(f"Kept {STATE}/draft and any edits. Audit it before switching.")
+            report["notes"].append(f"Kept {out.relative_to(root)} and any edits. Audit it before switching.")
         else:
             app = _entry_script(root, cmd, files)
             path, name = (app, None) if app else _draft_choice(report, root, cmd, selection, node_library=node_library)
@@ -267,7 +267,7 @@ def draft_hot_module(report, root, work, cmd, *, node_library=False):
         if not kept:
             origin = f"{path}:{draft['function']}" if "function" in draft else path
             report["notes"].append(f"Wrote {draft['emitted']} unverified Blood function(s) from {origin} "
-                                   f"to {STATE}/draft/port. Original stays active.")
+                                   f"to {draft['directory']}/port. Original stays active.")
         if draft["kind"] == "library":
             report["notes"].append("Verification imports source modules. Guard top-level work and output first.")
     else:
@@ -327,18 +327,19 @@ def task(report, path):
     return "\n".join(lines) + "\n"
 
 
-def go(args, cmd):
+def go(args, cmd, *, scope=None):
+    from .session import trial_folder
     root = Path.cwd()
     node_library = getattr(args, "defer_verify", False) and Path(cmd[0]).name == "node"
-    work = state(root)
-    path = plan_path(root)
+    work = trial_folder(root, scope) if scope else state(root)
+    path = work / "plan.json" if scope else plan_path(root)
     existing = path.is_file()
     if existing:
         plan = load(path)
         require(isinstance(plan, dict), "invalid workload plan")
         original = plan.get("original")
         if plan.get("protocol") == "argv":
-            session = Session(root, plan)
+            session = Session(root, plan, tag=scope)
             original = [*session.original, *plan.get("workload", session.cases[0])]
         require(cmd == original,
                 f"workload differs from {path.relative_to(root)}. Run profile for a one-off analysis.")
@@ -352,7 +353,9 @@ def go(args, cmd):
                                         if args.stdin else [""]),
                 "timeout": args.timeout or 60, "sources": [],
                 "port": {"kind": "app", "dir": "blood", "entry": "main"}}
-    session = Session(root, plan)
+        if scope:
+            plan["regressions"] = str((work / "regressions").relative_to(root))
+    session = Session(root, plan, tag=scope)
     port = plan.get("port", {})
     excluded = [port["dir"]] if "dir" in port else []
     value = plan.get("workload", session.cases[0])
@@ -380,7 +383,7 @@ def go(args, cmd):
             draft_hot_module(report, root, work, cmd, node_library=node_library)
             draft = report.get("draft", {})
             argv = {k: draft[k] for k in ("node_args", "python_args") if k in draft}
-            if (draft.get("kind") == "app" and not draft["kept"] and not (root / "blood").exists()
+            if (draft.get("kind") == "app" and (scope or not draft["kept"]) and not (root / "blood").exists()
                     and plan["protocol"] == "stdio" and not (argv and args.stdin)):
                 if argv:
                     value = cmd[2:]
@@ -388,9 +391,9 @@ def go(args, cmd):
                     plan["port"].update(argv)
                 if "python_module" in draft:
                     plan["port"]["python_module"] = draft["python_module"]
-                plan["port"]["dir"] = f"{STATE}/draft/port"
+                plan["port"]["dir"] = str((work / "draft/port").relative_to(root))
         save(path, plan, new=True)
-    session = Session(root)
+    session = Session.from_path(path) if scope else Session(root)
     artifact = dict(input=value, outcome=answer, identity=session.inputs())
     first = work / "first.json"
     if not first.exists():
@@ -403,7 +406,7 @@ def go(args, cmd):
     if existing and not args.profile_only and path == work / "plan.json":
         draft_hot_module(report, root, work, cmd, node_library=node_library)
     if (report.get("draft", {}).get("kind") == "app" and port.get("kind") == "app"
-            and port.get("dir") == f"{STATE}/draft/port"):
+            and port.get("dir") == str((work / "draft/port").relative_to(root))):
         report["draft"]["workload"] = True
     save(work / "profile.json", report)
     atomic(work / "TASK.md", task(report, report["plan"]).encode())

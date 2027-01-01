@@ -49,8 +49,27 @@ def _identity(cmd, root):
     return {"argv": cmd, "executable": file_hash(executable(cmd, root)), "arguments": files}
 
 
+REFRESH = re.compile(r"refresh-[0-9a-f]{16}")
+
+
 def session_root(path):
-    return path.parent.parent if path.name == "plan.json" and path.parent.name == STATE else path.parent
+    if path.name == "plan.json":
+        if path.parent.name == STATE:
+            return path.parents[1]
+        if path.parent.parent.name == STATE and REFRESH.fullmatch(path.parent.name):
+            return path.parents[2]
+    return path.parent
+
+
+def trial_folder(root, scope=None):
+    """Only private, direct children of the project state can own refreshed plans."""
+    work = root / STATE
+    require(not work.is_symlink(), "refusing linked project state")
+    if scope is not None:
+        require(isinstance(scope, str) and REFRESH.fullmatch(scope)
+                and not (work / scope).is_symlink(), "invalid or linked refresh directory")
+        work = work / scope
+    return work
 
 
 class Session:
@@ -61,6 +80,8 @@ class Session:
         root, tag = session_root(path), None
         if root == path.parent and path.name != PLAN:
             tag = "plan-" + key(path.name)[:16]
+        elif root != path.parent and REFRESH.fullmatch(path.parent.name):
+            tag = path.parent.name
         result = cls(root, load(path), tag=tag, read_only=read_only)
         result.path = path
         return result
@@ -100,6 +121,14 @@ class Session:
         if self.port:
             self._validate_port()
         self.latest = self.work / "latest.json"
+
+    def subtrial(self, plan, tag, *, read_only=False):
+        """Avoid sharing mutable receipts between independent source revisions."""
+        parts = self.work.relative_to(self.root / STATE).parts
+        if parts and REFRESH.fullmatch(parts[0]):
+            trial_folder(self.root, parts[0])
+            tag = f"{parts[0]}/{tag}"
+        return Session(self.root, plan, tag=tag, read_only=read_only)
 
     def _validate_port(self):
         p = self.port

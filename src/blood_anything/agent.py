@@ -171,7 +171,7 @@ def acceleration_summary(data):
     if data.get("missing"):
         report["missing_count"] = len(data["missing"])
     for field in ("status", "plan", "draft", "kind", "partial", "samples", "calls", "pairs", "speedup",
-                  "interval", "threshold", "launcher", "benchmark"):
+                  "interval", "threshold", "launcher", "benchmark", "refresh"):
         if field in data:
             report[field] = data[field]
     if data.get("reason"):

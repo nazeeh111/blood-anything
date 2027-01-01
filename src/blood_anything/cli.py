@@ -100,6 +100,8 @@ def parser(machine=None):
             mode.add_argument("--profile-only", action="store_true", help="skip source translation and configured ports")
             mode.add_argument("--accelerate", action="store_true",
                               help="verify and time a trusted workload. Prepare an opt-in launcher if faster")
+            a.add_argument("--refresh", action="store_true",
+                           help="regenerate and retime the last acceleration after source changes")
             a.add_argument("--threshold", type=float, help="minimum speedup for --accelerate (1.10)")
             a.add_argument("--workloads", type=Path, help="additional labelled arguments or stdin files for --accelerate")
         if name == "compare":
@@ -319,17 +321,10 @@ def dispatch(a):
         result = sync(a.draft, destination=a.out)
         if not a.verify or result["status"] != "written":
             return result, describe_sync(result)
-        from .core import load
-        from .translate import verify_draft, describe
-        from .status import _pending
-        # Never execute an argv suggestion from disk. Validate saved options.
-        report = load(a.out / "translation.json")
-        options = _pending(a.out, report.get("pending", {}), report.get("kind") in {"app", "module"})
+        from .sync import verify_synced
+        from .translate import describe
         try:
-            verified = verify_draft(a.out, compiler=a.compiler, target=options.get("target"),
-                                    inputs=a.out / options["cases"] if "cases" in options else None,
-                                    count=options.get("count"), low=options.get("min"), high=options.get("max"),
-                                    seed=options.get("seed"))
+            verified = verify_synced(a.out, compiler=a.compiler)
         except Failure as exc:
             raise Failure({**exc.report, "regression": str(a.out / exc.report["regression"])}) from exc
         except (Problem, OSError, ValueError) as exc:
@@ -434,10 +429,11 @@ def dispatch(a):
             if a.accelerate:
                 from .accelerate import accelerate, describe_acceleration
                 require(a.cases is None, "--accelerate accepts a workload with arguments or --stdin")
-                report = accelerate(cmd, pairs=11 if a.pairs is None else a.pairs, threshold=1.1 if a.threshold is None else a.threshold,
+                report = accelerate(cmd, pairs=a.pairs, threshold=a.threshold,
                                     stdin=a.stdin, workloads=a.workloads, timeout=a.timeout, plain=a.plain, kernel=a.kernel,
-                                    boundary_us=a.boundary_us)
+                                    boundary_us=a.boundary_us, refresh=a.refresh)
                 return report, describe_acceleration(report)
+            require(not a.refresh, "--refresh needs --accelerate")
             require(a.threshold is None and a.workloads is None, "--threshold and --workloads need --accelerate")
             if a.pairs is None:
                 a.pairs = 0

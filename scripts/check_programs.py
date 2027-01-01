@@ -163,6 +163,27 @@ print(close_enough(input(), input(), int(input())))
     print(f"PASS Python spelling command, 13 generated and {len(probes)} direct checks per target", flush=True)
 
 
+def recheck(root, env, trial, command):
+    """Rebase the same workload into a fresh workspace. Preserve the complete prior trial."""
+    if run_json(root, env, "status")["status"] != "stale":
+        raise ValueError("source edit failed to invalidate the original trial")
+    from hashlib import sha256
+    before = {p: sha256(p.read_bytes()).digest() for p in (root / ".blood-anything").rglob("*")
+              if p.is_file()}
+    # The new translated package must not reuse a different workspace's store.
+    current = dict(env, BLOOD_DB=str(root / "refreshed-store"))
+    updated = run_json(root, current, "go", "--accelerate", "--refresh", "--pairs", "1",
+                       "--workloads", "sizes.jsonl", "--", *command)
+    if (updated["kind"] != trial["kind"] or updated["draft"] == trial["draft"]
+            or updated["status"] != "kept" or any(w["launcher"] for w in updated["workloads"])
+            or updated != run_json(root, current, "audit", "--acceleration", updated["benchmark"])
+            or run_json(root, current, "status")["benchmark"] != updated["benchmark"]):
+        raise ValueError("refresh reused an earlier decision")
+    if any(sha256(p.read_bytes()).digest() != h for p, h in before.items()):
+        raise ValueError("refresh changed the previous trial")
+    print("PASS source refresh", trial["kind"], "with fresh timings and prior evidence intact", flush=True)
+
+
 def node_library(root):
     """The JSON caller stays in Node. Only the measured numeric function crosses the bridge."""
     source = {
@@ -187,6 +208,8 @@ def node_library(root):
         raise ValueError("could not reproduce the measured Node integration")
     if any((root / name).read_text() != body for name, body in source.items()):
         raise ValueError("Node source changed")
+    (root / "lib/cart.mjs").write_text(source["lib/cart.mjs"].replace("return sum;", "return sum + 1;"))
+    recheck(root, env, trial, ["node", "app.mjs", "20000000"])
     (root / "lib/package.json").write_text('{"type":"module"}')
     if run_json(root, env, "status")["status"] != "stale":
         raise ValueError("new package scope was not detected")
@@ -263,6 +286,9 @@ def accelerate_python(root, sibling=False):
         if item["launcher"] and subprocess.run(item["launch"], cwd=root, env=env, capture_output=True,
                                                 timeout=60).returncode != 125:
             raise ValueError("launcher accepted a stale source")
+    if not sibling:
+        source.write_bytes(driver.replace(b"return total", b"return total + 1"))
+        recheck(root, env, trial, ["python3", source.name, *cases[0][1]])
     report = dict(system=platform.system(), machine=platform.machine(), python=platform.python_version(),
                   compiler=trial["compiler"], sha256=hashlib.sha256(original.read_bytes()).hexdigest(),
                   samples=trial["samples"], rows=rows)

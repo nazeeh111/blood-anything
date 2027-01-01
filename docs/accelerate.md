@@ -154,6 +154,36 @@ The [driver](../scripts/bench_application.py) imports the unmodified
 It checks a known answer, the number of actual calls, the launchers, a changed
 source and rollback. The output includes the individual timing pairs.
 
+## Refresh after a source change
+
+After a completed trial, edit the original source and review the diff. Repeat
+the command with `--refresh`. For example, after changing the subtotal rule
+in the [first example](#start-with-a-command), run this in the same directory.
+
+```sh
+blood-anything status --agent
+blood-anything go --accelerate --refresh -- python3 workload.py 4000000
+```
+
+Use the same command, interpreter, arguments and input files. If you used
+`--workloads sizes.jsonl` or `--stdin input.txt`, supply them again.
+The previous threshold and number of pairs carry over unless you override
+them. Only refresh trusted code. A refresh executes the updated original
+and the merged Blood, including any local edits.
+
+Blood Anything checks the prior recording and first response, syncs the same
+selected boundary, then profiles, verifies and times it again. The new draft
+and recording live under `.blood-anything/refresh-…/`. Prior files stay in
+place. A changed rule can change the expected answer. Saved regression inputs
+are replayed against the updated original. If both sides edited the same
+function, resolve the conflict before continuing. A previous win gives the
+new code no credit. Check the latest decision for a new launcher.
+
+To review the merge before executing code, run
+`blood-anything sync .blood-anything/draft --agent` with the draft path from
+your last report. Use [sync](agents.md#resume-after-a-change) for a standalone
+translation or a different set of test cases.
+
 ## Understand the decision
 
 | Outcome | What to do |

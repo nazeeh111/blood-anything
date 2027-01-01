@@ -82,7 +82,10 @@ For a requested acceleration trial on a trusted, repeatable workload, use
 `blood-anything go --accelerate -- COMMAND`. A prepared launcher applies
 only to that tested input. Keep the original command for rollback. For library
 trials distinguish calls checked in shadow (`boundary.calls`) from distinct
-inputs retained for replay (`boundary.samples`).
+inputs retained for replay (`boundary.samples`). After an upstream edit to a
+completed trial, inspect `sync DRAFT --agent` and review the diff. Add
+`--refresh` to the same trusted acceleration command. Use the new draft and
+decision, preserving the prior evidence.
 
 Report skipped work, sample counts, targets, timing intervals and evidence
 paths. Keep the original active unless switching is requested and supported by
