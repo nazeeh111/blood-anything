@@ -24,6 +24,13 @@ blood-anything go --accelerate -- python3 workload.py 4000000
 
 **How much faster?** We turned a [two-file Python command](docs/benchmarks.md#translate-an-imported-python-function-into-a-standalone-command) using TheAlgorithms’ edit-distance function into a standalone executable. Comparing two 1,152-character strings ran **20.49× faster on Linux** and **5.94× faster on macOS**. At eight characters the Mac kept Python.
 
+**Already have Rust tests?** [Run them through the generated binding](docs/rust.md#replay-inputs-from-rust-tests).
+Blood Anything checks the actual return even if your test only checks that it’s positive.
+
+```sh
+blood-anything translate shop.rs draft -f charge --verify --rust-tests
+```
+
 **Keeping the Python caller?** [Replacing just the function](docs/benchmarks.md#can-translating-python-to-blood-make-an-application-faster) adds a bridge. Only the largest of these workloads cleared the 10% margin on both hosts.
 
 | Workload | Linux x64 | macOS arm64 |

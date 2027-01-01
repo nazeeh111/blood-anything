@@ -64,9 +64,10 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
   code. Review `protocol` and pass the same cases to verification.
 - To reuse tests in a trusted standalone Rust file, run
   `translate FILE.rs PORT -f NAME --verify --rust-tests --agent`. Review
-  `rust_tests` for the test and call counts. The suite runs in Rust. The
-  verifier checks the captured inputs against the ordinary Rust build.
-  Subsequent verification replays those inputs without rerunning the suite.
+  `rust_tests.mode`. For `native`, each successful verification reruns the
+  suite twice through the generated Rust bridge. Report `native_calls` per
+  run. For `inputs`, report the reason and limit the claim to input replay.
+  Use `status PORT --agent` to inspect the evidence without executing code.
 - For generated library inputs, add `verify PORT --fresh 8 --seed 731 --agent`
   within the saved domain. On `mismatch` inspect `regression`, repair the Blood
   file and rerun verification. Preserve the case. Never encode recorded answers.

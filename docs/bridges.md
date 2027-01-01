@@ -111,3 +111,29 @@ a new build. Native runtimes can stay mapped until process exit.
 WASI here is preview 1 with standard streams only, using Node's experimental WASI host.
 There are no preopened directories, inherited application arguments or environment variables.
 Do not treat this as a security boundary.
+
+## Call the export from Rust
+
+After [verifying the shop example](rust.md#replay-inputs-from-rust-tests),
+export the native library. The bundle contains the exact checked Rust
+binding and shared library. Keep the application source outside the
+bundle so its file inventory stays auditable.
+
+```sh
+blood-anything export draft bundle
+cat > order.rs <<'RS'
+#[path = "bundle/bridge.rs"]
+mod bridge;
+
+fn main() {
+    assert_eq!(bridge::call_port_charge(1000), Ok(995));
+}
+RS
+rustc --edition=2021 order.rs -L native=bundle -o order
+LD_LIBRARY_PATH="$PWD/bundle" DYLD_LIBRARY_PATH="$PWD/bundle" ./order
+blood-anything audit --export bundle
+```
+
+The wrapper returns a Rust `Result`. Treat a Blood trap as an error.
+Use `--sha256` with the digest from export to check a transferred bundle.
+The compiler and dynamic loader must target the same platform as the library.

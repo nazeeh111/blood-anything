@@ -206,11 +206,33 @@ during two serial runs. They must agree on the test inventory and the exact
 sequence of arguments. Every selected export must be exercised. Repeated
 inputs are deduplicated per function and appended to generated or supplied
 examples. The ordinary Rust build supplies fresh answers for native Blood and
-WebAssembly. The test harness itself runs in Rust.
+WebAssembly.
+
+**Does the real Rust caller work?** For a native target with integer or
+boolean returns, the CLI also replaces each selected body in a temporary
+copy with a call to the generated `bridge.rs`. It runs the original tests
+twice against the checked native library. A trap, an unexpected call, a
+missing call or a wrong return blocks verification. Even when a test only
+checks `charge(1000) > 0`, the bridge must return exactly `995`.
+[Run the broken binding example](../scripts/check_migration.py) with
+`python3 scripts/check_migration.py rust_caller`.
+
+- `rust_tests.mode = native` reports the actual calls from Rust into Blood
+  per run. Recursion inside Blood adds no bridge calls. The draft retains
+  the call order and both runs' hashes for offline audit.
+- `rust_tests.mode = inputs` reports why the suite supplied inputs only.
+  A Wasm-only check or a selection with floating-point or tagged returns
+  uses this path. The Rust test harness itself always runs in Rust.
+
+Use `blood-anything status draft --agent` to check the evidence offline.
+To use the same Rust binding from another program, run
+`blood-anything export draft bundle` and see [the bridge guide](bridges.md#call-the-export-from-rust).
 
 Keep the draft private. It contains the arguments under `synced-inputs/`
 and their hashes in `translation.json`. A repair with `verify draft` replays
-the saved inputs. [Sync](agents.md#resume-after-a-change) carries compatible
+the saved inputs. For a native suite, each successful verification also
+reruns the substituted suite twice. This includes benchmarking the plan and
+checking each compiler with `--against`. [Sync](agents.md#resume-after-a-change) carries compatible
 inputs forward and asks the updated original for answers. To pick up new
 tests, run the translation command again with a new destination.
 
@@ -242,7 +264,8 @@ of `-2147483648` sum to `47`. Separate probes check the unsigned magnitude
 and the 64-bit limit. Inspect `digit-check/results.json` for counts and hashes.
 
 The same command runs the source's eight Rust tests. They make 59 calls,
-including recursive calls, with 47 distinct inputs. For this second check
+including recursive calls, with 47 distinct inputs. The Rust caller crosses
+the native bridge 24 times per run. For this second check
 we restrict the generator to zero and deliberately double the iterative
 result. Zero still passes. A captured input exposes the bug. The script
 requires a single failing call as a regression, restores the port and
