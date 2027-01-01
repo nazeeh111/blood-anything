@@ -194,6 +194,65 @@ def go_sources(destination, files):
         checked_file(path, files[name]["original"])
 
 
+def captured_digits(folder, source, store):
+    """Run real Rust tests, then check each distinct argument in production mode."""
+    from blood_anything.core import open_seal
+    from blood_anything.session import Session
+    names = ("sum_digits_iterative", "sum_digits_recursive")
+    roots = [0, 1, 1234, 42161, 500010, -1, -246, -11, -42161, -500010, 1000000000, 300]
+    nested = [int(str(abs(n))[:k]) for n in roots for k in range(1, len(str(abs(n))))]
+    expected = {names[0]: set(roots), names[1]: set(roots + nested)}
+    calls, distinct = 2 * len(roots) + len(nested), sum(map(len, expected.values()))
+    draft = folder / "observed"
+    env = dict(os.environ, BLOOD_DB=str(store))
+
+    def agent(*args, code=0):
+        check = subprocess.run([ROOT / "bin/blood-anything", *args, "--agent"], cwd=folder,
+                               env=env, capture_output=True, timeout=1500)
+        require(check.returncode == code, (check.stdout + check.stderr)[:800].decode(errors="replace"))
+        return json.loads(check.stdout)
+
+    selection = [arg for name in names for arg in ("-f", name)]
+    # The generated control is always zero. Every nonzero call must come from the tests.
+    report = agent("translate", source, draft, *selection, "--strict", "--verify", "--rust-tests",
+                   "--target", "both", "--min", "0", "--max", "0", "--count", "1")
+    require(report["status"] == "sampled" and report["verified_samples"] == distinct
+            and report["rust_tests"] == dict(passed=8, ignored=0, calls=calls, distinct=distinct),
+            "unexpected Rust test inventory or call count")
+    verified = Session.from_path(draft / "blood-anything.json", read_only=True).audit()
+    seen = {name: set() for name in names}
+    for row in verified["observations"]:
+        name = row["input"]["function"]
+        inputs = [x for x, in row["input"]["inputs"]]
+        seen[name].update(inputs)
+        require(row["expected"]["stdout"] == [sum(map(int, str(abs(n)))) for n in inputs]
+                and {t: r["metrics"]["bridge"]["calls"] for t, r in row["results"].items()}
+                == {"native": len(inputs), "wasm": len(inputs)}, "missing call or wrong captured digit sum")
+    require(seen == expected, "captured inputs differ from the upstream cases and their recursive calls")
+
+    # A doubled sum still returns 0 for the generated input. Test-derived
+    # values must expose the fault and survive repair as a regression.
+    port = draft / "port/port.blood"
+    before = port.read_bytes()
+    require(before.count(b"return v_result\n") == 1, "expected one iterative return")
+    try:
+        port.write_bytes(before.replace(b"return v_result\n", b"return (v_result * 2u32)\n"))
+        failed = agent("verify", draft, code=1)
+        fixture = Path(failed["regression"])
+        require(failed["status"] == "mismatch" and fixture.is_relative_to(draft) and fixture.is_file(),
+                "the captured nonzero input did not expose the mutation")
+        case = open_seal(fixture)["input"]
+        require(case["function"] == names[0] and len(case["inputs"]) == 1
+                and case["inputs"][0][0] in expected[names[0]] - {0}, "expected one real failing test input")
+    finally:
+        port.write_bytes(before)
+    repaired = agent("verify", draft)
+    require(repaired["status"] == "sampled" and repaired["verified_samples"] > distinct
+            and repaired["targets"] == ["native", "wasm"] and fixture.is_file(), "repair lost the regression")
+    print(f"Matched {distinct} distinct inputs from {calls} calls in 8 Rust tests on both targets. "
+          "Caught the doubled result and verified the repair.")
+
+
 def rust_digits(folder, version):
     """Use one intact Rust source file and two independent width probes."""
     from upstream_functions import MANIFEST, _fetch
@@ -232,6 +291,8 @@ pub fn beyond_max(offset: i64) -> bool {
         require(result["results"][name]["outputs_sha256"] == checksum(answers),
                 f"independent check failed for {name}")
     print(f"Matched {2 * len(values)} upstream digit sums and {len(values) + len(offsets)} width checks per target")
+    with tempfile.TemporaryDirectory(prefix="ba-digit-test-") as tmp:
+        captured_digits(folder, source / "sum_of_digits.rs", Path(tmp) / "store")
 
 
 def run(folder, source, batches=None):

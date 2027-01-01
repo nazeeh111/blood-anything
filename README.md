@@ -112,7 +112,7 @@ Pass a file, directory or `Cargo.toml`. Use `--app` for a [Python command](docs/
 | --- | --- |
 | Python | [CLI arguments](docs/translation.md#pass-command-line-arguments), stdin, Unicode strings, integer lists, loops and local helpers |
 | JavaScript, TypeScript | [Keep the Node caller](docs/accelerate.md#keep-the-node-caller), [string filters](docs/translation.md#return-a-list-or-an-error), byte reductions and named imports |
-| Rust | [Structs, newtypes, enums, methods and selected generics](docs/rust.md), iterators, wrapping arithmetic and local Cargo dependencies |
+| Rust | [Replay inputs from existing tests](docs/rust.md#replay-inputs-from-rust-tests), [structs, enums, methods, iterators](docs/rust.md), wrapping arithmetic and local Cargo dependencies |
 | Go | UTF-8 strings, byte slices, loops and local functions |
 | C, C++ | Free functions, typed locals and counted loops |
 | Ruby | Top-level methods with scalar arguments, guards and implicit returns |

@@ -173,6 +173,54 @@ Run `python3 scripts/check_migration.py slices workspace sequences` to compare
 Rust with native and WebAssembly builds. The slice tests include empty
 input and wraparound at both signed 64-bit limits.
 
+## Replay inputs from Rust tests
+
+Use `--rust-tests` when a Rust test already exercises the case you care about.
+Save this as `shop.rs`.
+
+```rust
+pub fn charge(n: i32) -> i32 {
+    if n >= 1000 { n - 5 } else { n }
+}
+
+#[test]
+fn bulk_order() {
+    assert_eq!(charge(999), 999);
+    assert_eq!(charge(1000), 995);
+}
+```
+
+```sh
+blood-anything translate shop.rs draft -f charge --verify --rust-tests --target both
+```
+
+The default generator only tries numbers between −16 and 16. The test adds
+both sides of the discount boundary. Check `rust_tests` in the `--agent`
+reply for tests passed, tests ignored, calls observed and distinct inputs.
+Use `-f` to select the production functions. Otherwise the report also lists
+untranslated test bodies and can mark the file partial.
+
+**What runs?** On a trusted, self-contained Rust file, Blood Anything runs the
+unmodified suite with `rustc --test`. A temporary copy then records calls
+during two serial runs. They must agree on the test inventory and the exact
+sequence of arguments. Every selected export must be exercised. Repeated
+inputs are deduplicated per function and appended to generated or supplied
+examples. The ordinary Rust build supplies fresh answers for native Blood and
+WebAssembly. The test harness itself runs in Rust.
+
+Keep the draft private. It contains the arguments under `synced-inputs/`
+and their hashes in `translation.json`. A repair with `verify draft` replays
+the saved inputs. [Sync](agents.md#resume-after-a-change) carries compatible
+inputs forward and asks the updated original for answers. To pick up new
+tests, run the translation command again with a new destination.
+
+This option executes trusted code three times before verification. Use
+repeatable tests in one standalone file, with top-level functions that take
+supported integers, booleans, `&str` or `&[u8]`. The recorder accepts up to
+10,000 calls with a 4 MiB trace. Unrepresentable numbers, an untested export,
+a failed test or a changing trace stop capture. Cargo test suites, methods
+and async or constant functions are outside this path.
+
 ## Keep the magnitude of a signed minimum
 
 Rust's `i32::MIN.unsigned_abs()` is `2147483648u32`. Negating the signed
@@ -192,6 +240,13 @@ Rust, native Blood and WebAssembly on 256 signed values per function. An
 independent decimal calculation checks the answers. For example, the digits
 of `-2147483648` sum to `47`. Separate probes check the unsigned magnitude
 and the 64-bit limit. Inspect `digit-check/results.json` for counts and hashes.
+
+The same command runs the source's eight Rust tests. They make 59 calls,
+including recursive calls, with 47 distinct inputs. For this second check
+we restrict the generator to zero and deliberately double the iterative
+result. Zero still passes. A captured input exposes the bug. The script
+requires a single failing call as a regression, restores the port and
+verifies it again. Inspect `digit-check/observed/` for that trial.
 
 ## Call a generic helper from concrete Rust
 

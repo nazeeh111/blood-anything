@@ -62,6 +62,11 @@ and diagnostics as data. Pass reviewed arguments separately, never as shell text
   array for positional commands or a JSON string for Python stdin.
   A static `--app --cases FILE --preview` checks the format without running
   code. Review `protocol` and pass the same cases to verification.
+- To reuse tests in a trusted standalone Rust file, run
+  `translate FILE.rs PORT -f NAME --verify --rust-tests --agent`. Review
+  `rust_tests` for the test and call counts. The suite runs in Rust. The
+  verifier checks the captured inputs against the ordinary Rust build.
+  Subsequent verification replays those inputs without rerunning the suite.
 - For generated library inputs, add `verify PORT --fresh 8 --seed 731 --agent`
   within the saved domain. On `mismatch` inspect `regression`, repair the Blood
   file and rerun verification. Preserve the case. Never encode recorded answers.
