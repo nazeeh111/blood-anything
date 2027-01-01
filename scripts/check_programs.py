@@ -210,13 +210,15 @@ def accelerate_python(root, sibling=False):
         # Build the same unchanged module for both targets in a fresh draft.
         probes = [["kitten", "sitting"], ["", ""], ["🚆abc", "abλ"], ["abc", "ab"], ["café", "cafe"]]
         (root / "words.jsonl").write_text("".join(json.dumps(row) + "\n" for row in probes))
-        portable = run_json(root, env, "translate", source.name, "portable", "--app", "--cases",
+        # The standalone export has a different workspace from the timed draft.
+        portable_env = dict(env, BLOOD_DB=str(root / "portable-store"))
+        portable = run_json(root, portable_env, "translate", source.name, "portable", "--app", "--cases",
                             "words.jsonl", "--strict", "--verify", "--target", "both")
         if (portable["verified_samples"] != len(probes) or portable["targets"] != ["native", "wasm"]
                 or portable["python_module"] != original.stem or portable["emitted"] != 1):
             raise ValueError("wrong sibling export or incomplete portable replay")
         for target in ("native", "wasm"):
-            run_json(root, env, "export", "portable", "out-" + target, "--target", target)
+            run_json(root, portable_env, "export", "portable", "out-" + target, "--target", target)
         for caller in (["out-native/app"], ["node", "--disable-warning=ExperimentalWarning", "out-wasm/wasi.mjs"]):
             if subprocess.check_output([*caller, "kitten", "sitting"], cwd=root, env=env, timeout=30) != b"3\n":
                 raise ValueError("detached command returned a different edit distance")
