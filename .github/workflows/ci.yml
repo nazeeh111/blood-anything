@@ -32,7 +32,7 @@ jobs:
         os: >-
           ${{ fromJSON(
             inputs.measurements && '["ubuntu-24.04","macos-26"]' ||
-            inputs.macos && '["macos-15"]' ||
+            inputs.macos && '["macos-26"]' ||
             '["ubuntu-24.04"]'
           ) }}
     runs-on: ${{ matrix.os }}
