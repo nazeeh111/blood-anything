@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from blood_anything.core import Problem
-from blood_anything.translate_emit import emit
+from blood_anything.translate_emit import analyze_body, emit
 from blood_anything.translation import Function
 
 
@@ -18,6 +18,30 @@ def render(body, params=(("x", "i32"),), result="i32", language="python", helper
 
 
 class Emit(unittest.TestCase):
+    def test_selection_and_emission_share_the_same_binding_information(self):
+        from blood_anything.translate_rust import parse
+
+        helper, entry = parse("""
+fn bump(x: u64) -> u64 { x + 1 }
+pub fn run(mut n: u64) -> u64 {
+    let a = 4;
+    let b = a;
+    if n > 0 { n = bump(n); } else { return b; }
+    n
+}
+""", "calls.rs")
+        symbols = {fn.name: fn for fn in (helper, entry)}
+        names = {k: "port_" + k for k in symbols}
+        info = analyze_body(entry, "rust")
+        self.assertEqual(info.calls, {"bump"})
+        self.assertEqual(info.written, {"a", "b", "n"})
+        self.assertEqual(info.result_locals, {"a", "b", "n"})
+        code = emit(entry, symbols, names, "rust", info=info)
+        self.assertEqual(code, emit(entry, symbols, names, "rust"))
+        self.assertIn("let v_n = arg_n", code)
+        self.assertIn("4u64", code)
+        self.assertIn("port_bump(v_n)", code)
+
     def test_tuple_update_uses_old_values(self):
         code = render("while y:\n x, y = y, x % y\nreturn abs(x)",
                       [("x", "i32"), ("y", "i32")])

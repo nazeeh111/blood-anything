@@ -5,6 +5,7 @@ import ast
 import math
 import re
 from textwrap import indent
+from typing import NamedTuple
 
 from .core import Problem, require
 from .translation import Function, Value
@@ -50,26 +51,39 @@ def literal_int(node):
     return None
 
 
-def rust_result_locals(fn):
-    """Follow copies between Rust bindings whose type is fixed by a return."""
-    if fn.result not in INT:
-        return set()
-    names, copies = set(), {}
-    for node in ast.walk(ast.Module(fn.body, [])):
-        if isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
-            names.add(node.value.id)
-        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Name)):
-            a, b = node.targets[0].id, node.value.id
-            copies.setdefault(a, set()).add(b)
-            copies.setdefault(b, set()).add(a)
+class BodyInfo(NamedTuple):
+    calls: set[str]
+    written: set[str]
+    result_locals: set[str]
+
+
+def analyze_body(fn, language):
+    """Read each tree once for dependency selection, parameter writes and Rust return hints."""
+    calls, written, names, copies = set(), set(), set(), {}
+    infer = language == "rust" and fn.result in INT
+    for stmt in fn.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Store):
+                    written.add(node.id)
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and not getattr(node.func, "builtin", False):
+                    calls.add(node.func.id)
+            elif infer and isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
+                names.add(node.value.id)
+            elif (infer and isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                  and isinstance(node.value, ast.Name)):
+                a, b = node.targets[0].id, node.value.id
+                copies.setdefault(a, set()).add(b)
+                copies.setdefault(b, set()).add(a)
+    # Follow copies between bindings whose integer type is fixed by a return.
     pending = list(names)
     while pending:
         for name in copies.get(pending.pop(), ()):
             if name not in names:
                 names.add(name)
                 pending.append(name)
-    return names
+    return BodyInfo(calls, written, names)
 
 
 def convert(value, kind):
@@ -88,10 +102,11 @@ def convert(value, kind):
 
 
 class Emitter:
-    def __init__(self, fn, symbols, names, language, *, reserved=None):
+    def __init__(self, fn, symbols, names, language, *, reserved=None, info=None):
         self.fn, self.symbols, self.names, self.lang = fn, symbols, names, language
         self.default = "i64" if language == "go" else "i32"
-        self.result_locals = rust_result_locals(fn) if language == "rust" else set()
+        info = info or analyze_body(fn, language)
+        self.written, self.result_locals = info.written, info.result_locals
         # All bodies in a module share the immutable set of exported names.
         self.reserved = frozenset(names.values()) if reserved is None else reserved
         self.used = set()
@@ -126,15 +141,13 @@ class Emitter:
             return emit_filter(self)
         require(fn.result in SCALAR or self.lang == "rust" and fn.result in TAGGED,
                 f"expected a scalar return type, got {fn.result!r}")
-        written = {n.id for line in fn.body for n in ast.walk(line)
-                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         params = []
         for name, kind in fn.params:
             require(kind in TYPES, f"unsupported parameter type {kind!r}")
             require(name not in self.env, f"duplicate parameter {name!r}")
             var = self.fresh("v_" + name)
             arg = var
-            if name in written:
+            if name in self.written:
                 require(kind not in SLICES, f"{kind} parameter {name!r} is read-only")
                 arg = self.fresh("arg_" + name)
                 self.prelude.append(f"let {var} = {arg}")
@@ -702,9 +715,10 @@ class Emitter:
         return prefix, f"while {more} && {cursor} {cmp} {bound}", setup
 
 
-def emit(fn: Function, symbols: dict[str, Function], names: dict[str, str], language: str, *, reserved=None) -> str:
+def emit(fn: Function, symbols: dict[str, Function], names: dict[str, str], language: str, *,
+         reserved=None, info: BodyInfo | None = None) -> str:
     """Render one complete function or give the caller a reason for declining it."""
     try:
-        return Emitter(fn, symbols, names, language, reserved=reserved).render()
+        return Emitter(fn, symbols, names, language, reserved=reserved, info=info).render()
     except (RecursionError, OverflowError) as exc:
         raise Problem("expression is too deep or a literal is out of range") from exc

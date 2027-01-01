@@ -306,6 +306,7 @@ class _Rust(Cursor):
         self.reserved = {t.text for t in tokens}
         self.loop_depth = 0
         self.narrow_literals = []
+        self.has_reference_read = False
 
     def function(self, name: str, line: int, signature: list[Token]) -> Function:
         sig = Cursor(signature, "rust")
@@ -348,7 +349,7 @@ class _Rust(Cursor):
         for node in ast.walk(ast.Module(body, [])):
             # Rust implements arithmetic for shared integer references, but
             # passing one as a value or casting it requires an explicit '*'.
-            if not isinstance(node, (ast.BinOp, ast.UnaryOp)) and any(
+            if self.has_reference_read and not isinstance(node, (ast.BinOp, ast.UnaryOp)) and any(
                     getattr(child, "rust_ref", False) for child in ast.iter_child_nodes(node)):
                 raise self.error("dereference the Rust filter item before using it as a value")
             # Comparisons and &, |, ^ on bytes give the same answer at either width.
@@ -963,7 +964,7 @@ class _Rust(Cursor):
             # reference. In particular, filter passes &Item to its predicate.
             if reference == 1 and self.types.get(name) in _INT:
                 value = self._read(name)
-                value.rust_ref = True
+                self.has_reference_read = value.rust_ref = True
                 return value
             if reference:
                 raise self.error("borrowed byte requires *byte or a for &byte pattern")

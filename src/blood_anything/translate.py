@@ -5,7 +5,6 @@ invokes the original compiler, source or adapters.
 """
 from __future__ import annotations
 
-import ast
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
 from importlib import import_module
@@ -18,7 +17,7 @@ from tempfile import TemporaryDirectory
 from .core import (ROOT, Failure, Problem, atomic, blood_sources, digest, file_hash, key, mkdir,
                    load, parse, path_argument, require, save, within)
 from .translate_cases import cases, input_hints
-from .translate_emit import TYPES, emit
+from .translate_emit import TYPES, analyze_body, emit
 from .translate_tagged import TAGGED, wrapper
 from .translate_tree import discover, language
 
@@ -147,12 +146,11 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
             table[fn.name] = ref
             output_names[ref] = prefix + fn.name
 
-    graph, dependents = {}, defaultdict(list)
+    graph, dependents, info = {}, defaultdict(list), {}
     for ref, fn in defs.items():
         scope = bindings[ref[0]]
-        callees = {scope[node.func.id] for stmt in fn.body for node in ast.walk(stmt)
-                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                   and not getattr(node.func, "builtin", False) and node.func.id in scope}
+        info[ref] = analyze_body(fn, records[ref[0]]["language"])
+        callees = {scope[name] for name in info[ref].calls if name in scope}
         graph[ref] = callees
         for call in sorted(callees):
             dependents[call].append(ref)
@@ -173,7 +171,8 @@ def _emit_modules(records, parsed, links, wanted, entry_file=None, hints=None, *
                 require(counts[ref] == 1, "overloaded or duplicate source name")
                 require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fn.name), "unsupported identifier")
                 require(all(call in defs for call in graph[ref]), "missing imported helper")
-                rendered[ref] = emit(fn, symbols, targets, records[rel]["language"], reserved=reserved)
+                rendered[ref] = emit(fn, symbols, targets, records[rel]["language"],
+                                     reserved=reserved, info=info.pop(ref))
             except Problem as exc:
                 blocked[ref] = str(exc)
     queue = deque(blocked)
