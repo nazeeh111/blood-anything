@@ -40,17 +40,38 @@ def command(args, cwd, env, *, allowed=0):
     return proc.stdout.decode()
 
 
-def inspect(file, env):
+def _npm_payload(stage):
+    """Make the staged package match a clean checkout, irrespective of local umask."""
+    # npm pack preserves file permissions. An atomically updated releases.json
+    # can be 0600 locally even though Git checks it out as a regular 0644 file.
+    paths = [stage / name for name in ("package.json", "README.md", "LICENSE", "THIRD_PARTY.md",
+                                       "bin/blood-anything")]
+    paths.extend(p for p in (stage / "src/blood_anything").rglob("*") if p.is_file())
+    payload = {}
+    for path in paths:
+        name = path.relative_to(stage).as_posix()
+        mode = 0o755 if name == "bin/blood-anything" else 0o644
+        path.chmod(mode)
+        payload["package/" + name] = (mode, path.read_bytes())
+    return payload
+
+
+def inspect(file, env, *, npm=None):
     if zipfile.is_zipfile(file):
+        require(npm is None, "expected an npm tarball")
         with zipfile.ZipFile(file) as arc:
             items = [(n,arc.read(n)) for n in arc.namelist()]
     else:
         with tarfile.open(file) as arc:
             items = []
             for item in arc.getmembers():
-                require(item.isfile() or item.isdir(), f"unexpected archive link {item.name}")
+                require(item.isfile() or (npm is None and item.isdir()), f"unexpected archive entry {item.name}")
                 if item.isfile():
-                    items.append((item.name,arc.extractfile(item).read()))
+                    data = arc.extractfile(item).read()
+                    if npm is not None:
+                        require(npm.get(item.name) == (item.mode, data),
+                                f"unexpected npm member, permissions or bytes: {item.name}")
+                    items.append((item.name, data))
     names = set()
     for name, payload in items:
         path = Path(name)
@@ -61,6 +82,8 @@ def inspect(file, env):
                 f"private or generated member {name}")
         local = re.search(rb"/(?:Users|private/var/folders|home/runner/work)/[A-Za-z0-9_.-]+/", payload)
         require(not local, f"local path in {name}")
+    if npm is not None:
+        require(names == npm.keys(), f"missing npm members: {sorted(npm.keys() - names)}")
     for part in NEEDED:
         require(any(name.endswith("blood_anything/"+part) for name in names), f"{file} missing {part}")
     # Reproduce the source-only checks in a fresh tree, with no checkout to
@@ -292,6 +315,7 @@ def package(out, full):
         source = work / f"blood-anything-{VERSION}"
         source.mkdir()
         source_copy(source)
+        npm = _npm_payload(source)
         env["SOURCE_DATE_EPOCH"] = "1798329600"
         command(["uv","build","--offline","--no-sources","--no-create-gitignore","--out-dir",out],source,env)
         command(["npm","pack","--offline","--ignore-scripts","--pack-destination",out],source,env)
@@ -304,17 +328,17 @@ def package(out, full):
                     item.external_attr = (0o100755 if os.access(file,os.X_OK) else 0o100644) << 16
                     item.compress_type = zipfile.ZIP_DEFLATED
                     arc.writestr(item, file.read_bytes())
+        npm_archive, = out.glob("*.tgz")
         for artifact in out.iterdir():
-            inspect(artifact, env)
+            inspect(artifact, env, npm=npm if artifact == npm_archive else None)
         shutil.copyfile(source / "src/blood_anything/demo.html",out/"blood-anything-demo.html")
         for form in ("wheel","source","npm","zip"):
             room = work/form
             room.mkdir()
             local = environment(room)
             if form == "npm":
-                archive = next(out.glob("*.tgz"))
                 command(["npm","install","--prefix",room,"--offline","--ignore-scripts",
-                         "--no-save","--no-package-lock","--no-audit","--no-fund",archive],room,local)
+                         "--no-save","--no-package-lock","--no-audit","--no-fund",npm_archive],room,local)
                 cli = room / "node_modules/.bin/blood-anything"
             elif form == "zip":
                 with zipfile.ZipFile(zipfile_path) as arc:
