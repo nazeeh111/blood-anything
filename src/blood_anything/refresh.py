@@ -120,7 +120,9 @@ def refresh(base, previous, tasks, files, manifest):
             origin = dict(intent=intent, previous=previous["evidence"], sources=blood_sources(stage / "draft/port"),
                           preserved=len(result["preserved"]), replay_inputs=result["replay_inputs"])
             seal(stage / "origin.json", origin, new=True)
-            folder.mkdir(mode=0o700)
+            # Stage is already private. Reserving an empty folder first would
+            # strand it on interruption and prevent a retry of this intent.
+            require(not os.path.lexists(folder), "another refresh started. Review it before retrying.")
             stage.rename(folder)
     require(not any((folder / p).is_symlink() for p in
                     ("draft/port", "regressions", "plan.json", "first.json", "recording.json")),

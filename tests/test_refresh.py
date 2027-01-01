@@ -245,6 +245,18 @@ class Refresh(unittest.TestCase):
                 self.trial(refresh=True)
         self.assertFalse(list(self.state.glob("refresh-*")))
         self.assertFalse(list(self.state.glob(".prepare-*")))
+        rename = Path.rename
+
+        def interrupt(path, target):
+            if path.name.startswith(".prepare-") and path.parent == self.root / STATE:
+                raise OSError("interrupted publish")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted publish"):
+                self.trial(refresh=True)
+        self.assertFalse(list(self.state.glob("refresh-*")))
+        self.assertFalse(list(self.state.glob(".prepare-*")))
         self.assertEqual(self.trial(refresh=True)["status"], "kept")
 
     def test_rechecking_the_same_draft_does_not_erase_the_previous_trial_basis(self):
